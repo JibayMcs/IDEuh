@@ -13,6 +13,7 @@ use gpui::App;
 use gpui_component::highlighter::{GrammarConfig, LanguageRegistry};
 use gpui_component::input::language_config::LanguageConfig;
 use gpui_component::input::{IndentationRules, set_language_config};
+use ideuh_core::lsp_client::document::editor_language;
 use regex::Regex;
 
 use super::lines::{DOTENV, INI};
@@ -112,6 +113,13 @@ pub fn of(path: &Path) -> &'static str {
     if name.ends_with(".html.erb") {
         return "erb";
     }
+    // Une grammaire à part, là où les serveurs de langage n'en font qu'un.
+    if extension == "tsx" {
+        return "tsx";
+    }
+    if let Some(language) = editor_language(path) {
+        return language;
+    }
     match extension {
         "env" => DOTENV,
         "astro" => "astro",
@@ -119,7 +127,6 @@ pub fn of(path: &Path) -> &'static str {
         "c" | "h" => "c",
         "cmake" => "cmake",
         "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" | "inl" => "cpp",
-        "cs" | "csx" => "csharp",
         "css" | "scss" | "less" => "css",
         "diff" | "patch" => "diff",
         "ejs" => "ejs",
@@ -133,25 +140,18 @@ pub fn of(path: &Path) -> &'static str {
         | "xaml" | "plist" => "html",
         "ini" | "cfg" | "conf" | "properties" | "desktop" | "service" | "tscn" | "tres"
         | "godot" | "import" => INI,
-        "java" => "java",
-        "js" | "mjs" | "cjs" | "jsx" => "javascript",
         "json" | "jsonc" | "json5" | "webmanifest" | "ipynb" => "json",
-        "kt" | "kts" => "kotlin",
         "lua" => "lua",
         "mk" | "mak" => "make",
         "md" | "markdown" | "mdx" => "markdown",
-        "php" | "phtml" => "php",
         "proto" => "proto",
         "py" | "pyi" | "pyw" => "python",
         "rb" | "rake" | "gemspec" => "ruby",
-        "rs" => "rust",
         "scala" | "sc" | "sbt" => "scala",
         "sql" => "sql",
         "svelte" => "svelte",
         "swift" => "swift",
         "toml" => "toml",
-        "tsx" => "tsx",
-        "ts" | "mts" | "cts" => "typescript",
         "yaml" | "yml" => "yaml",
         "zig" => "zig",
         _ => PLAIN,
@@ -174,6 +174,8 @@ mod tests {
             assert_eq!(of(name), DOTENV, "{name}");
         }
         assert_eq!(of(".env.d.ts"), "typescript");
+        assert_eq!(of("/p/Page.TSX"), "tsx");
+        assert_eq!(of("/p/index.phtml"), "php");
         assert_eq!(of(".env.json"), "json");
     }
 

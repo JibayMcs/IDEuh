@@ -47,6 +47,11 @@
   "git": {
     "blameSaved": "Saved text: the changes being made in the editor are not included.",
     "conflicts": {
+      "close": {
+        "title": "Resolution in progress",
+        "message": "Some conflicts are being resolved and are not marked as resolved yet. Your changes stay in the editor, but the merge is not finished.",
+        "ok": "Close anyway"
+      },
       "deletedSide": "File deleted in this version",
       "edit": "Edit",
       "files_one": "{count} conflicted file",
@@ -85,7 +90,8 @@
   "graph": {
     "notReady": "The project is not ready: the action was not started.",
     "unappliedClosed": "The graph is over: these changes can no longer be applied.",
-    "unappliedPaused": "The graph is paused: your changes are not applied yet."
+    "unappliedPaused": "The graph is paused: your changes are not applied yet.",
+    "readOnlyExample": "~/projects/other-project"
   },
   "lease": {
     "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
@@ -227,7 +233,9 @@
     "parsing": "Analyzing the file…"
   },
   "refactor": {
-    "stale": "Files changed since the preview: nothing was modified."
+    "stale": "Files changed since the preview: nothing was modified.",
+    "busy": "A refactoring is already running.",
+    "changed": "“{{path}}” changed during the operation: it was cancelled."
   },
   "lsp": {
     "format": "Format document",

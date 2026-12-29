@@ -3,6 +3,7 @@
 //! l'enregistre (ou le garde jusqu'à « Appliquer » si le graphe tourne).
 
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -15,10 +16,12 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use ideuh_core::assistants::AssistantId;
 use ideuh_core::graph_model::edit::{self, EditNode};
-use ideuh_core::orchestrator::{GraphConfig, NodeKind, Plan, Risk, validate};
+use ideuh_core::i18n::Lang;
+use ideuh_core::orchestrator::{NodeKind, Plan, Risk, validate};
+use ideuh_core::settings::Rung;
 
 use super::super::graph::{GraphView, kind_key};
-use super::super::i18n::{t, t_with};
+use super::super::i18n::{lang, t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::settings::assistant_name;
 
@@ -163,6 +166,66 @@ fn node_errors(nodes: &[EditNode], id: &str, root: &Path, repos: &[String]) -> V
     errors
 }
 
+/// Ce que le formulaire montre du graphe, relu seulement quand la clé change.
+struct Derived {
+    /// Version du graphe, langue, dépôts et assistants dont tout le reste découle.
+    key: (u64, Lang, usize, usize),
+    node: EditNode,
+    /// Exécuteur du graphe, hérité par le nœud.
+    inherited: AssistantId,
+    escalate: bool,
+    repos: Vec<String>,
+    executors: Vec<(AssistantId, SharedString)>,
+    models: Vec<String>,
+    ladder: Vec<Rung>,
+    errors: Vec<SharedString>,
+}
+
+impl Derived {
+    fn read(id: &str, view: &GraphView, cx: &gpui::App) -> Option<Self> {
+        let board = view.board()?;
+        let node = EditNode::of(board.node(id)?);
+        let config = &board.graph().config;
+        let assistants = view.assistants();
+        let executors = assistants
+            .iter()
+            .filter(|a| a.problem.is_none())
+            .filter_map(|a| {
+                let id = AssistantId::parse(&a.id)?;
+                Some((id, assistant_name(&a.id, &a.name)))
+            });
+        let executor = edit::agent_executor(&node, config);
+        let assistant = |id: AssistantId| assistants.iter().find(|a| a.id == id.as_str());
+        let suggested = match node.task.kind {
+            NodeKind::Agent => executor,
+            _ => AssistantId::CLAUDE,
+        };
+        let models = assistant(suggested).map(|a| a.models.clone());
+        let ladder = assistant(executor).map(|a| a.ladder.clone());
+        let errors = view.root(cx).map_or_else(Vec::new, |root| {
+            let nodes = edit::editable(&board.graph().nodes);
+            node_errors(&nodes, id, &root, view.repos())
+        });
+        Some(Self {
+            key: Self::key(view)?,
+            inherited: config.executor,
+            escalate: config.escalate,
+            repos: view.repos().to_vec(),
+            executors: executors.collect(),
+            models: models.unwrap_or_default(),
+            ladder: ladder.unwrap_or_default(),
+            errors: errors.into_iter().map(SharedString::from).collect(),
+            node,
+        })
+    }
+
+    /// Les dépôts et les assistants ne sont lus qu'une fois par la vue : leur nombre suffit.
+    fn key(view: &GraphView) -> Option<(u64, Lang, usize, usize)> {
+        let version = view.board()?.version();
+        Some((version, lang(), view.repos().len(), view.assistants().len()))
+    }
+}
+
 pub struct NodeForm {
     view: WeakEntity<GraphView>,
     node: String,
@@ -171,8 +234,8 @@ pub struct NodeForm {
     /// « Autre… » choisi : saisie libre du modèle, de l'effort.
     other_model: bool,
     other_effort: bool,
-    /// Nœuds et dépôts vérifiés, et les problèmes trouvés.
-    checked: (Vec<EditNode>, Vec<String>, Vec<String>),
+    /// `None` : à relire.
+    derived: Option<Rc<Derived>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -207,7 +270,10 @@ impl NodeForm {
             (Field::Checks, "cargo build".into()),
             (Field::Acceptance, String::new()),
             (Field::Paths, "src/lib/**".into()),
-            (Field::ReadOnly, "~/Programming/Rust/autre-projet".into()),
+            (
+                Field::ReadOnly,
+                t("native.graph.readOnlyExample").to_string(),
+            ),
             (Field::Locks, format!("src/api/**\npackage.json ({shared})")),
         ] {
             let area = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder));
@@ -226,7 +292,7 @@ impl NodeForm {
             areas,
             other_model: false,
             other_effort: false,
-            checked: Default::default(),
+            derived: None,
             _subscriptions: subscriptions,
         }
     }
@@ -240,6 +306,21 @@ impl NodeForm {
     fn typed(&mut self, field: Field, text: &str, cx: &mut Context<Self>) {
         let shared = t("orchestrator.lock.shared");
         self.update(|node| write(field, node, text, &shared), cx);
+        // Même refusée, la saisie est à comparer au nœud.
+        self.derived = None;
+    }
+
+    /// Ce que montre le graphe, et les champs remis d'accord avec lui s'il a changé.
+    fn derive(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Rc<Derived>> {
+        let view = self.view.upgrade()?;
+        let key = Derived::key(view.read(cx))?;
+        if let Some(derived) = self.derived.as_ref().filter(|d| d.key == key) {
+            return Some(derived.clone());
+        }
+        let derived = Rc::new(Derived::read(&self.node, view.read(cx), cx)?);
+        self.fill(&derived.node, window, cx);
+        self.derived = Some(derived.clone());
+        Some(derived)
     }
 
     pub(in crate::ui) fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
@@ -366,50 +447,18 @@ fn executor_label(id: AssistantId, assistants: &[(AssistantId, SharedString)]) -
 
 impl Render for NodeForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = div().into_any_element();
-        let Some(view) = self.view.upgrade() else {
-            return empty;
+        let Some(derived) = self.derive(window, cx) else {
+            return div().into_any_element();
         };
-        let view = view.read(cx);
-        let Some(board) = view.board() else {
-            return empty;
-        };
-        let Some(node) = board.node(&self.node).map(EditNode::of) else {
-            return empty;
-        };
-        let config: GraphConfig = board.graph().config.clone();
-        let nodes = edit::editable(&board.graph().nodes);
-        let repos = view.repos().to_vec();
-        let root = view.root(cx);
-        let executors: Vec<(AssistantId, SharedString)> = view
-            .assistants()
-            .iter()
-            .filter(|a| a.problem.is_none())
-            .filter_map(|a| {
-                let id = AssistantId::parse(&a.id)?;
-                Some((id, assistant_name(&a.id, &a.name)))
-            })
-            .collect();
+        let Derived {
+            node,
+            repos,
+            executors,
+            models,
+            ladder,
+            ..
+        } = &*derived;
         let kind = node.task.kind;
-        let executor = edit::agent_executor(&node, &config);
-        let assistant = |id: AssistantId| view.assistants().iter().find(|a| a.id == id.as_str());
-        let suggested = if kind == NodeKind::Agent {
-            executor
-        } else {
-            AssistantId::CLAUDE
-        };
-        let models = assistant(suggested).map(|a| a.models.clone());
-        let models = models.unwrap_or_default();
-        let ladder = assistant(executor).map(|a| a.ladder.clone());
-        let ladder = ladder.unwrap_or_default();
-
-        self.fill(&node, window, cx);
-        if self.checked.0 != nodes || self.checked.1 != repos {
-            let errors = root.as_deref().map_or_else(Vec::new, |root| {
-                node_errors(&nodes, &self.node, root, &repos)
-            });
-            self.checked = (nodes, repos.clone(), errors);
-        }
 
         let has = |kinds: &[NodeKind]| kinds.contains(&kind);
         let kinds = KINDS.map(|k| {
@@ -477,11 +526,11 @@ impl Render for NodeForm {
             ));
         }
         if has(&[NodeKind::Agent]) {
-            let name = executor_label(config.executor, &executors);
+            let name = executor_label(derived.inherited, executors);
             let inherit = t_with("orchestrator.executor.inherit", &[("name", &name)]);
             let shown = node
                 .executor
-                .map_or_else(|| inherit.clone(), |id| executor_label(id, &executors));
+                .map_or_else(|| inherit.clone(), |id| executor_label(id, executors));
             let mut options = vec![(inherit, Pick::Executor(None))];
             options.extend(
                 executors
@@ -498,7 +547,7 @@ impl Render for NodeForm {
             let menu = (!models.is_empty()).then(|| {
                 let (shown, options) = choices(
                     &node.model,
-                    models,
+                    models.iter().cloned(),
                     self.other_model,
                     Pick::Model,
                     Pick::OtherModel,
@@ -522,7 +571,7 @@ impl Render for NodeForm {
                 let input = self.input(Field::Effort).filter(|_| self.other_effort);
                 let body = v_flex().gap_1().child(menu).children(input);
                 add(labelled(t("orchestrator.form.effort"), body, None, cx));
-            } else if config.escalate && ladder.len() > 1 {
+            } else if derived.escalate && ladder.len() > 1 {
                 // Le dernier palier, à valider, n'est jamais un départ.
                 let options: Vec<(SharedString, Pick)> = ladder[..ladder.len() - 1]
                     .iter()
@@ -627,7 +676,7 @@ impl Render for NodeForm {
         ));
 
         let theme = cx.theme();
-        let errors = self.checked.2.iter();
+        let errors = derived.errors.iter();
         let errors = v_flex()
             .text_xs()
             .text_color(theme.danger)

@@ -4,19 +4,22 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, img, px, uniform_list,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, img, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::dock::{BasePanel, Panel, PanelEvent};
+use gpui_component::input::{Rope, RopeExt};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, h_flex, v_flex};
+use ideuh_core::core::executor;
+use ideuh_core::lsp_client::position::{Encoding, Position, Text};
 use ideuh_core::lsp_client::types::{Diagnostic, Severity};
 use ideuh_core::platform::Slash;
 use ideuh_core::settings::AnalysisMode;
@@ -80,7 +83,8 @@ struct Item {
 }
 
 impl Item {
-    fn new(problem: &Diagnostic) -> Self {
+    /// `column` : celle du début, en unités UTF-16 comme dans la version Tauri.
+    fn new(problem: &Diagnostic, column: u32) -> Self {
         let start = problem.range.start;
         let source = problem.source.as_ref().map(|source| {
             let code = problem.code.as_ref();
@@ -94,7 +98,7 @@ impl Item {
                 "{}[{}, {}]",
                 source.unwrap_or_default(),
                 start.line + 1,
-                start.column + 1
+                column + 1
             )
             .into(),
             target: Target::from_lsp(problem.range),
@@ -104,6 +108,31 @@ impl Item {
     fn line(&self) -> u32 {
         self.target.start.0
     }
+}
+
+/// Débuts des diagnostics d'un fichier, et leurs colonnes en unités UTF-16.
+type Columns = (Vec<Position>, Vec<u32>);
+
+/// Colonnes d'un fichier que l'éditeur n'a pas ouvert ; illisible, elles restent en octets.
+fn columns_on_disk(path: &Path, starts: &[Position]) -> Vec<u32> {
+    let text = std::fs::read_to_string(path).map(Text::new);
+    let column = |at: &Position| match &text {
+        Ok(text) => text.column_in(*at, Encoding::Utf16),
+        Err(_) => at.column,
+    };
+    starts.iter().map(column).collect()
+}
+
+fn columns_in(text: &Rope, starts: &[Position]) -> Vec<u32> {
+    let column = |at: &Position| {
+        if at.line as usize >= text.lines_len() {
+            return at.column;
+        }
+        let line = text.slice_line(at.line as usize).to_string();
+        let end = line.floor_char_boundary(at.column as usize);
+        Encoding::Utf16.len(&line[..end]) as u32
+    };
+    starts.iter().map(column).collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -142,6 +171,11 @@ pub struct ProblemsView {
     folded: HashSet<PathBuf>,
     groups: Vec<FileGroup>,
     rows: Vec<Row>,
+    /// Version des diagnostics dans `groups` ; `None` : à relire (filtres changés).
+    shown: Option<u64>,
+    /// Colonnes des fichiers pas ouverts, lus hors du fil principal.
+    columns: HashMap<PathBuf, Columns>,
+    reading: Option<Task<()>>,
     focus: FocusHandle,
     _changes: Subscription,
 }
@@ -192,8 +226,14 @@ impl ProblemsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let lsp = editor.read(cx).lsp().clone();
-        let changes = cx.observe(&lsp, |this, _, cx| this.reload(cx));
-        let mut this = Self {
+        let changes = cx.observe(&lsp, |this, lsp, cx| {
+            // Les serveurs annoncent aussi leur état et leur journal : il ne se voit ici que dans
+            // une liste vide.
+            if this.rows.is_empty() || this.shown != Some(lsp.read(cx).problems_version()) {
+                cx.notify();
+            }
+        });
+        Self {
             workspace,
             editor,
             lsp,
@@ -201,24 +241,73 @@ impl ProblemsView {
             folded: HashSet::new(),
             groups: Vec::new(),
             rows: Vec::new(),
+            shown: None,
+            columns: HashMap::new(),
+            reading: None,
             focus: cx.focus_handle(),
             _changes: changes,
-        };
-        this.reload(cx);
-        this
+        }
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    /// Relit les diagnostics s'ils ont changé. Fait au dessin : une rafale ne les relit qu'une fois,
+    /// et un panneau caché, jamais.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
         let lsp = self.lsp.read(cx);
-        let files = lsp.files_with_problems().map(|path| {
-            let items = lsp.diagnostics(path).map(Item::new).collect();
-            (path.to_path_buf(), items)
-        });
-        self.groups = groups(files.collect(), self.filters);
-        self.flatten(cx);
+        let version = Some(lsp.problems_version());
+        if self.shown == version {
+            return;
+        }
+        self.shown = version;
+        let editor = self.editor.read(cx);
+        let mut known = std::mem::take(&mut self.columns);
+        let mut unread = Vec::new();
+        let mut files = Vec::new();
+        for path in lsp.files_with_problems() {
+            let starts: Vec<Position> = lsp.diagnostics(path).map(|d| d.range.start).collect();
+            let columns = if let Some(state) = editor.state(path) {
+                columns_in(state.read(cx).text(), &starts)
+            } else if let Some(read) = known.remove(path).filter(|read| read.0 == starts) {
+                let columns = read.1.clone();
+                self.columns.insert(path.to_path_buf(), read);
+                columns
+            } else {
+                // En octets en attendant : la même chose tant que la ligne n'a pas d'accent.
+                let columns = starts.iter().map(|at| at.column).collect();
+                unread.push((path.to_path_buf(), starts));
+                columns
+            };
+            let items = lsp.diagnostics(path).zip(columns);
+            let items = items.map(|(problem, column)| Item::new(problem, column));
+            files.push((path.to_path_buf(), items.collect()));
+        }
+        self.groups = groups(files, self.filters);
+        self.flatten();
+        self.read_columns(unread, cx);
     }
 
-    fn flatten(&mut self, cx: &mut Context<Self>) {
+    fn read_columns(&mut self, files: Vec<(PathBuf, Vec<Position>)>, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            self.reading = None;
+            return;
+        }
+        let reading = executor::spawn_blocking(move || {
+            let read = files.into_iter().map(|(path, starts)| {
+                let columns = columns_on_disk(&path, &starts);
+                (path, (starts, columns))
+            });
+            read.collect::<Vec<_>>()
+        });
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let Ok(read) = reading.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.columns.extend(read);
+                this.shown = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn flatten(&mut self) {
         self.rows.clear();
         for (i, group) in self.groups.iter().enumerate() {
             self.rows.push(Row::File(i));
@@ -227,7 +316,6 @@ impl ProblemsView {
                     .extend((0..group.items.len()).map(|j| Row::Item(i, j)));
             }
         }
-        cx.notify();
     }
 
     fn fold(&mut self, file: usize, cx: &mut Context<Self>) {
@@ -237,12 +325,14 @@ impl ProblemsView {
         if !self.folded.remove(&group.path) {
             self.folded.insert(group.path.clone());
         }
-        self.flatten(cx);
+        self.flatten();
+        cx.notify();
     }
 
     fn filter(&mut self, change: impl FnOnce(&mut Filters), cx: &mut Context<Self>) {
         change(&mut self.filters);
-        self.reload(cx);
+        self.shown = None;
+        cx.notify();
     }
 
     fn open(&self, file: usize, item: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -379,6 +469,7 @@ impl ProblemsView {
 
 impl Render for ProblemsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh(cx);
         let body = match self.rows.is_empty() {
             true => div()
                 .p_3()

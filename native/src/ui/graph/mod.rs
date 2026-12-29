@@ -99,7 +99,7 @@ impl GraphView {
         let objective =
             cx.new(|cx| TextareaState::new(window, cx).placeholder(t("orchestrator.placeholder")));
         let read_only_dirs = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("~/Programming/Rust/autre-projet")
+            TextareaState::new(window, cx).placeholder(t("native.graph.readOnlyExample"))
         });
         let subscriptions = [
             cx.subscribe(&read_only_dirs, |this, _, event: &InputEvent, cx| {

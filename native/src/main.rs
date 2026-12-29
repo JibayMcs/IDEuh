@@ -9,7 +9,6 @@ use std::process::ExitCode;
 use ideuh_core::project::{Launch, launch_of};
 
 fn main() -> ExitCode {
-    ideuh_native::stack::enlarge_threads();
     let args: Vec<String> = std::env::args_os()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();

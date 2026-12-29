@@ -120,6 +120,13 @@ impl ClientHost for Host {
     }
 }
 
+/// Journal d'un serveur.
+#[derive(Default)]
+struct Log {
+    lines: VecDeque<String>,
+    version: u64,
+}
+
 /// Nombre de problèmes par gravité.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -127,6 +134,24 @@ pub struct Counts {
     pub warnings: usize,
     /// Informations et suggestions.
     pub infos: usize,
+}
+
+impl Counts {
+    fn of(&mut self, severity: Severity) -> &mut usize {
+        match severity {
+            Severity::Error => &mut self.errors,
+            Severity::Warning => &mut self.warnings,
+            Severity::Info | Severity::Hint => &mut self.infos,
+        }
+    }
+
+    fn add(&mut self, list: &[Diagnostic]) {
+        list.iter().for_each(|d| *self.of(d.severity) += 1);
+    }
+
+    fn remove(&mut self, list: &[Diagnostic]) {
+        list.iter().for_each(|d| *self.of(d.severity) -= 1);
+    }
 }
 
 /// Diagnostics d'un fichier, par serveur.
@@ -140,8 +165,12 @@ pub struct LspProject {
     starting: Option<Task<()>>,
     /// État et journal de chaque serveur, par langage du catalogue.
     statuses: HashMap<String, ClientStatus>,
-    logs: HashMap<String, VecDeque<String>>,
+    logs: HashMap<String, Log>,
     problems: BTreeMap<PathBuf, FileProblems>,
+    /// Tenu à jour avec `problems`.
+    counts: Counts,
+    /// Change avec `problems` : ce qui les affiche ne les relit qu'alors.
+    problems_version: u64,
     /// Boîte à outils : ce qui est installé pour chaque langage.
     languages: Vec<LanguageStatus>,
     installs: HashMap<&'static str, Install>,
@@ -224,6 +253,8 @@ impl LspProject {
             statuses: HashMap::new(),
             logs: HashMap::new(),
             problems: BTreeMap::new(),
+            counts: Counts::default(),
+            problems_version: 0,
             languages: Vec::new(),
             installs: HashMap::new(),
             sender,
@@ -347,19 +378,22 @@ impl LspProject {
                 self.statuses.insert(language, status);
             }
             ClientEvent::Log(line) => {
-                let log = self.logs.entry(language).or_default();
-                log.extend(line.lines().map(String::from));
-                let extra = log.len().saturating_sub(LOG_LINES);
-                log.drain(..extra);
+                let Log { lines, version } = self.logs.entry(language).or_default();
+                lines.extend(line.lines().map(String::from));
+                let extra = lines.len().saturating_sub(LOG_LINES);
+                lines.drain(..extra);
+                *version += 1;
             }
             ClientEvent::Notify(message) => cx.emit(LspUpdate::Notice(message.into())),
             ClientEvent::Diagnostics { path, list } => {
                 let files = self.problems.entry(path.clone()).or_default();
-                if list.is_empty() {
-                    files.remove(&language);
-                } else {
-                    files.insert(language, list);
-                }
+                self.counts.add(&list);
+                let old = match list.is_empty() {
+                    true => files.remove(&language),
+                    false => files.insert(language, list),
+                };
+                self.counts.remove(&old.unwrap_or_default());
+                self.problems_version += 1;
                 if files.is_empty() {
                     self.problems.remove(&path);
                 }
@@ -367,7 +401,9 @@ impl LspProject {
             }
             ClientEvent::DiagnosticsCleared => {
                 self.problems.retain(|path, files| {
-                    if files.remove(&language).is_some() {
+                    if let Some(old) = files.remove(&language) {
+                        self.counts.remove(&old);
+                        self.problems_version += 1;
                         cx.emit(LspUpdate::Diagnostics(path.clone()));
                     }
                     !files.is_empty()
@@ -394,15 +430,12 @@ impl LspProject {
     }
 
     pub fn counts(&self) -> Counts {
-        let mut counts = Counts::default();
-        for problem in self.problems.values().flat_map(|f| f.values().flatten()) {
-            match problem.severity {
-                Severity::Error => counts.errors += 1,
-                Severity::Warning => counts.warnings += 1,
-                Severity::Info | Severity::Hint => counts.infos += 1,
-            }
-        }
-        counts
+        self.counts
+    }
+
+    /// Change à chaque changement des diagnostics d'un fichier.
+    pub fn problems_version(&self) -> u64 {
+        self.problems_version
     }
 
     // -----------------------------------------------------------------------
@@ -419,7 +452,13 @@ impl LspProject {
     }
 
     pub fn log(&self, language: &str) -> impl Iterator<Item = &String> {
-        self.logs.get(language).into_iter().flatten()
+        let log = self.logs.get(language);
+        log.into_iter().flat_map(|log| &log.lines)
+    }
+
+    /// Change à chaque ligne ajoutée au journal.
+    pub fn log_version(&self, language: &str) -> u64 {
+        self.logs.get(language).map_or(0, |log| log.version)
     }
 
     fn start_now(&self, language: &Language) {

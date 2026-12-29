@@ -532,7 +532,12 @@ fn the_server_renames_here_or_after_a_preview(cx: &mut TestAppContext) {
     assert_eq!(bench.text("main.rs", cx), source);
     cx.simulate_keystrokes("ctrl-enter");
     bench.wait_text("main.rs", &source.replace("été", "hiver"), cx);
-    assert_eq!(std::fs::read_to_string(&lib).unwrap(), "hiver\n");
+    wait(cx, "autre fichier écrit", |_| {
+        (std::fs::read_to_string(&lib).unwrap() == "hiver\n").then_some(())
+    });
+    wait(cx, "aperçu fermé", |cx| {
+        refactor.read_with(cx, |view, _| (!view.is_open()).then_some(()))
+    });
 
     // Le serveur refuse : rien n'est demandé.
     server.reply("textDocument/prepareRename", Value::Null);
@@ -746,4 +751,83 @@ fn long_task<T: 'static>(cx: &mut VisualTestContext, task: Task<T>) -> T {
         .detach();
     });
     long(cx, "réponse", |_| slot.take())
+}
+
+/// Les compteurs sont tenus à jour sans relire les diagnostics, et la version ne change qu'avec
+/// eux.
+#[gpui::test]
+fn problems_are_counted_as_they_change(cx: &mut TestAppContext) {
+    let server = FakeServer::install(cx);
+    let (bench, cx) = Bench::open(&[("main.rs", MAIN), ("lib.rs", "x\n")], "main.rs", cx);
+    let version =
+        |cx: &mut VisualTestContext| bench.lsp.read_with(cx, |lsp, _| lsp.problems_version());
+    let problem =
+        |severity: u32| json!({ "range": range(0, 0, 1), "severity": severity, "message": "x" });
+    let expect = |errors, warnings, infos, cx: &mut VisualTestContext| {
+        let expected = Counts {
+            errors,
+            warnings,
+            infos,
+        };
+        wait(cx, "compteurs", |cx| {
+            let counts = bench.lsp.read_with(cx, |lsp, _| lsp.counts());
+            (counts == expected).then_some(())
+        });
+    };
+    let (main, lib) = (bench.at("main.rs"), bench.at("lib.rs"));
+    server.diagnose(&main, json!([problem(1), problem(2), problem(2)]));
+    server.diagnose(&lib, json!([problem(1), problem(4)]));
+    expect(2, 2, 1, cx);
+    let before = version(cx);
+    server.diagnose(&main, json!([problem(2)]));
+    expect(1, 1, 1, cx);
+    assert_eq!(version(cx), before + 1);
+    // L'état et le journal d'un serveur n'y changent rien.
+    bench.lsp.update(cx, |lsp, cx| {
+        let event = ClientEvent::Log("ligne".into());
+        let language = "rust".to_string();
+        lsp.receive(Message::Event { language, event }, cx);
+    });
+    assert_eq!(version(cx), before + 1);
+    server.diagnose(&main, json!([]));
+    server.diagnose(&lib, json!([]));
+    expect(0, 0, 0, cx);
+}
+
+/// Seuls les diagnostics proches des lignes affichées sont soulignés ; le défilement amène les
+/// autres.
+#[gpui::test]
+fn only_the_problems_around_the_shown_lines_are_underlined(cx: &mut TestAppContext) {
+    let server = FakeServer::install(cx);
+    let content = "let x = 1;\n".repeat(3_000);
+    let (bench, cx) = Bench::open(&[("main.rs", &content)], "main.rs", cx);
+    let main = bench.at("main.rs");
+    let problems: Vec<Value> = (0..3_000)
+        .map(|line| json!({ "range": range(line, 4, 5), "severity": 2, "message": "x" }))
+        .collect();
+    server.diagnose(&main, json!(problems));
+    let lines = |cx: &mut VisualTestContext| {
+        let state = bench.state(cx);
+        state.update(cx, |state, _| {
+            let text = state.text().clone();
+            let shown = state.diagnostics_mut().unwrap().iter();
+            let mut lines: Vec<usize> = shown
+                .map(|d| gpui_component::input::RopeExt::offset_to_point(&text, d.range.start).row)
+                .collect();
+            lines.sort();
+            lines
+        })
+    };
+    wait(cx, "soulignés", |cx| (!lines(cx).is_empty()).then_some(()));
+    let shown = lines(cx);
+    assert!(shown[0] == 0 && shown.len() < 600, "{}", shown.len());
+    // Une frappe les efface dans le composant : ils sont reposés au même endroit.
+    cx.simulate_input("a");
+    cx.run_until_parked();
+    assert_eq!(lines(cx), shown);
+    bench.go_to(2_500, 1, cx);
+    wait(cx, "défilement suivi", |cx| {
+        lines(cx).contains(&2_499).then_some(())
+    });
+    assert!(lines(cx).len() < 600 && !lines(cx).contains(&1_000));
 }

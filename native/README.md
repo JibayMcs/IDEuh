@@ -163,7 +163,9 @@ donnée. Ctrl+W referme le fichier affiché, et ferme l'onglet du projet quand i
   modification locale il est rechargé (annulable, curseur et défilement gardés) ; sinon un bandeau
   propose de recharger ou de garder. Un fichier modifié supprimé ou déplacé reste ouvert, marqué «
   supprimé sur le disque » : « Enregistrer » le recrée, « Fermer » demande confirmation
-  (`removed`, `is_gone`). Un renommage suit le tampon. Si le nouveau nom est déjà pris par un tampon
+  (`removed`, `is_gone`), que la suppression vienne d'IDEuh ou d'ailleurs ; un fichier non modifié se
+  ferme. Un fichier introuvable est relu 200 ms plus tard avant d'être tenu pour supprimé : beaucoup
+  d'outils remplacent un fichier en deux temps. Un renommage suit le tampon. Si le nouveau nom est déjà pris par un tampon
   modifié d'un fichier disparu, ce tampon reste à son ancien chemin, marqué.
 - **Longueurs** : `ideuh_core::documents` reçoit la longueur en octets avec chaque texte (`edited`,
   `saved`). Deux textes de longueurs différentes ne sont pas comparés caractère par caractère : la
@@ -205,14 +207,19 @@ leurs lignes pendant la frappe ; `MarksMoved` le signale à qui doit les enregis
 #### Gros fichiers
 
 gpui-component calcule les plis par une fonction récursive, un appel par niveau de l'arbre
-syntaxique. Une instruction incomplète en cours de frappe suffit à tree-sitter pour imbriquer tout le
-reste du fichier (profondeur 5 800 sur un fichier Rust d'1 Mo, contre 3 quand il est valide) : la
-pile de 2 Mio des fils de gpui débordait. Deux parades :
+syntaxique, y compris sur le fil principal. Une instruction incomplète en cours de frappe suffit à
+tree-sitter pour imbriquer tout le reste du fichier (profondeur 5 800 sur un fichier Rust d'1 Mo,
+contre 3 quand il est valide) : la pile débordait. Trois parades :
 
-- `stack.rs`, appelé en tête de `main`, porte à 64 Mio la pile des fils créés par gpui (Linux) ;
+- `editor/syntax.rs` fournit la coloration et les plis de tous les éditeurs : l'arbre y est parcouru
+  sans récursion, la pile des fils n'a donc pas à être agrandie. Testé sur un fil de 2 Mio
+  (`the_deepest_tree_fits_in_a_small_stack`, `the_deepest_file_is_edited_with_a_small_stack`) ;
 - `editor/large.rs` : au-delà de 20 000 lignes ou 2 Mo, ni analyse syntaxique ni plis, et la barre
   d'état le signale (« gros fichier »). Le mode vaut aussi après un collage qui franchit le seuil, et
-  pour les versions d'un conflit. Les seuils de Monaco (version Tauri) sont plus larges.
+  pour les versions d'un conflit. Les seuils de Monaco (version Tauri) sont plus larges ;
+- marges, annotations et diagnostics : une image ne parcourt que les lignes visibles, une frappe ne
+  décale les suivantes qu'à la lecture (`editor/sliding.rs`), et seuls les diagnostics à moins de 200
+  lignes de l'écran sont soulignés.
 
 Mesure du 29/12/2026 (`--bench-editor`, build release, écran virtuel xvfb avec rendu logiciel,
 machine occupée par d'autres compilations), en millisecondes, du clavier à l'image soumise :
@@ -253,7 +260,9 @@ Avec les vrais, s'ils sont installés : `cargo test --lib real_servers -- --igno
 Ctrl+Maj+F (la sélection de l'éditeur, sur une ligne, devient la recherche) : texte ou expression
 régulière, casse, mot entier, filtres inclure et exclure, par `ideuh_core::search`. Le chevron ouvre
 le remplacement : chaque occurrence montre l'ancien et le nouveau texte, se remplace seule, par
-fichier ou toutes (Ctrl+Entrée, avec confirmation), et peut être écartée. C'est la demande qui a donné
+fichier ou toutes (Ctrl+Entrée, avec confirmation), et peut être écartée. Une occurrence écartée le
+reste d'une recherche à l'autre et n'est jamais remplacée par « Tout remplacer » (`search/excluded.rs`).
+C'est la demande qui a donné
 les résultats affichés qui est écrite ; les fichiers ouverts avec des modifications non enregistrées
 sont laissés de côté, les autres onglets sont relus.
 
@@ -269,7 +278,9 @@ Une vue qui produit un plan (`ideuh_core::refactor::Plan`, depuis un `WorkspaceE
 langage par exemple) émet `ui::refactor::PreviewRefactor` sur le `Workspace`. L'aperçu lit les
 fichiers, coche tout, puis applique les changements retenus en entier ou pas du tout ; un fichier
 changé depuis l'aperçu fait tout refuser. Les fichiers ouverts, affichés ou non, sont modifiés
-dans l'éditeur (`EditorBuffers`, à enregistrer, annulable), les autres sur le disque. « Annuler le dernier
+dans l'éditeur (`refactor/buffers.rs`, à enregistrer, annulable), les autres sur le disque. La vérification et
+l'écriture se font hors du fil principal, qui ne prête que les textes ouverts ; une frappe dans un
+fichier concerné pendant l'opération la fait refuser. « Annuler le dernier
 refactoring » est dans la notification et la palette.
 
 F2 dans l'éditeur renomme avec le serveur de langage s'il est prêt : aussitôt si seul le fichier affiché
@@ -500,9 +511,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 
 ## Pas encore là
 
-- Éditeur : au-delà de 20 000 lignes ou 2 Mo, ni coloration ni plis (voir « Gros fichiers »). Hors
-  Linux, les plis s'arrêtent à 2 000 lignes : la pile des fils de gpui n'y est pas réglable, et un
-  fichier très imbriqué pourrait encore la faire déborder (non essayé sous Windows ni macOS). Le
+- Éditeur : au-delà de 20 000 lignes ou 2 Mo, ni coloration ni plis (voir « Gros fichiers »). Le
   prototype lit et écrit par le cœur, en UTF-8 avec remplacement (un fichier non UTF-8 n'est plus
   refusé).
   Minimap (gpui-component n'en a pas), complétions des fichiers `.env`, « Sélectionner dans

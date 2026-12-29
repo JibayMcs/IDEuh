@@ -14,6 +14,8 @@ use gpui_component::input::{
     GutterDecoration, LineDecoration, LineDecorationProvider, Point, Rope, RopeExt,
 };
 
+use super::sliding::{Slide, Sliding};
+
 /// Couche de marques. Sur une même ligne, l'icône et le fond viennent de la dernière de ces
 /// couches qui en a.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,6 +79,26 @@ pub struct Annotation {
     pub color: Hsla,
 }
 
+impl Slide for LineMark {
+    fn at(&self) -> usize {
+        self.line as usize
+    }
+
+    fn slide(&mut self, by: isize) {
+        self.line = self.line.wrapping_add_signed(by as i32);
+    }
+}
+
+impl Slide for Annotation {
+    fn at(&self) -> usize {
+        self.line as usize
+    }
+
+    fn slide(&mut self, by: isize) {
+        self.line = self.line.wrapping_add_signed(by as i32);
+    }
+}
+
 /// Endroit de la marge où l'on a cliqué.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GutterArea {
@@ -89,22 +111,39 @@ pub enum GutterArea {
 /// Marques d'un fichier, partagées avec ce qui les dessine.
 #[derive(Default)]
 pub(super) struct FileMarks {
-    layers: BTreeMap<Layer, Vec<LineMark>>,
-    pub annotations: Vec<Annotation>,
+    layers: BTreeMap<Layer, Sliding<LineMark>>,
+    annotations: Sliding<Annotation>,
+    /// Caractères de la plus longue annotation : la colonne en tire sa largeur à chaque image.
+    longest_annotation: usize,
 }
 
 impl FileMarks {
-    pub fn set(&mut self, layer: Layer, mut marks: Vec<LineMark>) {
-        marks.sort_by_key(|mark| mark.line);
+    pub fn set(&mut self, layer: Layer, marks: Vec<LineMark>) {
         if marks.is_empty() {
             self.layers.remove(&layer);
         } else {
-            self.layers.insert(layer, marks);
+            self.layers.insert(layer, Sliding::new(marks));
         }
     }
 
-    pub fn get(&self, layer: Layer) -> &[LineMark] {
-        self.layers.get(&layer).map_or(&[], Vec::as_slice)
+    pub fn get(&self, layer: Layer) -> Vec<LineMark> {
+        let marks = self.layers.get(&layer);
+        marks.map_or_else(Vec::new, |marks| marks.iter().collect())
+    }
+
+    pub fn set_annotations(&mut self, annotations: Vec<Annotation>) {
+        let lengths = annotations.iter().map(|note| note.text.chars().count());
+        self.longest_annotation = lengths.max().unwrap_or(0);
+        self.annotations = Sliding::new(annotations);
+    }
+
+    pub fn longest_annotation(&self) -> usize {
+        self.longest_annotation
+    }
+
+    /// Annotations de ces lignes, numérotées à partir de 0.
+    pub fn annotations(&self, rows: Range<usize>) -> impl Iterator<Item = Annotation> + '_ {
+        on(&self.annotations, rows)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -113,6 +152,10 @@ impl FileMarks {
 
     /// Suit une modification du texte ; rend les couches dont une ligne a bougé.
     pub fn edited(&mut self, edit: &Edit) -> Vec<Layer> {
+        // Dans une ligne : rien ne bouge.
+        if edit.start.row == edit.old_end.row && edit.start.row == edit.new_end.row {
+            return Vec::new();
+        }
         let mut moved = Vec::new();
         for (layer, marks) in &mut self.layers {
             if shift(marks, edit, |mark| &mut mark.line) {
@@ -125,7 +168,7 @@ impl FileMarks {
 
     /// Bandes de couleur, en plages du texte.
     pub fn strips(&self, text: &Rope) -> Vec<GutterDecoration> {
-        let marks = self.layers.values().flatten();
+        let marks = self.layers.values().flat_map(Sliding::iter);
         marks
             .filter_map(|mark| {
                 let row = mark.line.checked_sub(1)? as usize;
@@ -138,23 +181,31 @@ impl FileMarks {
 
     fn decorations(&self, rows: Range<usize>) -> Vec<LineDecoration> {
         let mut found = BTreeMap::<usize, LineDecoration>::new();
-        for mark in self.layers.values().flatten() {
-            let Some(row) = mark.line.checked_sub(1).map(|row| row as usize) else {
-                continue;
-            };
-            if !rows.contains(&row) {
-                continue;
-            }
-            let entry = found.entry(row).or_insert_with(|| LineDecoration::new(row));
-            if let Some((icon, color)) = &mark.icon {
-                *entry = entry.clone().with_gutter_icon(icon.clone(), *color);
+        for mark in self
+            .layers
+            .values()
+            .flat_map(|marks| on(marks, rows.clone()))
+        {
+            let row = mark.line as usize - 1;
+            let mut shown = found
+                .remove(&row)
+                .unwrap_or_else(|| LineDecoration::new(row));
+            if let Some((icon, color)) = mark.icon {
+                shown = shown.with_gutter_icon(icon, color);
             }
             if let Some(color) = mark.background {
-                *entry = entry.clone().with_background(color);
+                shown = shown.with_background(color);
             }
+            found.insert(row, shown);
         }
         found.into_values().collect()
     }
+}
+
+/// Marques des lignes `rows` (à partir de 0), sans parcourir les autres.
+fn on<M: Slide>(marks: &Sliding<M>, rows: Range<usize>) -> impl Iterator<Item = M> + '_ {
+    let first = marks.before(rows.start.saturating_add(1));
+    marks.get(first..marks.before(rows.end.saturating_add(1)))
 }
 
 /// Donne à l'éditeur les icônes et les fonds des lignes affichées.
@@ -197,16 +248,24 @@ impl Edit {
 }
 
 /// Déplace les marques avec leurs lignes ; deux marques devenues identiques n'en font plus qu'une.
-fn shift<M: PartialEq>(marks: &mut Vec<M>, edit: &Edit, line: impl Fn(&mut M) -> &mut u32) -> bool {
-    let mut changed = false;
-    for mark in marks.iter_mut() {
+/// Celles d'après le texte remplacé glissent d'un bloc.
+fn shift<M: Slide + PartialEq>(
+    marks: &mut Sliding<M>,
+    edit: &Edit,
+    line: impl Fn(&mut M) -> &mut u32,
+) -> bool {
+    let touched = marks.before(edit.start.row + 1)..marks.before(edit.old_end.row + 2);
+    let by = edit.new_end.row as isize - edit.old_end.row as isize;
+    let mut changed = by != 0 && touched.end < marks.len();
+    marks.push_from(touched.end, by);
+    marks.change(touched.clone(), |mark| {
         let line = line(mark);
         let moved = edit.moved(line.saturating_sub(1) as usize) as u32 + 1;
         changed |= *line != moved;
         *line = moved;
-    }
+    });
     if changed {
-        marks.dedup();
+        marks.merge(touched);
     }
     changed
 }
@@ -227,8 +286,11 @@ mod tests {
             old_end: point(to),
             new_end: point(new),
         };
-        let mut marks: Vec<_> = lines.iter().map(|line| LineMark::new(*line)).collect();
-        shift(&mut marks, &edit, |mark| &mut mark.line);
+        let mut marks = FileMarks::default();
+        let lines = lines.iter().map(|line| LineMark::new(*line));
+        marks.set(Layer::Git, lines.collect());
+        marks.edited(&edit);
+        let marks = marks.get(Layer::Git);
         marks.into_iter().map(|mark| mark.line).collect()
     }
 
@@ -247,6 +309,35 @@ mod tests {
         assert_eq!(after(&[1, 2, 3, 4, 5], (1, 0), (3, 2), (1, 6)), [1, 2, 3]);
         // Une ligne remplacée par trois.
         assert_eq!(after(&[2, 3], (1, 0), (1, 5), (3, 2)), [2, 5]);
+    }
+
+    #[test]
+    fn only_the_annotations_of_the_shown_lines_are_read() {
+        let note = |line: u32| Annotation {
+            line,
+            text: "é".repeat(line as usize % 7).into(),
+            color: gpui::red(),
+        };
+        let mut marks = FileMarks::default();
+        marks.set_annotations((1..=1_000).rev().map(note).collect());
+        assert_eq!(marks.longest_annotation(), 6);
+        let shown = |marks: &FileMarks, rows| {
+            let found = marks.annotations(rows).map(|note| note.line);
+            found.collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&marks, 4..7), [5, 6, 7]);
+        assert_eq!(shown(&marks, 999..5_000), [1_000]);
+        // Une ligne de plus au-dessus : la 5e est vide, les autres descendent.
+        let point = |row, column| Point { row, column };
+        marks.edited(&Edit {
+            start: point(4, 0),
+            old_end: point(4, 0),
+            new_end: point(5, 0),
+        });
+        assert_eq!(shown(&marks, 3..7), [4, 6, 7]);
+        marks.set_annotations(Vec::new());
+        assert_eq!(marks.longest_annotation(), 0);
+        assert!(marks.is_empty());
     }
 
     #[test]

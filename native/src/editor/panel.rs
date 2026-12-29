@@ -361,6 +361,9 @@ impl EditorView {
     ) -> AnyElement {
         let width = self.annotations_width(window, cx);
         let editor = self.surface(state);
+        let problems = self.tabs.active().map(|tab| &tab.data.problems);
+        let underlined = problems.filter(|problems| !problems.is_empty());
+        let underlined = underlined.map(|problems| problems.underlined());
         div()
             .relative()
             .size_full()
@@ -376,6 +379,9 @@ impl EditorView {
                 // Après l'éditeur : les lignes sont alors à leur place de cette image.
                 body.child(self.annotations(state, width, cx))
             })
+            .when_some(underlined, |body, rows| {
+                body.child(keep_underlined(state, rows, cx))
+            })
             .into_any_element()
     }
 
@@ -384,11 +390,10 @@ impl EditorView {
         let Some(marks) = self.path().and_then(|path| self.file_marks(path)) else {
             return px(0.);
         };
-        let marks = marks.borrow();
-        let longest = marks.annotations.iter().map(|a| a.text.chars().count());
-        let Some(longest) = longest.max() else {
+        let longest = marks.borrow().longest_annotation();
+        if longest == 0 {
             return px(0.);
-        };
+        }
         let font = gpui::font(cx.theme().mono_font_family.clone());
         let size = px(self.options.font_size);
         let text = window.text_system();
@@ -409,8 +414,11 @@ impl EditorView {
         canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
-                let Some(marks) = marks else { return };
-                for note in &marks.borrow().annotations {
+                let rows = state.read(cx).visible_row_range();
+                let (Some(marks), Some(rows)) = (marks, rows) else {
+                    return;
+                };
+                for note in marks.borrow().annotations(rows) {
                     let row = note.line.saturating_sub(1) as usize;
                     let Some(line) = state.read(cx).row_bounds(row) else {
                         continue;
@@ -556,6 +564,36 @@ impl EditorView {
             .children(server)
             .children(parts.map(|part| div().flex_none().child(part)))
     }
+}
+
+/// Dessiné après l'éditeur, il en connaît les lignes affichées : sorties de `underlined`, leurs
+/// diagnostics sont à souligner pour l'image suivante.
+fn keep_underlined(
+    state: &Entity<EditorState>,
+    underlined: std::ops::Range<usize>,
+    cx: &Context<EditorView>,
+) -> impl IntoElement + use<> {
+    let (state, this) = (state.clone(), cx.weak_entity());
+    canvas(
+        |_, _, _| (),
+        move |_, (), _, cx| {
+            let Some(rows) = state.read(cx).visible_row_range() else {
+                return;
+            };
+            if underlined.start <= rows.start && rows.end <= underlined.end {
+                return;
+            }
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(path) = this.path().map(std::path::Path::to_path_buf) {
+                        this.underline(&path, cx);
+                    }
+                });
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 fn too_large(size: u64) -> SharedString {

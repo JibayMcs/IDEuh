@@ -9,8 +9,9 @@ use ideuh_core::platform::Slash;
 use super::{ConflictsPage, Side, ask_abort, side_lines};
 use crate::editor::Layer;
 use crate::ui::git::changes::tests::{
-    Opened, accept, frame, git, idle, lines, open, press, repository, wait,
+    Opened, accept, confirm, frame, git, idle, lines, open, press, repository, wait,
 };
+use crate::ui::graph::tabs::CenterTabs;
 
 /// Fusion arrêtée : `a.txt` change des deux côtés aux lignes 2 et 8, `b.txt` est supprimé par la
 /// branche fusionnée.
@@ -77,6 +78,49 @@ fn a_side_shows_the_same_lines_as_the_conflict() {
     // Rien de notre côté : la place, après la ligne qui précède.
     assert_eq!(find(1, RegionKind::Ours, ours), 5..5);
     assert_eq!(find(1, RegionKind::Theirs, theirs), 6..7);
+}
+
+/// Fermer la page demande confirmation tant qu'une résolution n'est pas marquée.
+#[gpui::test]
+fn closing_an_unfinished_resolution_is_confirmed(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", stopped_merge);
+    let file = root.join("a.txt");
+    let editor = opened.editor(cx);
+    let workspace = opened.git.read_with(cx, |g, _| g.workspace().clone());
+    let tabs =
+        cx.update(|window, cx| cx.new(|cx| CenterTabs::new(workspace, editor.clone(), window, cx)));
+    let show = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| super::open(&opened.git, &editor, Some(file.slash()), cx));
+        wait(cx, "page ouverte", |cx| {
+            tabs.read_with(cx, |t, _| t.active_page() == Some("conflits"))
+                && editor.read_with(cx, |e, _| e.state(&file).is_some())
+        });
+    };
+    let close = |cx: &mut VisualTestContext| {
+        assert!(tabs.update_in(cx, |t, window, cx| t.close_active(window, cx)));
+    };
+    let closed = |cx: &mut VisualTestContext| tabs.read_with(cx, |t, _| t.active_page().is_none());
+    let asked = |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
+
+    // Rien de commencé : rien à demander.
+    show(cx);
+    close(cx);
+    assert!(closed(cx) && !asked(cx));
+
+    show(cx);
+    editor.update_in(cx, |e, window, cx| {
+        e.replace_text(&file, "résolu à moitié\n", window, cx);
+    });
+    cx.run_until_parked();
+    close(cx);
+    frame(cx);
+    press(cx, "escape");
+    assert!(!closed(cx) && !asked(cx));
+    close(cx);
+    confirm(cx);
+    wait(cx, "page fermée", closed);
+    // Le texte reste dans l'éditeur.
+    assert!(editor.read_with(cx, |e, _| e.is_dirty(&file)));
 }
 
 #[gpui::test]

@@ -52,3 +52,21 @@ fn files_with_errors_come_first() {
     ];
     assert_eq!(shown(filters), expected);
 }
+
+#[test]
+fn columns_are_in_utf16_units() {
+    let content = "a\nété 🦀 b\n";
+    // « b » : octet 11 de la ligne, 7 unités UTF-16 avant lui. Puis un octet au milieu d'un
+    // caractère, et une ligne que le texte n'a plus.
+    let starts = [
+        Position::new(1, 11),
+        Position::new(1, 1),
+        Position::new(9, 4),
+    ];
+    assert_eq!(columns_in(&Rope::from(content), &starts)[..2], [7, 0]);
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("a.txt");
+    assert_eq!(columns_on_disk(&file, &starts), [11, 1, 4]);
+    std::fs::write(&file, content).unwrap();
+    assert_eq!(columns_on_disk(&file, &starts)[..2], [7, 0]);
+}

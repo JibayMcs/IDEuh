@@ -4,6 +4,9 @@
 //! Qui produit un plan émet [`PreviewRefactor`] sur le `Workspace`. F2 dans l'éditeur renomme avec
 //! le serveur de langage du fichier s'il est prêt, et cherche sinon le mot dans le projet. Les
 //! éditions que les serveurs demandent (correctifs, commandes) sont aussi appliquées ici.
+//!
+//! Vérifier et écrire se font hors du fil principal, une opération à la fois ; il ne garde que les
+//! changements des onglets (`buffers.rs`).
 
 mod buffers;
 #[cfg(test)]
@@ -27,7 +30,7 @@ use ideuh_core::core::executor;
 use ideuh_core::lsp_client::types::{FileEdit, RenameTarget};
 use ideuh_core::lsp_client::{LanguageClient, Position};
 use ideuh_core::platform::Slash;
-use ideuh_core::refactor::{self, EditPreview, Key, NoBuffers, OpenDocument, Plan, TextualRename};
+use ideuh_core::refactor::{self, Buffers, EditPreview, Key, OpenDocument, Plan, TextualRename};
 
 use super::commands::{RenameSymbol, UndoRefactor};
 use super::i18n::{t, t_count, t_with};
@@ -35,7 +38,8 @@ use super::icons::IconName;
 use super::lsp::{ApplyEdit, LspUpdate, Reply};
 use crate::app::Workspace;
 use crate::editor::{EditorView, core_position};
-pub use buffers::EditorBuffers;
+
+use buffers::RemoteBuffers;
 
 const KEY_CONTEXT: &str = "IdeuhRefactor";
 /// Contexte de l'éditeur (`editor/panel.rs`) : F2 n'y vaut que là, l'explorateur garde le sien.
@@ -398,7 +402,7 @@ impl RefactorView {
                 let plan = Plan::from_workspace_edit(edit, title);
                 if !plan.steps.is_empty() && plan.only_edits(&path) {
                     this.close(window, cx);
-                    this.apply_now(&plan, window, cx);
+                    this.apply_now(plan, None, window, cx);
                 } else {
                     this.preview(plan, false, window, cx);
                 }
@@ -413,38 +417,94 @@ impl RefactorView {
         if plan.steps.is_empty() {
             request.reply.send(true);
         } else if !request.preview {
-            let applied = self.apply_now(&plan, window, cx);
-            request.reply.send(applied);
+            self.apply_now(plan, Some(request.reply.clone()), window, cx);
         } else if !self.busy && !self.is_open() {
             self.preview(plan, false, window, cx);
             self.answer = Some(request.reply.clone());
         }
     }
 
-    /// Applique un plan sans le montrer ; `false` s'il échoue, et rien n'a alors changé.
-    fn apply_now(&mut self, plan: &Plan, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Fait `work` sur un fil à part, avec les fichiers ouverts, puis `done` sur le fil principal.
+    /// Une seule opération à la fois : l'appelant a vérifié `busy`.
+    fn run<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce(&mut RemoteBuffers) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (mut buffers, requests) = buffers::remote(&self.editor, cx);
+        let working = executor::spawn_blocking(move || work(&mut buffers));
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            // Se finit avec le travail, qui détient l'autre bout.
+            while let Some(request) = requests.next().await {
+                let served = this.update_in(cx, |this, window, cx| {
+                    request.serve(&this.editor, window, cx);
+                });
+                // Projet fermé : la demande suivante est refusée, et le cœur revient en arrière.
+                if served.is_err() {
+                    return;
+                }
+            }
+            let result = working.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                let result = result.map_err(|e| e.to_string()).and_then(|r| r);
+                done(this, result, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Une opération est en cours : le dit, et rend vrai.
+    fn refuse_busy(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.busy {
+            self.notify(t("native.refactor.busy"), window, cx);
+        }
+        self.busy
+    }
+
+    /// Applique un plan sans le montrer. En cas d'échec, rien n'a changé. `reply` : le serveur qui
+    /// l'a demandé attend le résultat.
+    fn apply_now(
+        &mut self,
+        plan: Plan,
+        reply: Option<Reply>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = move |applied| {
+            if let Some(reply) = &reply {
+                reply.send(applied);
+            }
+        };
         // Un seul fichier, déjà ouvert : une modification comme une autre, que Ctrl+Z annule.
         if let [FileEdit::Edit { path, edits, .. }] = plan.steps.as_slice() {
             let applied = self
                 .editor
                 .update(cx, |editor, cx| editor.apply_edits(path, edits, window, cx));
             if applied {
-                return true;
+                return answer(true);
             }
+        }
+        if self.refuse_busy(window, cx) {
+            return answer(false);
         }
         let core = self.workspace.read(cx).core().clone();
-        let mut buffers = EditorBuffers {
-            editor: &self.editor,
+        self.run(
+            move |buffers| refactor::apply(&core, &plan, buffers).map_err(|e| e.to_string()),
+            move |this, result, window, cx| {
+                answer(result.is_ok());
+                if let Err(message) = result {
+                    this.fail(message, window, cx);
+                }
+            },
             window,
             cx,
-        };
-        match refactor::apply(&core, plan, &mut buffers) {
-            Ok(_) => true,
-            Err(e) => {
-                self.fail(e.to_string(), window, cx);
-                false
-            }
-        }
+        );
     }
 
     /// Montre le plan, tout coché ; les fichiers sont lus hors du fil principal.
@@ -558,49 +618,21 @@ impl RefactorView {
             .collect();
         let core = self.workspace.read(cx).core().clone();
         let stale = t("native.refactor.stale").to_string();
-        // Les fichiers ouverts ne se modifient que sur le fil principal ; sans eux, tout le
-        // travail se fait à côté.
-        let touched = plan.touched_paths();
-        let touches_open = self
-            .editor
-            .read(cx)
-            .paths()
-            .any(|open| touched.iter().any(|touched| open.starts_with(touched)));
-        if touches_open {
-            let current = |path: &Path| {
-                buffers::open_text(&self.editor, path, cx)
-                    .or_else(|| std::fs::read_to_string(path).ok())
-            };
-            let result = if unchanged(&edited, current) {
-                let mut buffers = EditorBuffers {
-                    editor: &self.editor,
-                    window,
-                    cx,
+        self.run(
+            move |buffers| {
+                let current = |path: &Path| {
+                    let open = buffers.text(path);
+                    open.or_else(|| std::fs::read_to_string(path).ok())
                 };
-                refactor::apply(&core, &plan, &mut buffers).map_err(|e| e.to_string())
-            } else {
-                Err(stale)
-            };
-            self.applied(result, window, cx);
-            return;
-        }
-        let applying = executor::spawn_blocking(move || {
-            if !unchanged(&edited, |path| std::fs::read_to_string(path).ok()) {
-                return Err(stale);
-            }
-            refactor::apply(&core, &plan, &mut NoBuffers).map_err(|e| e.to_string())
-        });
-        self.busy = true;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = applying.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                let result = result.map_err(|e| e.to_string()).and_then(|r| r);
-                this.applied(result, window, cx);
-            });
-        })
-        .detach();
+                if !unchanged(&edited, current) {
+                    return Err(stale);
+                }
+                refactor::apply(&core, &plan, buffers).map_err(|e| e.to_string())
+            },
+            Self::applied,
+            window,
+            cx,
+        );
     }
 
     /// Réussite : la boîte se ferme et propose d'annuler. Échec : elle reste, rien n'a changé.
@@ -633,21 +665,23 @@ impl RefactorView {
 
     /// Annule la dernière refactorisation appliquée.
     pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_busy(window, cx) {
+            return;
+        }
         let core = self.workspace.read(cx).core().clone();
-        let mut buffers = EditorBuffers {
-            editor: &self.editor,
+        self.run(
+            move |buffers| refactor::undo(&core, buffers).map_err(|e| e.to_string()),
+            |this, undone, window, cx| match undone {
+                Ok(Some(undone)) => {
+                    let message = t_with("refactor.undone", &[("title", &undone.title)]);
+                    this.notify(message, window, cx);
+                }
+                Ok(None) => this.notify(t("refactor.nothingToUndo"), window, cx),
+                Err(message) => this.fail(message, window, cx),
+            },
             window,
             cx,
-        };
-        let undone = refactor::undo(&core, &mut buffers);
-        match undone {
-            Ok(Some(undone)) => {
-                let message = t_with("refactor.undone", &[("title", &undone.title)]);
-                self.notify(message, window, cx);
-            }
-            Ok(None) => self.notify(t("refactor.nothingToUndo"), window, cx),
-            Err(e) => self.fail(e.to_string(), window, cx),
-        }
+        );
     }
 
     fn relative(&self, path: &Path, cx: &App) -> String {
