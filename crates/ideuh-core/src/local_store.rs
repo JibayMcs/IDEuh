@@ -80,6 +80,22 @@ pub fn save_breakpoints(path: &Path, root: &str, lines: &BTreeMap<String, Vec<u3
     })
 }
 
+/// Brouillon de commit d'un dépôt ; `None` s'il n'y en a pas, ou s'il est illisible.
+pub fn commit_draft(core: &Core, root: &str) -> Result<Option<CommitDraft>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    Ok(store.and_then(|mut store| store.commit_drafts.remove(root)))
+}
+
+/// Enregistre le brouillon de commit d'un dépôt (`ideuh.commit:<racine>`), sans toucher aux autres
+/// clés.
+pub fn save_commit_draft(core: &Core, root: &str, draft: &CommitDraft) -> Result<()> {
+    let value = serde_json::to_string(draft)?;
+    change(&core.paths.data_dir()?.join(FILE), |entries| {
+        entries.insert(format!("{PREFIX}commit:{root}"), value);
+        Ok(())
+    })
+}
+
 /// Nombre de terminaux de la session d'un projet ; `None` si elle n'a jamais été enregistrée.
 pub fn terminals(core: &Core, root: &str) -> Result<Option<u32>> {
     let store = read(&core.paths.data_dir()?.join(FILE))?;

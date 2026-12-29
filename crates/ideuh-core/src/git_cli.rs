@@ -219,7 +219,7 @@ pub async fn git_revert_hunk(core: &Core, root: &str, path: String, hunk: Hunk) 
 }
 
 /// Fichier commité en partie : les blocs écartés restent dans le dossier de travail.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartialFile {
     pub path: String,
