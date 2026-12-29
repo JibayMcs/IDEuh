@@ -14,6 +14,7 @@ pub mod home;
 pub mod host;
 pub mod instance;
 pub mod state;
+pub mod terminals;
 #[cfg(test)]
 mod tests;
 

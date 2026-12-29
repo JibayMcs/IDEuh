@@ -88,6 +88,7 @@ Avec une implémentation par défaut :
 | `stored_sessions`     | sessions enregistrées pour un projet                  | aucune                            |
 | `sessions_dir`        | dossier de sessions à surveiller                      | aucun                             |
 | `session_journal`, `session_title`, `session_messages`, `session_context`, `session_companion` | lecture d'un transcript ou journal | rien |
+| `delete_session`      | met à la corbeille les fichiers d'une session, et eux seuls | refus                       |
 | `read_chat`           | range une ligne de journal dans la conversation détaillée | étapes de `log_entries`       |
 | `install_hooks`       | options qui installent les hooks d'une session        | aucune option                     |
 | `hook`                | entrée du relais `ideuh --hook` : décision, événement | rien                              |
@@ -97,6 +98,10 @@ Avec une implémentation par défaut :
 des exceptions listées plus haut : ils appellent ces méthodes. L'interface lit la liste par
 `assistants::list` (commande `assistants_list`) et les quotas par `assistants::usage`
 (`assistant_usage`).
+
+`delete_session` ne supprime rien lui-même : il donne chaque chemin à la fonction `trash` reçue
+(la corbeille du système), après avoir vérifié l'identifiant. `conversations::delete` a déjà refusé
+une session ouverte.
 
 ## Flux d'un tour
 

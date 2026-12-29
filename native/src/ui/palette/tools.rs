@@ -12,8 +12,8 @@ use gpui_component::dock::DockPlacement;
 use ideuh_core::core::WorkspaceId;
 
 use super::super::commands::{
-    CloseTab, QuickOpen, SearchFiles, SearchSymbols, ShowPalette, ToggleClaude, ToggleFiles,
-    ToggleTerminal, keymap,
+    CloseTab, NewConversation, QuickOpen, SearchFiles, SearchSymbols, ShowPalette, ToggleClaude,
+    ToggleFiles, ToggleTerminal, keymap,
 };
 use super::super::search::{SearchEvent, SearchView};
 use super::super::workspace::WorkspaceView;
@@ -279,7 +279,7 @@ pub fn listen<E: InteractiveElement>(
         toggle(DockPlacement::Right),
         toggle(DockPlacement::Bottom),
     );
-    let editor = project.clone();
+    let (editor, conversations) = (project.clone(), project.clone());
     element
         // Ctrl+W ferme d'abord le fichier ouvert, comme la version Tauri ; sans fichier, la
         // commande globale ferme l'onglet du projet.
@@ -290,6 +290,10 @@ pub fn listen<E: InteractiveElement>(
             } else {
                 cx.propagate();
             }
+        })
+        .on_action(move |_: &NewConversation, window, cx| {
+            let conversations = conversations.read(cx).conversations().clone();
+            conversations.update(cx, |view, cx| view.create(None, window, cx));
         })
         .on_action(move |_: &QuickOpen, window, cx| {
             files.update(cx, |tools, cx| tools.quick_open(window, cx));

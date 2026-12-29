@@ -246,7 +246,8 @@ pub(crate) fn launched(core: &Core, root: &Path, id: &str, engine: AssistantId, 
 
 /// La session tourne dans le terminal `pty` ; `task` : session d'une tâche parallèle.
 pub(crate) fn opened(core: &Core, id: &str, pty: u32, task: bool) {
-    let finished = update(core, id, false, |s| {
+    // Annoncé même si la passation ne change pas : la session est ouverte.
+    let finished = update(core, id, true, |s| {
         s.task |= task;
         s.pty = Some(pty);
         s.set_activity(None)
@@ -256,7 +257,7 @@ pub(crate) fn opened(core: &Core, id: &str, pty: u32, task: bool) {
 
 /// Le terminal `pty` de la session est fini. Sans effet si elle a été relancée dans un autre.
 pub(crate) fn closed(core: &Core, id: &str, pty: u32) {
-    let finished = update(core, id, false, |s| {
+    let finished = update(core, id, true, |s| {
         if s.pty != Some(pty) {
             return None;
         }
@@ -264,6 +265,29 @@ pub(crate) fn closed(core: &Core, id: &str, pty: u32) {
         s.set_activity(None)
     });
     finish(core, id, finished);
+}
+
+/// Activité d'une session après un événement de ses hooks ; `None` : session terminée.
+pub(crate) fn activity_after(previous: Option<Activity>, event: &HookEvent) -> Option<Activity> {
+    match event.event.as_str() {
+        "SessionStart" | "Stop" => Some(Activity::Idle),
+        "UserPromptSubmit" | "PreToolUse" => Some(Activity::Working),
+        // Rappel d'inactivité : la session est au repos, sans demande de permission.
+        "Notification" if crate::tasks::is_idle_reminder(event) => previous.map(|_| Activity::Idle),
+        "Notification" => Some(Activity::Waiting),
+        "SessionEnd" => None,
+        _ => previous,
+    }
+}
+
+/// Sessions ouvertes dans un terminal d'IDEuh, avec leur activité (`None` : pas encore prête).
+pub fn open_sessions(core: &Core) -> HashMap<String, Option<Activity>> {
+    let sessions = core.handoffs.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    sessions
+        .iter()
+        .filter(|(_, s)| s.pty.is_some())
+        .map(|(id, s)| (id.clone(), s.activity))
+        .collect()
 }
 
 /// Événement d'une session d'agent : son activité, qui fait avancer la passation.
@@ -279,18 +303,7 @@ pub(crate) fn on_hook(core: &Core, event: &HookEvent) {
     if !known {
         return;
     }
-    let finished = update(core, id, false, |s| {
-        let activity = match event.event.as_str() {
-            "SessionStart" | "Stop" => Some(Activity::Idle),
-            "UserPromptSubmit" | "PreToolUse" => Some(Activity::Working),
-            // Rappel d'inactivité : la session est au repos, sans demande de permission.
-            "Notification" if crate::tasks::is_idle_reminder(event) => s.activity.map(|_| Activity::Idle),
-            "Notification" => Some(Activity::Waiting),
-            "SessionEnd" => None,
-            _ => return None,
-        };
-        s.set_activity(activity)
-    });
+    let finished = update(core, id, false, |s| s.set_activity(activity_after(s.activity, event)));
     finish(core, id, finished);
 }
 

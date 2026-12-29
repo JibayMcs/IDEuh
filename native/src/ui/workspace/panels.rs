@@ -1,5 +1,5 @@
-//! Volets du dock d'un projet : l'explorateur et l'éditeur. Les conversations et les terminaux ne
-//! sont encore que des emplacements.
+//! Volets du dock d'un projet : l'explorateur, l'éditeur et les conversations. Les terminaux ne sont
+//! encore qu'un emplacement.
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -10,6 +10,7 @@ use gpui_component::dock::{
 };
 use gpui_component::{ActiveTheme, Icon};
 
+use super::super::conversations::ConversationsView;
 use super::super::explorer::ExplorerView;
 use super::super::i18n::{t, t_with};
 use super::super::icons::IconName;
@@ -21,7 +22,6 @@ use crate::editor::EditorView;
 #[derive(Clone, Copy)]
 enum Kind {
     Editor,
-    Claude,
     Terminal,
 }
 
@@ -30,7 +30,6 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::Editor => "ideuh.editor",
-            Self::Claude => "ideuh.claude",
             Self::Terminal => "ideuh.terminal",
         }
     }
@@ -38,7 +37,6 @@ impl Kind {
     fn title(self) -> &'static str {
         match self {
             Self::Editor => "native.dock.editor",
-            Self::Claude => "native.dock.claude",
             Self::Terminal => "native.dock.terminal",
         }
     }
@@ -46,7 +44,6 @@ impl Kind {
     fn icon(self) -> IconName {
         match self {
             Self::Editor => IconName::Folder,
-            Self::Claude => IconName::Bot,
             Self::Terminal => IconName::SquareTerminal,
         }
     }
@@ -147,18 +144,25 @@ fn open_requested(
         .detach();
 }
 
-/// Le dock d'un projet : l'éditeur au centre, et ses trois volets. Rend aussi l'éditeur.
+/// Le dock d'un projet : l'éditeur au centre, et ses trois volets. Rend aussi l'éditeur et le
+/// panneau des conversations.
 pub fn dock(
     workspace: &Entity<Workspace>,
     window: &mut Window,
     cx: &mut App,
-) -> (Entity<DockArea>, Entity<EditorView>) {
+) -> (
+    Entity<DockArea>,
+    Entity<EditorView>,
+    Entity<ConversationsView>,
+) {
     let id = workspace.read(cx).id().to_string();
     let (area, _) = DockSkin::dock_area(format!("projet-{id}"), Some(1), window, cx);
     let editor = cx.new(|cx| EditorView::embedded(window, cx));
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
     let files = DockLayout::tabs().panel_view(panel_handle(explorer), cx);
+    let conversations = cx.new(|cx| ConversationsView::new(workspace.clone(), window, cx));
+    let claude = DockLayout::tabs().panel_view(panel_handle(conversations.clone()), cx);
     let layout = |kind: Kind, cx: &mut App| {
         let panel = cx.new(|cx: &mut Context<Placeholder>| {
             cx.observe(workspace, |_, _, cx| cx.notify()).detach();
@@ -174,7 +178,7 @@ pub fn dock(
     let center = layout(Kind::Editor, cx);
     let docks = [
         (DockPlacement::Left, files, 260.),
-        (DockPlacement::Right, layout(Kind::Claude, cx), 360.),
+        (DockPlacement::Right, claude, 360.),
         (DockPlacement::Bottom, layout(Kind::Terminal, cx), 220.),
     ];
     area.update(cx, |area, cx| {
@@ -184,5 +188,5 @@ pub fn dock(
             area.set_dock_size(placement, px(size), window, cx);
         }
     });
-    (area, editor)
+    (area, editor, conversations)
 }
