@@ -29,8 +29,11 @@ actions!(
         FileSymbols,
         RenameSymbol,
         UndoRefactor,
-        // Pas encore portées : sans écouteur, leur raccourci reste libre.
         SaveFile,
+        GoToLine,
+        FindInFile,
+        ReplaceInFile,
+        // Pas encore portées : sans écouteur, leur raccourci reste libre.
         Orchestrate,
         OpenWebPage,
         ToggleWebPage,

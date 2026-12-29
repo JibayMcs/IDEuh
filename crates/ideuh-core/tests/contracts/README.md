@@ -160,8 +160,8 @@ localStorage telles quelles. Seules les clés `ideuh.*` sont copiées.
 - Le localStorage reste la source ; le fichier n'est qu'un miroir (`src/lib/localStoreMirror.ts`),
   réécrit en entier au démarrage, au plus 500 ms après une écriture, et à la fermeture de la
   fenêtre (au mieux : une fermeture par le système peut perdre la dernière demi-seconde).
-- L'application native y met à jour ce qu'elle gère, sans toucher au reste : `ideuh.breakpoints:*` et
-  le champ `terminals` de `ideuh.session:*`. La version Tauri ne relit pas ces changements et les
+- L'application native y met à jour ce qu'elle gère, sans toucher au reste : `ideuh.breakpoints:*` et,
+  dans `ideuh.session:*`, le champ `terminals`, les onglets de sorte `file` et l'onglet actif. La version Tauri ne relit pas ces changements et les
   remplace à sa prochaine copie.
 - Écriture atomique par la commande `local_store_save` (`crates/ideuh-core/src/local_store.rs`).
 - Lecture typée : `local_store::read`, qui garde brutes les clés inconnues ou illisibles. Testée

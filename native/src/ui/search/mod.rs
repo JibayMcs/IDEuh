@@ -309,7 +309,6 @@ impl SearchView {
             return (targets, skipped);
         };
         let editor = self.editor.read(cx);
-        let dirty = editor.path().filter(|_| editor.is_modified());
         for (i, file) in result.files.iter().enumerate() {
             let kept = |found| !self.excluded.contains(&excluded_key(file, found));
             let matches: Vec<(u32, u32)> = file
@@ -326,7 +325,7 @@ impl SearchView {
             if matches.is_empty() {
                 continue;
             }
-            if dirty == Some(Path::new(&file.path)) {
+            if editor.is_dirty(Path::new(&file.path)) {
                 skipped.push(file.rel_path.clone());
             } else {
                 targets.push(ReplaceFile {
@@ -378,7 +377,7 @@ impl SearchView {
             return;
         }
         let core = workspace.core().clone();
-        let paths: Vec<PathBuf> = targets.iter().map(|f| PathBuf::from(&f.path)).collect();
+        let written: Vec<String> = targets.iter().map(|f| f.path.clone()).collect();
         self.replacing = true;
         let replacing =
             executor::spawn(
@@ -402,30 +401,14 @@ impl SearchView {
                     Ok(Err(e)) => e.to_string().into(),
                     Err(e) => e.to_string().into(),
                 });
-                this.reload_editor(&paths, window, cx);
+                // Sans attendre la surveillance des fichiers, qui en ignore certains.
+                this.editor
+                    .update(cx, |editor, cx| editor.disk_changed(&written, window, cx));
                 this.run(Duration::ZERO, cx);
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    /// Le fichier ouvert, s'il vient d'être réécrit et n'a pas de saisie à perdre, est relu.
-    fn reload_editor(&self, written: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        self.editor.update(cx, |editor, cx| {
-            let Some(path) = editor.path().filter(|_| !editor.is_modified()) else {
-                return;
-            };
-            if !written.iter().any(|w| w == path) {
-                return;
-            }
-            let path = path.to_path_buf();
-            let position = editor.state().read(cx).cursor_position();
-            editor.open(&path, window, cx);
-            editor.state().clone().update(cx, |state, cx| {
-                state.set_cursor_position(position, window, cx)
-            });
-        });
     }
 
     fn toggle(&mut self, flag: Flag, window: &mut Window, cx: &mut Context<Self>) {

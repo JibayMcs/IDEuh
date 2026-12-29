@@ -17,6 +17,7 @@ use ideuh_core::tabs;
 use crate::app::{self, AppState, Status, Workspace};
 use crate::ui;
 use crate::ui::main_window::MainWindow;
+use crate::ui::search::SearchView;
 use crate::ui::workspace::WorkspaceView;
 
 /// Dessine et fait tourner gpui jusqu'à ce que `check` réponde.
@@ -119,14 +120,26 @@ pub(crate) fn open_project<'a>(
     (project, cx)
 }
 
-/// Ouvre `name` dans l'éditeur, qui prend le focus.
+/// Ouvre `name` dans l'éditeur, qui prend le focus, et attend son texte.
 pub(crate) fn open_in_editor(project: &Project, name: &str, cx: &mut VisualTestContext) {
     let path = project.root.join(name);
     let editor = project.view.read_with(cx, |view, _| view.editor().clone());
     editor.update_in(cx, |editor, window, cx| {
-        editor.request_open(path, window, cx)
+        editor.request_open(path.clone(), window, cx)
     });
-    cx.run_until_parked();
+    wait(cx, "fichier lu", |cx| {
+        editor.read_with(cx, |editor, _| editor.state(&path).map(|_| ()))
+    });
+}
+
+/// Relance une recherche restée sans réponse : le cœur n'en mène qu'une à la fois dans le
+/// processus, donc celle d'un test voisin peut annuler celle-ci.
+pub(crate) fn restart_cancelled(search: &Entity<SearchView>, cx: &mut VisualTestContext) {
+    search.update(cx, |search, cx| {
+        if !search.searching && search.result.is_none() {
+            search.run(Duration::ZERO, cx);
+        }
+    });
 }
 
 fn read(root: &Path, name: &str) -> String {
@@ -138,12 +151,14 @@ fn replace_keeps_excluded_matches_and_unsaved_files(cx: &mut TestAppContext) {
     let (project, cx) = open_project(cx, &[("a.txt", "alpha\nalpha\n"), ("b.txt", "alpha\n")]);
     open_in_editor(&project, "b.txt", cx);
     let editor = project.view.read_with(cx, |view, _| view.editor().clone());
-    let state = editor.read_with(cx, |editor, _| editor.state().clone());
+    let state = editor.read_with(cx, |editor, _| editor.active_state().cloned().unwrap());
     state.update_in(cx, |state, window, cx| {
         state.replace_all("alpha non enregistré\n", window, cx)
     });
     cx.run_until_parked();
     assert!(editor.read_with(cx, |editor, _| editor.is_modified()));
+    // Épargné même quand un autre onglet est affiché.
+    open_in_editor(&project, "a.txt", cx);
 
     cx.simulate_keystrokes("ctrl-shift-f");
     cx.run_until_parked();
@@ -160,6 +175,7 @@ fn replace_keeps_excluded_matches_and_unsaved_files(cx: &mut TestAppContext) {
         search.run(Duration::ZERO, cx);
     });
     wait(cx, "aperçu", |cx| {
+        restart_cancelled(&search, cx);
         search.read_with(cx, |search, _| {
             let result = search.result()?;
             let found = result.files.first()?.matches.first()?;
@@ -180,4 +196,11 @@ fn replace_keeps_excluded_matches_and_unsaved_files(cx: &mut TestAppContext) {
     assert!(notice.contains("b.txt"), "{notice}");
     assert_eq!(read(&project.root, "a.txt"), "beta\nalpha\n");
     assert_eq!(read(&project.root, "b.txt"), "alpha\n");
+    // L'onglet du fichier réécrit est relu.
+    wait(cx, "a.txt relu", |cx| {
+        editor.read_with(cx, |editor, cx| {
+            let text = editor.active_state()?.read(cx).value();
+            (text == "beta\nalpha\n").then_some(())
+        })
+    });
 }

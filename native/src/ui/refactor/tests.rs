@@ -29,18 +29,24 @@ fn textual_rename_is_previewed_applied_and_undone(cx: &mut TestAppContext) {
         &[
             ("a.rs", a),
             ("b.rs", "use a::vieux;\n"),
+            ("c.rs", "vieux();\n"),
             ("notes.md", "vieux\n"),
         ],
     );
     let read = |name: &str| std::fs::read_to_string(project.root.join(name)).unwrap();
+    // Un autre onglet, que l'éditeur n'affiche pas.
+    open_in_editor(&project, "c.rs", cx);
     open_in_editor(&project, "a.rs", cx);
     let editor = project.view.read_with(cx, |view, _| view.editor().clone());
     editor.update_in(cx, |editor, window, cx| editor.go_to(1, 5, window, cx));
     let refactor = project
         .view
         .read_with(cx, |view, _| view.refactor().clone());
-    let text = |cx: &mut gpui::VisualTestContext| {
-        editor.read_with(cx, |e, cx| e.state().read(cx).value().to_string())
+    let text = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let path = project.root.join(name);
+        editor.read_with(cx, |e, cx| {
+            e.state(&path).unwrap().read(cx).value().to_string()
+        })
     };
 
     cx.simulate_keystrokes("f2");
@@ -56,22 +62,26 @@ fn textual_rename_is_previewed_applied_and_undone(cx: &mut TestAppContext) {
     // Le fichier courant d'abord ; les autres langages sont laissés.
     assert_eq!(
         files,
-        [project.root.join("a.rs"), project.root.join("b.rs")]
+        ["a.rs", "b.rs", "c.rs"].map(|name| project.root.join(name))
     );
     cx.simulate_keystrokes("ctrl-enter");
     wait(cx, "appliqué", |cx| {
         refactor.read_with(cx, |view, _| (!view.is_open()).then_some(()))
     });
-    // Le document ouvert est modifié dans l'éditeur, les autres sur le disque.
-    assert_eq!(text(cx), a.replace("vieux", "neuf"));
+    // Les fichiers ouverts sont modifiés dans l'éditeur, les autres sur le disque.
+    assert_eq!(text("a.rs", cx), a.replace("vieux", "neuf"));
+    assert_eq!(text("c.rs", cx), "neuf();\n");
     assert!(editor.read_with(cx, |e, _| e.is_modified()));
+    assert!(editor.read_with(cx, |e, _| e.is_dirty(&project.root.join("c.rs"))));
+    assert_eq!(read("c.rs"), "vieux();\n");
     assert_eq!(read("a.rs"), a);
     assert_eq!(read("b.rs"), "use a::neuf;\n");
     assert_eq!(read("notes.md"), "vieux\n");
 
     refactor.update_in(cx, |view, window, cx| view.undo(window, cx));
     cx.run_until_parked();
-    assert_eq!(text(cx), a);
+    assert_eq!(text("a.rs", cx), a);
+    assert_eq!(text("c.rs", cx), "vieux();\n");
     assert_eq!(read("b.rs"), "use a::vieux;\n");
 }
 

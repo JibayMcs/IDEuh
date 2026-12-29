@@ -26,7 +26,10 @@ fn outline_jumps_to_the_symbol_and_the_index_is_followed(cx: &mut TestAppContext
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let editor = project.view.read_with(cx, |view, _| view.editor().clone());
-    let cursor = editor.read_with(cx, |editor, cx| editor.state().read(cx).cursor_position());
+    let cursor = editor.read_with(cx, |editor, cx| {
+        let state = editor.active_state().unwrap();
+        state.read(cx).cursor_position()
+    });
     assert_eq!(cursor.line, 2);
 
     let indicator = cx.update(|_, cx| IndexIndicator::new(&project.workspace, cx));

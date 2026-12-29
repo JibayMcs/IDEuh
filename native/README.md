@@ -24,47 +24,48 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 
 ## Organisation
 
-| Chemin                      | Rôle                                                                      |
-| --------------------------- | ------------------------------------------------------------------------- |
-| `src/main.rs`               | modes sans fenêtre, puis `app::run`                                       |
-| `src/app/mod.rs`            | démarrage, services du cœur, arrêt                                        |
-| `src/app/instance.rs`       | instance unique                                                           |
-| `src/app/host.rs`           | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
-| `src/app/closing.rs`        | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
-| `src/app/state.rs`          | `AppState` et `Workspace` : onglets, projets, distribution des événements |
-| `src/app/commands/`         | registre des commandes, raccourcis, recherche floue                       |
-| `src/app/alerts/`           | alerte de quota proche, son des alertes                                   |
-| `src/app/terminals.rs`      | demandes adressées au volet terminal (`TerminalRequest`)                  |
-| `src/app/asks.rs`           | questions du cœur en attente (confirmations MCP)                          |
-| `src/app/home.rs`           | `Home` : projets récents, poids disque, nettoyage                         |
-| `src/app/tests.rs`          | tests de l'application sans affichage                                     |
-| `src/ui/mod.rs`             | initialisation des vues, ouverture de la fenêtre principale               |
-| `src/ui/main_window.rs`     | barre des onglets et contenu de l'onglet actif                            |
-| `src/ui/close/`             | boîte de la fermeture refusée                                             |
-| `src/ui/tabs/`              | barre des onglets de projet                                               |
-| `src/ui/home/`              | accueil : cartes, graphique des poids, confirmation du nettoyage          |
-| `src/ui/workspace/`         | projet d'un onglet et son dock à trois volets                             |
-| `src/ui/commands.rs`        | actions et routage des raccourcis                                         |
-| `src/ui/palette/`           | palette, recherche de fichier et de symbole, plan du fichier              |
-| `src/ui/search/`            | recherche et remplacement dans les fichiers                               |
-| `src/ui/symbols/`           | état de l'index, icônes par genre, filtre du plan du fichier              |
-| `src/ui/refactor/`          | aperçu, application et annulation des refactorisations ; renommage        |
-| `src/ui/explorer/`          | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
-| `src/ui/git/`               | état Git du projet ; `changes/` : panneau Modifications                   |
-| `src/ui/conversations/`     | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
-| `src/ui/handoff/`           | passation : état, blocages, échecs, bandeau                               |
-| `src/ui/terminal/`          | volet Terminal : onglets, recherche, cloche, persistance                  |
-| `src/ui/tasks/`             | panneau Tâches : graphes, tâches manuelles, files d'intégration           |
-| `src/ui/node/`              | panneau du nœud sélectionné ; règles des actions, de la correction        |
-| `src/ui/run/`               | vue d'un run : tâches, vérifications, fusion, abandon                     |
-| `src/ui/ask/`               | boîte des questions du cœur                                               |
-| `src/ui/graph/`             | onglets de graphes, en-tête et canevas ; `state` : état sans affichage    |
-| `src/terminal/`             | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
-| `src/ui/settings/`          | panneau des réglages (`settings.toml`, par le cœur)                       |
-| `src/i18n/`                 | langue courante ; textes dans `../locales/`                               |
-| `src/theme/`                | thèmes clair et sombre                                                    |
-| `src/ui/icons.rs`           | icônes Lucide embarquées                                                  |
-| `src/{shell,editor,graph}*` | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
+| Chemin                  | Rôle                                                                      |
+| ----------------------- | ------------------------------------------------------------------------- |
+| `src/main.rs`           | modes sans fenêtre, puis `app::run`                                       |
+| `src/app/mod.rs`        | démarrage, services du cœur, arrêt                                        |
+| `src/app/instance.rs`   | instance unique                                                           |
+| `src/app/host.rs`       | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
+| `src/app/closing.rs`    | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
+| `src/app/state.rs`      | `AppState` et `Workspace` : onglets, projets, distribution des événements |
+| `src/app/commands/`     | registre des commandes, raccourcis, recherche floue                       |
+| `src/app/alerts/`       | alerte de quota proche, son des alertes                                   |
+| `src/app/terminals.rs`  | demandes adressées au volet terminal (`TerminalRequest`)                  |
+| `src/app/asks.rs`       | questions du cœur en attente (confirmations MCP)                          |
+| `src/app/home.rs`       | `Home` : projets récents, poids disque, nettoyage                         |
+| `src/app/tests.rs`      | tests de l'application sans affichage                                     |
+| `src/ui/mod.rs`         | initialisation des vues, ouverture de la fenêtre principale               |
+| `src/ui/main_window.rs` | barre des onglets et contenu de l'onglet actif                            |
+| `src/ui/close/`         | boîte de la fermeture refusée                                             |
+| `src/ui/tabs/`          | barre des onglets de projet                                               |
+| `src/ui/home/`          | accueil : cartes, graphique des poids, confirmation du nettoyage          |
+| `src/ui/workspace/`     | projet d'un onglet et son dock à trois volets                             |
+| `src/ui/commands.rs`    | actions et routage des raccourcis                                         |
+| `src/ui/palette/`       | palette, recherche de fichier et de symbole, plan du fichier              |
+| `src/ui/search/`        | recherche et remplacement dans les fichiers                               |
+| `src/ui/symbols/`       | état de l'index, icônes par genre, filtre du plan du fichier              |
+| `src/ui/refactor/`      | aperçu, application et annulation des refactorisations ; renommage        |
+| `src/ui/explorer/`      | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
+| `src/ui/git/`           | état Git du projet ; `changes/` : panneau Modifications                   |
+| `src/ui/conversations/` | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
+| `src/ui/handoff/`       | passation : état, blocages, échecs, bandeau                               |
+| `src/ui/terminal/`      | volet Terminal : onglets, recherche, cloche, persistance                  |
+| `src/ui/tasks/`         | panneau Tâches : graphes, tâches manuelles, files d'intégration           |
+| `src/ui/node/`          | panneau du nœud sélectionné ; règles des actions, de la correction        |
+| `src/ui/run/`           | vue d'un run : tâches, vérifications, fusion, abandon                     |
+| `src/ui/ask/`           | boîte des questions du cœur                                               |
+| `src/ui/graph/`         | onglets de graphes, en-tête et canevas ; `state` : état sans affichage    |
+| `src/terminal/`         | un terminal : session, grille, souris, liens (aussi pour le prototype)    |
+| `src/ui/settings/`      | panneau des réglages (`settings.toml`, par le cœur)                       |
+| `src/i18n/`             | langue courante ; textes dans `../locales/`                               |
+| `src/theme/`            | thèmes clair et sombre                                                    |
+| `src/ui/icons.rs`       | icônes Lucide embarquées                                                  |
+| `src/editor/`           | éditeur : onglets de fichiers, disque, marges, langages ; et le prototype |
+| `src/{shell,graph}*`    | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
 
 `app/` ne dessine rien ; `ui/` n'a pas d'état métier et ne parle pas au cœur sur le fil principal.
 
@@ -147,8 +148,45 @@ réglages ne la verraient pas.
 ### Ouvrir un fichier
 
 Ctrl+P, Ctrl+T et la recherche (Ctrl+Maj+F) émettent `app::commands::OpenFile` sur le `Workspace`
-du projet ; l'éditeur du projet l'ouvre (`ui/workspace/panels.rs`). Ctrl+W referme le fichier ouvert,
-et ferme l'onglet du projet quand il n'y en a pas.
+du projet ; l'éditeur du projet l'ouvre dans un onglet (`ui/workspace/panels.rs`), à la position
+donnée. Ctrl+W referme le fichier affiché, et ferme l'onglet du projet quand il n'y en a pas.
+
+### L'éditeur
+
+`editor::EditorView` (`WorkspaceView::editor()`) tient les fichiers ouverts d'un projet, un
+`EditorState` de gpui-component par onglet. L'état des tampons vient de `ideuh_core::documents`.
+
+- **Disque** : à chaque `fs:changed`, et quand on revient sur un onglet, le fichier est relu. Sans
+  modification locale il est rechargé (annulable, curseur et défilement gardés) ; sinon un bandeau
+  propose de recharger ou de garder. Un fichier supprimé garde son tampon.
+- **Fermeture** : un fichier modifié demande confirmation, y compris quand on ferme l'onglet du
+  projet ou l'application (`Workspace::unsaved`, `app/closing.rs`).
+- **Session** : onglets et fichier affiché sont dans `ideuh.session:<racine>`
+  (`local_store::{editor_tabs, save_editor_tabs}`), avec ceux de la version Tauri. Un onglet restauré
+  n'est lu que lorsqu'on l'affiche.
+- **Recherche** : Ctrl+F et Ctrl+H ouvrent le panneau de gpui-component, Ctrl+G va à une `ligne` ou
+  `ligne:colonne`.
+- **Langages** (`languages.rs`) : les grammaires de gpui-component. Go, JavaScript, Kotlin, Python et
+  GDScript viennent du cœur : deux versions d'une grammaire auraient les mêmes symboles C. Ne pas
+  activer leurs features ni `tree-sitter-languages`. Les requêtes de Kotlin et de GDScript sont
+  écrites ici. `.env`, INI et fichiers de scène Godot sont coloriés ligne par ligne (`lines.rs`). XML
+  et Vue empruntent la grammaire HTML, SCSS et Less celle de CSS ; les autres restent en texte.
+
+Pour les fonctions qui s'ajoutent à l'éditeur (serveurs de langage, blame, marges Git, débogage) :
+
+| Besoin                    | API                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------ |
+| ouvrir à une position     | `open_at(path, Some(Target), …)` : lignes et colonnes à partir de 1, colonnes UTF-16 |
+| le texte d'un fichier     | `state(path)`, `active_state()` : `None` tant qu'il n'est pas lu                     |
+| remplacer un texte        | `replace_text(path, text, …)` : annulable, reste à enregistrer                       |
+| suivre les fichiers       | `EditorEvent::{Loaded, Edited, Saved, Renamed, Closed}`                              |
+| marges et fonds de lignes | `set_marks(path, Layer, Vec<LineMark>)`, `marks(path, Layer)` : icône, bande, fond   |
+| texte à gauche des lignes | `set_annotations(path, Vec<Annotation>)`                                             |
+| clic dans la marge        | `EditorEvent::GutterClicked { path, line, area }`                                    |
+
+Chaque fonction pose sa couche (`Layer`) sans connaître les autres : sur une ligne, l'icône et le fond
+viennent de la dernière couche qui en a. Les marques valent aussi pour un fichier fermé et suivent
+leurs lignes pendant la frappe ; `MarksMoved` le signale à qui doit les enregistrer.
 
 ### Recherche et remplacement
 
@@ -156,8 +194,8 @@ Ctrl+Maj+F (la sélection de l'éditeur, sur une ligne, devient la recherche) : 
 régulière, casse, mot entier, filtres inclure et exclure, par `ideuh_core::search`. Le chevron ouvre
 le remplacement : chaque occurrence montre l'ancien et le nouveau texte, se remplace seule, par
 fichier ou toutes (Ctrl+Entrée, avec confirmation), et peut être écartée. C'est la demande qui a donné
-les résultats affichés qui est écrite, et le fichier ouvert dans l'éditeur avec des modifications non
-enregistrées est laissé de côté.
+les résultats affichés qui est écrite ; les fichiers ouverts avec des modifications non enregistrées
+sont laissés de côté, les autres onglets sont relus.
 
 ### Symboles
 
@@ -170,8 +208,8 @@ l'éditeur, enregistré ou non, sans index). L'état de l'index (`index:status`)
 Une vue qui produit un plan (`ideuh_core::refactor::Plan`, depuis un `WorkspaceEdit` de serveur de
 langage par exemple) émet `ui::refactor::PreviewRefactor` sur le `Workspace`. L'aperçu lit les
 fichiers, coche tout, puis applique les changements retenus en entier ou pas du tout ; un fichier
-changé depuis l'aperçu fait tout refuser. Le document ouvert est modifié dans l'éditeur
-(`EditorBuffers`, à enregistrer, annulable), les autres sur le disque. « Annuler le dernier
+changé depuis l'aperçu fait tout refuser. Les fichiers ouverts, affichés ou non, sont modifiés
+dans l'éditeur (`EditorBuffers`, à enregistrer, annulable), les autres sur le disque. « Annuler le dernier
 refactoring » est dans la notification et la palette.
 
 F2 dans l'éditeur fait un renommage textuel (mot entier, même casse, fichiers du même langage), montré
@@ -340,6 +378,9 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 
 ## Pas encore là
 
+- Éditeur : minimap (gpui-component n'en a pas), complétions des fichiers `.env`, « Sélectionner dans
+  l'arborescence » depuis un onglet, aperçu Markdown et médias. Avec un graphe ouvert, les onglets de
+  fichiers restent sous ceux des graphes au lieu de partager leur barre.
 - Git : une vraie vue de diff (contexte, deux colonnes, lignes longues), la résolution des conflits et
   les boutons « Continuer » et « Abandonner » (le bandeau dit seulement qu'une opération est en
   cours ; un fichier en conflit s'ouvre dans l'éditeur). Panneau Modifications : filtre sur la
@@ -367,7 +408,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   mettre au premier plan.
 
 Seuls `index:status` (symboles), `tabs:changed`, `settings:changed`, `settings:error`, `gates:orphan`, `fs:changed`
-(explorateur, Git), `lease:changed`, `lease:warning`, `mcp:ask`, `mcp:expired`, `mcp:auto`,
+(explorateur, éditeur, Git), `lease:changed`, `lease:warning`, `mcp:ask`, `mcp:expired`, `mcp:auto`,
 `conversations:changed`, `handoff:changed`, `handoff:resume`, `handoff:failed` et `claude:hook`
 (conversations), `graph:changed`, `graph:media`, `graph:activity`, `graph:pauseAfter` (par la
 relecture du graphe), `graph:open`, `graph:takenBack`, `tasks:queue`, `tasks:gate`, `tasks:step` et

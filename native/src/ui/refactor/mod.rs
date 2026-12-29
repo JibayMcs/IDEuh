@@ -13,9 +13,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, actions, div, px, uniform_list,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, actions, div, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -35,8 +35,8 @@ use crate::editor::EditorView;
 pub use buffers::EditorBuffers;
 
 const KEY_CONTEXT: &str = "IdeuhRefactor";
-/// Contexte de l'éditeur (`editor/view.rs`) : F2 n'y vaut que là, l'explorateur garde le sien.
-const EDITOR_CONTEXT: &str = "IdeuhEditor";
+/// Contexte de l'éditeur (`editor/panel.rs`) : F2 n'y vaut que là, l'explorateur garde le sien.
+const EDITOR_CONTEXT: &str = "IdeuhFiles";
 
 actions!(ideuh_refactor, [Cancel, Apply]);
 
@@ -187,8 +187,7 @@ impl RefactorView {
         }
         self.ticket += 1;
         self.phase = Phase::Closed;
-        let state = self.editor.read(cx).state().clone();
-        state.update(cx, |state, cx| state.focus(window, cx));
+        self.editor.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -207,7 +206,7 @@ impl RefactorView {
         }
         let editor = self.editor.read(cx);
         let found = editor.path().and_then(|path| {
-            let state = editor.state().read(cx);
+            let state = editor.active_state()?.read(cx);
             let word = word_at(&state.value(), state.cursor())?;
             Some((word, path.to_path_buf()))
         });
@@ -247,15 +246,17 @@ impl RefactorView {
             "refactor.renameTitle",
             &[("from", &word), ("to", &new_name)],
         );
-        let open = buffers::open_text(&self.editor, &path, cx)
-            .map(|text| OpenDocument {
-                path: path.clone(),
-                text,
-                same_language: true,
-            })
-            .into_iter()
-            .collect();
         let include = same_language_globs(&path);
+        let opened = self.editor.read(cx).paths();
+        let open = opened
+            .filter_map(|path| {
+                Some(OpenDocument {
+                    path: path.to_path_buf(),
+                    text: buffers::open_text(&self.editor, path, cx)?,
+                    same_language: same_language_globs(path) == include,
+                })
+            })
+            .collect();
         let planning = executor::spawn_blocking(move || {
             let rename = TextualRename {
                 title: title.to_string(),
@@ -404,13 +405,14 @@ impl RefactorView {
             .collect();
         let core = self.workspace.read(cx).core().clone();
         let stale = t("native.refactor.stale").to_string();
-        // Le document ouvert ne se modifie que sur le fil principal ; sans lui, tout le travail
-        // se fait à côté.
-        let touches_open = self.editor.read(cx).path().is_some_and(|open| {
-            plan.touched_paths()
-                .iter()
-                .any(|touched| open.starts_with(touched))
-        });
+        // Les fichiers ouverts ne se modifient que sur le fil principal ; sans eux, tout le
+        // travail se fait à côté.
+        let touched = plan.touched_paths();
+        let touches_open = self
+            .editor
+            .read(cx)
+            .paths()
+            .any(|open| touched.iter().any(|touched| open.starts_with(touched)));
         if touches_open {
             let current = |path: &Path| {
                 buffers::open_text(&self.editor, path, cx)

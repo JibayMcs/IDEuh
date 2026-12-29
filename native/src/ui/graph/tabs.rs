@@ -170,7 +170,7 @@ impl CenterTabs {
         self.active = active;
         let focus = match self.active() {
             Some(view) => view.focus_handle(cx),
-            None => self.editor.read(cx).state().focus_handle(cx),
+            None => self.editor.focus_handle(cx),
         };
         focus.focus(window, cx);
         cx.notify();

@@ -381,7 +381,7 @@ impl ExplorerView {
         let open = editor
             .path()
             .is_some_and(|open| open == Path::new(&entry.path));
-        let dirty = open && editor.is_modified();
+        let dirty = !is_dir && editor.is_dirty(Path::new(&entry.path));
         let cursor = tree.cursor() == Some(entry.path.as_str());
         let renaming =
             matches!(tree.edit(), Some(tree::Edit::Rename { path }) if *path == entry.path);
