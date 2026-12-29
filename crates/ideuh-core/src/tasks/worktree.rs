@@ -10,11 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
-use crate::git_cli::{LOCAL_TIMEOUT, git};
+use crate::git_cli::{LOCAL_TIMEOUT, add_all, git};
 use crate::guard;
-use crate::platform::Slash;
-#[cfg(unix)]
-use crate::process::Run;
 
 // ---------------------------------------------------------------------------
 // Création
@@ -88,6 +85,10 @@ pub struct NewTask {
     /// Dépôt visé, relatif à la racine du projet (absent : le dépôt racine).
     #[serde(default)]
     pub repo: Option<String>,
+    /// Fichiers ou motifs prévus (nœud de graphe) : un dossier de `sparse_exclude` qu'ils
+    /// touchent est extrait avec le reste.
+    #[serde(default)]
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -132,14 +133,20 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     let branch = format!("{BRANCH_PREFIX}{slug}");
     let worktree = worktrees_dir(root).join(&slug);
     std::fs::create_dir_all(worktrees_dir(root))?;
-    let wt = worktree.slash();
-    git(
+    let dir = super::repo_dir(root, &repo_id);
+    let config = super::setup::load(&dir)?.unwrap_or_default();
+    let excluded = super::sparse::add_worktree(
         &workdir,
-        &["worktree", "add", "-b", &branch, &wt, &base_sha.to_string()],
-        LOCAL_TIMEOUT,
+        &worktree,
+        &branch,
+        &base_sha.to_string(),
+        &sub,
+        &config.sparse_exclude,
+        &new.paths,
     )?;
 
-    let notes = prepare_dependencies(&super::repo_dir(root, &repo_id), &worktree, &sub);
+    let mut notes = prepare_dependencies(&dir, &worktree, &sub);
+    notes.extend(excluded.iter().map(|d| format!("{d} non extrait (sparse_exclude)")));
     let row = TaskRow {
         id: uuid::Uuid::new_v4().to_string(),
         slug,
@@ -183,43 +190,19 @@ pub fn create(root: &Path, new: NewTask) -> Result<Created> {
     })
 }
 
-/// Dépendances partagées quand c'est sûr : `node_modules` du projet repris (liens physiques,
-/// sans copie de données) tant que le fichier de verrou est identique ; sinon l'agent devra
-/// installer. Le cache de compilation Rust est partagé via sccache s'il est installé.
+/// Dépendances reprises dès la création du worktree quand c'est immédiat : `node_modules` et
+/// `vendor` du projet, par liens physiques, tant que le verrou est identique. Le reste
+/// (installation, base Rust, `setup`) attend `ensure_prepared`.
 pub(crate) fn prepare_dependencies(root: &Path, worktree: &Path, sub: &Path) -> Vec<String> {
-    let mut notes = Vec::new();
     // Le projet peut être un sous-dossier du dépôt : même chemin relatif dans le worktree.
     let target = worktree.join(sub);
-    let modules = root.join("node_modules");
-    if modules.is_dir() {
-        let lock = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"]
-            .into_iter()
-            .find(|l| root.join(l).is_file());
-        let same = lock.is_some_and(|l| std::fs::read(root.join(l)).ok() == std::fs::read(target.join(l)).ok());
-        if same {
-            #[cfg(unix)]
-            let shared = {
-                let mut cmd = std::process::Command::new("cp");
-                cmd.args(["-al", &modules.to_string_lossy(), &target.to_string_lossy()]);
-                Run::new("cp", std::time::Duration::from_secs(300)).exec(cmd)
-            };
-            #[cfg(windows)]
-            let shared = crate::platform::copy_tree(&modules, &target.join("node_modules"), true)
-                .map_err(crate::error::Error::from);
-            match shared {
-                Ok(_) => notes.push("node_modules partagé (liens physiques)".into()),
-                Err(e) => notes.push(format!("node_modules non partagé : {e}")),
-            }
-        } else {
-            notes.push("node_modules à installer dans la tâche (fichier de verrou absent ou différent)".into());
+    let mut state = super::deps::State::load(worktree);
+    let mut notes = Vec::new();
+    for (dir, explicit) in super::deps::wanted(root, &[]) {
+        match super::deps::sync(root, &target, (&dir, explicit), &mut state, None) {
+            Ok(note) => notes.extend(note),
+            Err(e) => notes.push(format!("{dir} non partagé : {e}")),
         }
-    }
-    if root.join("Cargo.toml").is_file() || root.join("src-tauri/Cargo.toml").is_file() {
-        notes.push(if find_in_path("sccache").is_some() {
-            "Rust : cache de compilation partagé (sccache)".into()
-        } else {
-            "Rust : compilation complète dans la tâche (installer sccache pour partager le cache)".into()
-        });
     }
     notes
 }
@@ -264,7 +247,7 @@ fn conflicts_left(wt: &Path) -> Vec<String> {
     // ne lit que l'index, et c'est le contenu indexé qui serait commité. Indexer le worktree
     // permet donc de voir les marqueurs exactement là où ils seraient commités. Rien n'est
     // commité ni résolu pour autant : MERGE_HEAD reste en place et la fusion reste en cours.
-    if files.is_empty() && git(wt, &["add", "-A"], LOCAL_TIMEOUT).is_ok() {
+    if files.is_empty() && add_all(wt).is_ok() {
         // Seuls les fichiers que la fusion apporte (du point de départ commun à MERGE_HEAD)
         // peuvent porter un marqueur de conflit : un fichier sans rapport avec elle (exemple de
         // conflit dans une documentation, fixture) ne doit jamais bloquer la tâche.
@@ -313,14 +296,14 @@ pub(crate) fn commit_work(wt: &Path, msg: &str) -> Result<WorkCommit> {
                 left.join(", ")
             )));
         }
-        git(wt, &["add", "-A"], LOCAL_TIMEOUT)?;
+        add_all(wt)?;
         git(wt, &["commit", "-q", "--no-edit"], LOCAL_TIMEOUT)?;
         return Ok(WorkCommit::MergeFinished);
     }
     if git(wt, &["status", "--porcelain"], LOCAL_TIMEOUT)?.trim().is_empty() {
         return Ok(WorkCommit::Clean);
     }
-    git(wt, &["add", "-A"], LOCAL_TIMEOUT)?;
+    add_all(wt)?;
     git(wt, &["commit", "-q", "-m", msg], LOCAL_TIMEOUT)?;
     Ok(WorkCommit::Committed)
 }

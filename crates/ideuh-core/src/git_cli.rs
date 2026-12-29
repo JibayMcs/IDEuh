@@ -51,6 +51,22 @@ pub(crate) fn git(root: &Path, args: &[&str], timeout: Duration) -> Result<Strin
         .stdout)
 }
 
+/// `git add` ; en checkout partiel, `--sparse` accepte aussi les fichiers des dossiers exclus
+/// (sans quoi la commande échoue), sans jamais indexer la suppression de ceux qui sont absents.
+fn add_args(workdir: &Path, args: &[&'static str]) -> Vec<&'static str> {
+    let mut out = vec!["add"];
+    if crate::tasks::sparse::is_sparse(workdir) {
+        out.push("--sparse");
+    }
+    out.extend(args);
+    out
+}
+
+/// Indexe tout le travail d'un worktree.
+pub(crate) fn add_all(workdir: &Path) -> Result<()> {
+    git(workdir, &add_args(workdir, &["-A"]), LOCAL_TIMEOUT).map(|_| ())
+}
+
 /// Commande avec une liste de chemins passée sur l'entrée standard (pas de limite de longueur).
 fn git_paths(root: &Path, args: &[&str], paths: &[String]) -> Result<String> {
     let mut cmd = git_cmd(root);
@@ -271,7 +287,7 @@ pub fn commit_partial(
                 list.push(0);
             }
             run(
-                &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                &add_args(&workdir, &["-A", "--pathspec-from-file=-", "--pathspec-file-nul"]),
                 Some(&list),
             )?;
         }
@@ -345,7 +361,7 @@ pub fn commit(root: &Path, message: &str, paths: &[String], amend: bool) -> Resu
     let rel = relative(&workdir, paths)?;
     // Nouveaux fichiers et suppressions doivent être connus de l'index pour `--only`.
     if !rel.is_empty() {
-        git_paths(&workdir, &["add", "-A"], &rel)?;
+        git_paths(&workdir, &add_args(&workdir, &["-A"]), &rel)?;
     }
     let msg_file = std::env::temp_dir().join(format!("ideuh-commit-{}.txt", uuid::Uuid::new_v4()));
     std::fs::write(&msg_file, message.trim())?;
@@ -732,7 +748,7 @@ pub async fn git_take_side(core: &Core, root: &str, path: String, side: String) 
         let workdir = workdir(&root)?;
         let rel = relative(&workdir, std::slice::from_ref(&path))?;
         git_paths(&workdir, &["checkout", flag], &rel)?;
-        git_paths(&workdir, &["add"], &rel).map(|_| ())
+        git_paths(&workdir, &add_args(&workdir, &[]), &rel).map(|_| ())
     })
     .await
 }
@@ -750,7 +766,7 @@ pub async fn git_mark_resolved(core: &Core, root: &str, path: String) -> Result<
         {
             return Err(Error::msg("il reste des marqueurs de conflit dans le fichier"));
         }
-        git_paths(&workdir, &["add"], &rel).map(|_| ())
+        git_paths(&workdir, &add_args(&workdir, &[]), &rel).map(|_| ())
     })
     .await
 }

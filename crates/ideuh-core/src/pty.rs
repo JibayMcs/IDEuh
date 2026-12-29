@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -11,6 +12,38 @@ use serde::{Deserialize, Serialize};
 use crate::core::{Closed, Core, Sink, StreamSink, WorkspaceId};
 use crate::error::{Error, Result};
 use crate::guard;
+use crate::platform::{AGENT_SCOPE_VAR, AgentLimit, AgentScope, Canonicalize, Oom};
+
+/// Dossiers de travail des sessions PTY encore ouvertes, par jeton. Le nettoyage du disque s'y
+/// fie : un worktree où tourne un terminal, une conversation ou une session de tâche ne part pas.
+static OPEN_DIRS: LazyLock<Mutex<HashMap<u64, PathBuf>>> = LazyLock::new(Default::default);
+static NEXT_OPEN: AtomicU64 = AtomicU64::new(1);
+
+/// Une session PTY ouverte dans `dir` : tenue par le fil de lecture jusqu'à la fin du processus.
+pub(crate) struct OpenDir(u64);
+
+impl Drop for OpenDir {
+    fn drop(&mut self) {
+        OPEN_DIRS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+pub(crate) fn open_dir(dir: &Path) -> OpenDir {
+    let token = NEXT_OPEN.fetch_add(1, Ordering::Relaxed);
+    let dir = dir.canonical().unwrap_or_else(|_| dir.to_path_buf());
+    OPEN_DIRS.lock().unwrap_or_else(|e| e.into_inner()).insert(token, dir);
+    OpenDir(token)
+}
+
+/// Une session PTY tourne dans `dir` ou un de ses sous-dossiers.
+pub(crate) fn open_in(dir: &Path) -> bool {
+    let dir = dir.canonical().unwrap_or_else(|_| dir.to_path_buf());
+    OPEN_DIRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|cwd| cwd.starts_with(&dir))
+}
 
 /// Message du flux d'un PTY. La sortie est brute : une interface qui veut du texte la décode
 /// elle-même (`commands/pty.rs` pour la version Tauri).
@@ -46,6 +79,18 @@ struct PtySession {
     input: std::sync::mpsc::Sender<Vec<u8>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
+    /// Scope systemd d'une session d'agent.
+    scope: Option<Arc<AgentScope>>,
+}
+
+impl PtySession {
+    fn stop(&mut self) {
+        let _ = self.killer.kill();
+        // Processus détachés du terminal compris ; systemd les arrête même si IDEuh se ferme.
+        if let Some(scope) = &self.scope {
+            scope.request_stop();
+        }
+    }
 }
 
 pub(crate) use crate::platform::{proc_children, proc_name};
@@ -141,14 +186,14 @@ impl PtyManager {
     pub fn kill(&self, id: u32) {
         let session = self.sessions.lock().unwrap().remove(&id);
         if let Some(s) = session {
-            let _ = s.lock().unwrap().killer.kill();
+            s.lock().unwrap().stop();
         }
     }
 
     pub fn kill_all(&self) {
         let mut sessions = self.sessions.lock().unwrap();
         for (_, s) in sessions.drain() {
-            let _ = s.lock().unwrap().killer.kill();
+            s.lock().unwrap().stop();
         }
     }
 
@@ -183,21 +228,40 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
         })
         .map_err(|e| Error::msg(e.to_string()))?;
 
-    let shell = core.settings.get().terminal.shell;
-    let mut cmd = match &req.shell_command {
-        Some(line) => {
+    let settings = core.settings.get();
+    // Session d'agent : son propre scope, avec la même limite qu'un tour sans interface.
+    let limit = AgentLimit::of(&settings.tasks);
+    let scoped = req
+        .env
+        .iter()
+        .find(|(k, _)| k == AGENT_SCOPE_VAR)
+        .zip(req.program.as_deref())
+        .and_then(|((_, task), program)| {
+            crate::platform::wrap_agent_session(program, &req.args, &req.env, &limit, task)
+        });
+    let shell = settings.terminal.shell;
+    let mut scope = None;
+    let mut cmd = match (scoped, &req.shell_command) {
+        (Some((s, program, args)), _) => {
+            scope = Some(Arc::new(s));
+            let mut cmd = CommandBuilder::new(program);
+            cmd.args(args);
+            cmd
+        }
+        (None, Some(line)) => {
             let shell = default_shell(&shell);
             let mut cmd = CommandBuilder::new(&shell);
             cmd.args(crate::platform::shell_line_args(&shell, line));
             cmd
         }
-        None => {
+        (None, None) => {
             let mut cmd = CommandBuilder::new(req.program.clone().unwrap_or_else(|| default_shell(&shell)));
             cmd.args(&req.args);
             cmd
         }
     };
-    cmd.cwd(guard::check(core, &req.cwd)?);
+    let cwd = guard::check(core, &req.cwd)?;
+    cmd.cwd(&cwd);
     for (var, value) in crate::process::child_env_fixes() {
         match value {
             Some(v) => cmd.env(var, v),
@@ -233,6 +297,9 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
     })?;
     let killer = child.clone_killer();
     let pid = child.process_id();
+    if let (Some(scope), Some(pid)) = (&scope, pid) {
+        scope.started(pid);
+    }
 
     let state = &core.pty;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
@@ -243,13 +310,28 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
             input,
             killer,
             pid,
+            scope: scope.clone(),
         })),
     );
 
     // Un seul fil : lecture, puis fin du processus. `send` ne doit pas bloquer longtemps, sans
     // quoi la sortie du processus attend.
     let sessions = state.sessions.clone();
+    // Veille : un processus tué seul ne se lit que dans le cgroup, tant qu'il existe. S'arrête
+    // quand `watching` est lâché.
+    let watching = scope.clone().zip(pid).map(|(scope, pid)| {
+        let (alive, ended) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            while let Err(RecvTimeoutError::Timeout) = ended.recv_timeout(OOM_WATCH) {
+                scope.watch(pid);
+            }
+        });
+        alive
+    });
+    // Tenu jusqu'à la fin du processus : le disque ne retire pas ce dossier entre-temps.
+    let open = open_dir(&cwd);
     std::thread::Builder::new().name(format!("pty-{id}")).spawn(move || {
+        let _open = open;
         let mut buf = [0u8; 64 * 1024];
         loop {
             match reader.read(&mut buf) {
@@ -263,10 +345,30 @@ pub fn spawn(core: &Core, req: SpawnRequest, on_event: StreamSink<PtyEvent>, own
         }
         let code = child.wait().ok().map(|s| s.exit_code());
         sessions.lock().unwrap().remove(&id);
+        drop(watching);
+        let oom = scope.as_ref().zip(pid).map_or(Oom::No, |(scope, pid)| {
+            scope.watch(pid);
+            scope.oom()
+        });
+        if let Some(note) = oom_note(oom, &limit) {
+            let _ = on_event.send(PtyEvent::Output(note.into_bytes()));
+        }
         let _ = on_event.send(PtyEvent::Exit { code });
+        if let Some(scope) = scope {
+            scope.stop(crate::platform::DEFAULT_KILL_GRACE);
+        }
     })?;
     state.own(id, owner);
     Ok(id)
+}
+
+/// Relevé des processus tués faute de mémoire pendant une session d'agent.
+const OOM_WATCH: Duration = Duration::from_millis(500);
+
+/// Message écrit au terminal à la fin d'une session d'agent qui a manqué de mémoire, qu'un seul
+/// processus ou tout le scope ait été tué.
+fn oom_note(oom: Oom, limit: &AgentLimit) -> Option<String> {
+    (oom != Oom::No).then(|| format!("\r\n[IDEuh] Agent {}\r\n", limit.killed_message()))
 }
 
 /// Fenêtre de regroupement de la sortie d'un PTY (latence ajoutée à l'écho, imperceptible).
@@ -425,6 +527,68 @@ mod tests {
     use crate::core::testing::core_in;
     use crate::core::{AppPaths, CoreParts};
     use crate::settings::{Settings, SettingsState};
+
+    #[test]
+    fn a_session_out_of_memory_says_so_even_for_one_process() {
+        let limit = AgentLimit::from_setting("8G", false, 0);
+        assert_eq!(oom_note(Oom::No, &limit), None);
+        let note = oom_note(Oom::Scope, &limit).unwrap();
+        assert!(note.contains("Agent tué faute de mémoire, limite 8G"), "{note}");
+        assert_eq!(oom_note(Oom::Process, &limit), Some(note));
+    }
+
+    /// Session d'agent : dans son scope, dans son terminal, et rien ne survit à sa fin.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_agent_session_runs_in_its_own_scope() {
+        if !crate::platform::scope_available(crate::platform::SYSTEMD_RUN, "1G") {
+            eprintln!("ignoré : systemd-run --user --scope indisponible sur ce système");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ideuh-pty-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (_, interface) = core_in(&dir);
+        let mut settings = Settings::default();
+        settings.security.bypass_permissions = true;
+        settings.tasks.memory_max = "1G".into();
+        let core = Core::new(CoreParts {
+            paths: AppPaths::under(&dir),
+            host: interface.clone(),
+            events: interface,
+            settings: SettingsState::new(settings),
+        });
+        let script = "setsid sleep 60 >/dev/null 2>&1 </dev/null & echo pid=$!; test -t 0 && echo terminal; cat /proc/self/cgroup";
+        let req = SpawnRequest {
+            program: Some("/bin/sh".into()),
+            args: vec!["-c".into(), script.into()],
+            cwd: dir.to_string_lossy().into_owned(),
+            cols: 200,
+            rows: 24,
+            env: vec![(AGENT_SCOPE_VAR.into(), "essai".into())],
+            shell_command: None,
+        };
+        let (tx, rx) = mpsc::channel();
+        spawn(&core, req, Arc::new(tx), &WorkspaceId::tab(1)).unwrap();
+        let mut output = Vec::new();
+        while let PtyEvent::Output(bytes) = rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+            output.extend(bytes);
+        }
+        let text = String::from_utf8_lossy(&output);
+        let unit = format!("{}{}-", crate::platform::AGENT_UNIT_PREFIX, std::process::id());
+        assert!(text.contains(&unit) && text.contains("terminal"), "{text}");
+        let detached: u32 = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("pid="))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while crate::platform::alive(detached) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!crate::platform::alive(detached), "processus détaché encore vivant");
+        crate::test_util::remove_dir(dir);
+    }
 
     /// Aucun `AppHandle` : le cœur seul lance le processus et reçoit sa sortie brute.
     #[test]

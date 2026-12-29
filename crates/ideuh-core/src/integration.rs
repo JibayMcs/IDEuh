@@ -30,7 +30,7 @@ use crate::tasks::{TaskInfo, find, info, open_db, repo_paths, sql, worktrees_dir
 
 const RUN_BRANCH: &str = "ideuh/run-";
 /// Préfixe du worktree du run : un slug de tâche ne commence jamais par `_`.
-const RUN_DIR: &str = "_run-";
+pub(crate) const RUN_DIR: &str = "_run-";
 
 #[derive(Debug, Clone)]
 struct RunRow {
@@ -139,7 +139,7 @@ fn open_runs(db: &Connection) -> Result<Vec<RunRow>> {
 }
 
 /// Worktree d'un run : `_run-N` pour le dépôt racine, `_run-<dépôt>-N` pour un dépôt imbriqué.
-fn run_worktree(root: &Path, repo: &str, number: i64) -> PathBuf {
+pub(crate) fn run_worktree(root: &Path, repo: &str, number: i64) -> PathBuf {
     let name = if repo.is_empty() {
         format!("{RUN_DIR}{number}")
     } else {
@@ -556,6 +556,8 @@ fn process_item(
         params![sha, chrono::Utc::now().timestamp(), run.id, task_id],
     )
     .map_err(sql)?;
+    // Tâche d'un graphe : son nœud n'est pas encore terminé, l'ordonnanceur s'en chargera.
+    crate::tasks::lifecycle::release_builds(root, task_id);
     Ok(())
 }
 
@@ -1105,6 +1107,7 @@ pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Resu
 fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status: RunStatus) -> Result<()> {
     let wt = run_worktree(root, &run.repo, run.number);
     if wt.exists() {
+        crate::tasks::lifecycle::clear_targets(root, &wt);
         git(
             workdir,
             &["worktree", "remove", "--force", &wt.to_string_lossy()],
@@ -1456,6 +1459,7 @@ mod tests {
                 autonomy: Autonomy::Auto,
                 executor: None,
                 repo: repo.map(String::from),
+                paths: Vec::new(),
             },
         )
         .unwrap()

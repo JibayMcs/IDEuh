@@ -407,14 +407,14 @@ fn missing_program(root: &Path, gate: &Gate) -> Option<String> {
 }
 
 /// Un chemin du projet sera présent dans les worktrees : copié, repris en liens physiques ou
-/// produit par `setup` (supposé), ou repris d'office : `node_modules` (toujours, tant que le
-/// verrou du gestionnaire de paquets est identique, voir `prepare_dependencies`) et `vendor`
-/// sans configuration.
+/// produit par `setup` (supposé), ou repris d'office : `node_modules` et `vendor` de Composer
+/// (liens physiques si leur verrou est identique, installés sinon, voir tasks/deps.rs).
 fn prepared(root: &Path, rel: &Path) -> bool {
     let npm_lock = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"]
         .iter()
         .any(|l| root.join(l).is_file());
-    if rel.starts_with("node_modules") && npm_lock {
+    let composer_lock = root.join("composer.lock").is_file();
+    if (rel.starts_with("node_modules") && npm_lock) || (rel.starts_with("vendor") && composer_lock) {
         return true;
     }
     match crate::tasks::setup::load(root) {
@@ -425,8 +425,7 @@ fn prepared(root: &Path, rel: &Path) -> bool {
                     .chain(&c.hardlink)
                     .any(|p| rel.starts_with(p.trim_end_matches('/')))
         }
-        Ok(None) => rel.starts_with("vendor") && root.join("composer.lock").exists(),
-        Err(_) => false,
+        Ok(None) | Err(_) => false,
     }
 }
 

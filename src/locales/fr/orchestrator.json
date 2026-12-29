@@ -8,7 +8,10 @@
     "autoMerge": "Run fusionné automatiquement (bypass)",
     "run": "Lancer",
     "merge": "Fusionner",
-    "refuse": "Refuser"
+    "refuse": "Refuser",
+    "cleanupConfirm": "Claude veut nettoyer {project} : {count} élément(s), {size} libérés.\n{items}",
+    "cleanup": "Nettoyer",
+    "autoCleanup": "Nettoyage de {project} lancé automatiquement (bypass)"
   },
   "lease": {
     "banner": "Projet piloté par une autre instance d'{app}, PID {pid} : orchestrateur en lecture seule.",

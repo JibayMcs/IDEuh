@@ -35,10 +35,24 @@ pub fn new_group(cmd: &mut Command) -> &mut Command {
 
 /// Limite de mémoire des vérifications (réglage `tasks.memory_max`, vide = aucune).
 static MEMORY_MAX: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// Swap permis dans les scopes limités (réglage `tasks.memory_swap`).
+static MEMORY_SWAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Enregistre la limite de mémoire courante (au chargement et à chaque changement des réglages).
-pub fn set_memory_max(value: &str) {
-    *MEMORY_MAX.lock().unwrap() = value.trim().to_string();
+/// Valeur de `tasks.memory_max` qui supprime toute limite, celle des agents comprise.
+pub const MEMORY_NONE: &str = "none";
+
+/// Absence de limite demandée explicitement : [`MEMORY_NONE`] ou « 0 ».
+fn memory_unlimited(setting: &str) -> bool {
+    setting == MEMORY_NONE || setting == "0"
+}
+
+/// Enregistre les limites de mémoire courantes (au chargement et à chaque changement des
+/// réglages). Une vérification n'est limitée que par une valeur explicite : la limite
+/// automatique (réglage vide) ne vaut que pour les agents ([`AgentLimit::from_setting`]).
+pub fn set_memory_limits(max: &str, swap: bool) {
+    let max = max.trim();
+    *MEMORY_MAX.lock().unwrap() = if memory_unlimited(max) { "" } else { max }.to_string();
+    MEMORY_SWAP.store(swap, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn memory_max() -> String {
@@ -62,25 +76,52 @@ pub fn memory_max_valid(value: &str) -> bool {
     value.strip_suffix(['K', 'M', 'G', 'T']).is_some_and(number)
 }
 
-/// Arguments de `systemd-run` pour un scope limité à `max` de mémoire (vide = sans limite),
-/// sans swap, nommé `unit` avec sa description s'il est donné. La sonde et le lancement réel
-/// utilisent les mêmes propriétés : un système qui accepte l'une doit accepter l'autre.
-fn scope_args(max: &str, unit: Option<(&str, &str)>) -> Vec<String> {
+/// Limites de mémoire d'un scope.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Limits {
+    /// `MemoryMax` ; vide = sans limite.
+    max: String,
+    /// `MemoryHigh` : au-delà, le noyau freine et récupère la mémoire du scope avant de tuer.
+    high: Option<String>,
+    /// Swap permis.
+    swap: bool,
+}
+
+impl Limits {
+    /// Limites d'une gate : un plafond seul.
+    fn gate(max: &str) -> Self {
+        Self {
+            max: max.to_string(),
+            high: None,
+            swap: MEMORY_SWAP.load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+}
+
+/// Arguments de `systemd-run` pour un scope soumis à `limits`, nommé `unit` avec sa description
+/// s'il est donné. La sonde et le lancement réel utilisent les mêmes propriétés : un système qui
+/// accepte l'une doit accepter l'autre.
+fn scope_args(limits: &Limits, unit: Option<(&str, &str)>) -> Vec<String> {
     let mut args: Vec<String> = vec!["--user".into(), "--scope".into(), "--quiet".into()];
     if let Some((unit, description)) = unit {
-        // `--collect` : un scope en échec (OOM…) ne reste pas dans la liste des unités.
-        args.extend(["--collect".into(), format!("--unit={unit}")]);
+        // `--collect` : un scope en échec (OOM…) ne reste pas dans la liste des unités. Celui d'un
+        // agent y reste, le temps d'y lire s'il a manqué de mémoire (voir [`AgentScope::oom`]).
+        if !unit.starts_with(AGENT_UNIT_PREFIX) {
+            args.push("--collect".into());
+        }
+        args.push(format!("--unit={unit}"));
         if !description.is_empty() {
             args.push(format!("--description={description}"));
         }
     }
-    if !max.is_empty() {
-        args.extend([
-            "-p".into(),
-            format!("MemoryMax={max}"),
-            "-p".into(),
-            "MemorySwapMax=0".into(),
-        ]);
+    if !limits.max.is_empty() {
+        if let Some(high) = &limits.high {
+            args.extend(["-p".into(), format!("MemoryHigh={high}")]);
+        }
+        args.extend(["-p".into(), format!("MemoryMax={}", limits.max)]);
+        if !limits.swap {
+            args.extend(["-p".into(), "MemorySwapMax=0".into()]);
+        }
     }
     args.push("--".into());
     args
@@ -97,15 +138,20 @@ pub(crate) const SYSTEMD_RUN: &str = "systemd-run";
 /// `max` (vide = scope sans limite) sur ce système ? (Linux seulement ; résultat mémorisé par programme et par valeur.)
 /// Refusé en cgroup v1, sans délégation mémoire ou sans session.
 pub(crate) fn scope_available(runner: &str, max: &str) -> bool {
+    scope_accepts(runner, &Limits::gate(max))
+}
+
+/// [`scope_available`] pour des limites complètes (plafond, seuil de freinage, swap).
+fn scope_accepts(runner: &str, limits: &Limits) -> bool {
     #[cfg(target_os = "linux")]
     {
-        let key = format!("{runner} {max}");
+        let key = format!("{runner} {limits:?}");
         let mut probes = PROBES.lock().unwrap();
         if let Some((_, ok)) = probes.iter().find(|(v, _)| *v == key) {
             return *ok;
         }
         let ok = Command::new(runner)
-            .args(scope_args(max, None))
+            .args(scope_args(limits, None))
             .arg("true")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -117,7 +163,7 @@ pub(crate) fn scope_available(runner: &str, max: &str) -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (runner, max);
+        let _ = (runner, limits);
         false
     }
 }
@@ -140,52 +186,352 @@ fn wrap_with(runner: &str, cmd: &Command, scope: Vec<String>) -> Command {
     wrapped
 }
 
-/// Lance `cmd` avec la limite mémoire `max` (vide = aucune). Si la valeur est invalide, si le
-/// scope est indisponible ou si l'enveloppe ne démarre pas, la commande est lancée sans limite :
-/// la limite ne fait jamais échouer un lancement. Rend l'enfant et, en cas de repli,
-/// l'avertissement à consigner.
+// ---------------------------------------------------------------------------
+// Agents : un scope systemd nommé par tour (ou par session), plafonné en mémoire
+// ---------------------------------------------------------------------------
+
+/// Début du nom des scopes des agents, sur le modèle de [`GATE_UNIT_PREFIX`].
+pub const AGENT_UNIT_PREFIX: &str = "ideuh-agent-";
+
+/// Variable qui demande à `pty::spawn` de lancer la session dans son propre scope d'agent ; sa
+/// valeur nomme la tâche.
+pub const AGENT_SCOPE_VAR: &str = "IDEUH_AGENT_SCOPE";
+
+/// Plancher de la limite automatique, en dixièmes de Gio.
+const AGENT_MIN_TENTHS: u64 = 40;
+
+/// Limite de mémoire d'un agent, d'après `tasks.memory_max`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentLimit {
+    limits: Limits,
+    /// Calculée par IDEuh (réglage vide ou invalide), et non choisie par l'utilisateur.
+    automatic: bool,
+    /// Réglage invalide, ignoré : à consigner.
+    warning: Option<String>,
+}
+
+impl AgentLimit {
+    /// Vide : un quart de la mémoire (`total`, en octets), au moins 4 Gio. « none » ou « 0 » :
+    /// aucune limite, mais toujours un scope. Sinon la valeur de l'utilisateur, telle quelle ;
+    /// invalide, elle laisse la limite automatique, avec un avertissement.
+    pub fn from_setting(setting: &str, swap: bool, total: u64) -> Self {
+        let setting = setting.trim();
+        let valid = memory_max_valid(setting);
+        let automatic = !valid && !memory_unlimited(setting);
+        let max = if valid {
+            setting.to_string()
+        } else if automatic {
+            let tenths = (total / 4 * 10 / (1 << 30)).max(AGENT_MIN_TENTHS);
+            format!("{}.{}G", tenths / 10, tenths % 10)
+        } else {
+            String::new()
+        };
+        let warning = (automatic && !setting.is_empty()).then(|| {
+            format!("limite mémoire « {setting} » ignorée : valeur invalide (8G, 512M, 50%…), limite automatique {max}")
+        });
+        Self {
+            limits: Limits {
+                high: memory_high(&max),
+                max,
+                swap,
+            },
+            automatic,
+            warning,
+        }
+    }
+
+    /// Limite d'après les réglages, sur cette machine.
+    pub fn of(tasks: &crate::settings::Tasks) -> Self {
+        Self::from_setting(&tasks.memory_max, tasks.memory_swap, total_memory())
+    }
+
+    /// Message d'un agent arrêté parce qu'il dépassait sa limite.
+    pub fn killed_message(&self) -> String {
+        if self.limits.max.is_empty() {
+            return "tué faute de mémoire (aucune limite réglée : la machine en manquait)".into();
+        }
+        format!(
+            "tué faute de mémoire, limite {}{} (réglage tasks.memory_max)",
+            self.limits.max,
+            if self.automatic { ", automatique" } else { "" }
+        )
+    }
+}
+
+/// Seuil de freinage : 90 % du plafond, dans la même unité.
+fn memory_high(max: &str) -> Option<String> {
+    let unit = max.chars().last()?;
+    let number: f64 = max.strip_suffix(unit)?.parse().ok()?;
+    Some(format!("{:.2}{unit}", number * 0.9))
+}
+
+/// Mémoire de la machine, en octets, d'après `/proc/meminfo` (0 si elle est illisible, et hors de
+/// Linux, où aucun scope n'applique de limite).
+fn total_memory() -> u64 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| {
+            let line = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+            line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()
+        })
+        .map_or(0, |kib| kib * 1024)
+}
+
+/// Ce que le noyau et systemd disent de la mémoire d'un agent terminé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Oom {
+    /// Rien à signaler.
+    No,
+    /// Un processus du scope a été tué, l'agent a pu continuer (systemd ancien ou configuré ainsi).
+    Process,
+    /// Tout le scope a été arrêté pour cette raison.
+    Scope,
+}
+
+/// Scope d'un agent en cours. Son inscription ([`register_scope`]) cesse avec lui.
+pub struct AgentScope {
+    /// Nom complet (`….scope`).
+    unit: String,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    cgroup: std::sync::OnceLock<PathBuf>,
+    /// Un processus tué faute de mémoire a déjà été vu.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    seen: std::sync::atomic::AtomicBool,
+    lease: ScopeLease,
+}
+
+impl AgentScope {
+    /// Inscrit un nouveau scope, avant son lancement.
+    fn register(task: &str) -> Self {
+        let unit = agent_unit(&uuid::Uuid::new_v4().simple().to_string());
+        Self {
+            lease: register_scope(&unit, 0, "", task, ""),
+            unit: format!("{unit}.scope"),
+            cgroup: Default::default(),
+            seen: Default::default(),
+        }
+    }
+
+    /// Arguments de systemd-run qui lancent un agent dans ce scope.
+    fn args(&self, limit: &AgentLimit, task: &str) -> Vec<String> {
+        let name = self.unit.trim_end_matches(".scope");
+        // Rien n'y est interprété par systemd (`%`) ni coupé (retours à la ligne).
+        let task: String = task
+            .chars()
+            .map(|c| if c.is_control() || c == '%' { ' ' } else { c })
+            .collect();
+        scope_args(&limit.limits, Some((name, &format!("Agent IDEuh « {task} »"))))
+    }
+
+    /// Le processus lancé (le même que systemd-run, qui se remplace par la commande).
+    pub fn started(&self, pid: u32) {
+        self.lease.set_pid(pid);
+    }
+
+    /// Relève les processus tués faute de mémoire, tant que le cgroup existe (`pid` : l'agent).
+    pub fn watch(&self, pid: u32) {
+        #[cfg(target_os = "linux")]
+        {
+            if self.cgroup.get().is_none()
+                && let Some(dir) = tree::scope_cgroup(pid, &self.unit)
+            {
+                let _ = self.cgroup.set(dir);
+            }
+            let events = self
+                .cgroup
+                .get()
+                .and_then(|dir| std::fs::read_to_string(dir.join("memory.events")).ok());
+            if events.is_some_and(|e| oom_kills(&e) > 0) {
+                self.seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = pid;
+    }
+
+    /// Le scope a-t-il manqué de mémoire ? À lire avant [`Self::stop`], qui efface le verdict.
+    pub fn oom(&self) -> Oom {
+        #[cfg(target_os = "linux")]
+        {
+            let show = systemctl_with("systemctl", &["show", "-p", "Result", "--value", &self.unit]);
+            if show.is_some_and(|r| r.trim() == "oom-kill") {
+                return Oom::Scope;
+            }
+            if self.seen.load(std::sync::atomic::Ordering::Relaxed) {
+                return Oom::Process;
+            }
+        }
+        Oom::No
+    }
+
+    /// Arrête tout ce qui reste dans le scope (SIGTERM, SIGKILL après `grace`), processus détachés
+    /// compris, puis retire l'unité en échec. Un scope dont la fin n'est pas prouvée est repris
+    /// par [`stop_unowned_scopes`].
+    pub fn stop(&self, grace: std::time::Duration) {
+        #[cfg(target_os = "linux")]
+        {
+            let cleanup = ProcessTree::of_scope(self.unit.clone(), "systemctl").stop(grace);
+            for s in &cleanup.survivors {
+                eprintln!(
+                    "[ideuh] scope {} : PID {} ({}) encore vivant",
+                    self.unit, s.pid, s.command
+                );
+            }
+            forget_unit("systemctl", &self.unit);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = grace;
+    }
+
+    /// Demande l'arrêt du scope à systemd, sans l'attendre (IDEuh peut se fermer aussitôt).
+    pub fn request_stop(&self) {
+        request_scope_stop(&self.unit);
+    }
+}
+
+/// Nombre de processus tués faute de mémoire, d'après le `memory.events` d'un cgroup.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn oom_kills(events: &str) -> u64 {
+    events
+        .lines()
+        .find_map(|l| l.strip_prefix("oom_kill ")?.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Retire une unité en échec de la liste de systemd (sans effet sinon).
+#[cfg(target_os = "linux")]
+fn forget_unit(systemctl: &str, unit: &str) {
+    let _ = systemctl_with(systemctl, &["reset-failed", unit]);
+}
+
+fn request_scope_stop(unit: &str) {
+    #[cfg(target_os = "linux")]
+    let _ = systemctl_with("systemctl", &["stop", "--no-block", unit]);
+    #[cfg(not(target_os = "linux"))]
+    let _ = unit;
+}
+
+/// Demande l'arrêt de l'agent `pid` : son groupe ([`terminate`]) et, s'il a un scope, tout ce qui
+/// s'y trouve, même détaché du groupe.
+pub fn stop_agent(pid: u32) {
+    terminate(pid);
+    let unit = live_scopes()
+        .into_iter()
+        .find(|s| s.pid == Some(pid) && s.unit.starts_with(AGENT_UNIT_PREFIX));
+    if let Some(scope) = unit {
+        request_scope_stop(&format!("{}.scope", scope.unit));
+    }
+}
+
+/// Agent lancé par [`spawn_agent`].
+pub struct AgentChild {
+    pub child: std::process::Child,
+    /// Absent en repli : sans systemd, l'agent n'a que son groupe de processus et aucune limite.
+    pub scope: Option<AgentScope>,
+    /// Limite ignorée ou scope impossible : à consigner dans le journal du nœud.
+    pub warning: Option<String>,
+}
+
+/// Limites sous lesquelles `runner` accepte un scope d'agent : celles demandées, sinon aucune ;
+/// `None` sans scope possible. Et l'avertissement à consigner. `own_bus` : l'environnement de
+/// l'agent redirige le bus de session, systemd ne serait pas joignable.
+fn agent_scope_for(runner: &str, limit: &AgentLimit, own_bus: bool) -> (Option<AgentLimit>, Option<String>) {
+    if !own_bus && scope_accepts(runner, &limit.limits) {
+        return (Some(limit.clone()), limit.warning.clone());
+    }
+    let bare = AgentLimit {
+        limits: Limits::default(),
+        ..limit.clone()
+    };
+    let why = if own_bus {
+        "son environnement pose XDG_RUNTIME_DIR ou DBUS_SESSION_BUS_ADDRESS".to_string()
+    } else {
+        format!("{runner} --user --scope indisponible sur ce système")
+    };
+    if !own_bus && !limit.limits.max.is_empty() && scope_accepts(runner, &bare.limits) {
+        let warning = format!(
+            "limite mémoire « {} » ignorée : refusée par {runner}, lancement sans limite",
+            limit.limits.max
+        );
+        return (Some(bare), Some(warning));
+    }
+    // Hors Linux, l'absence de scope est normale : seule une limite choisie mérite un avis.
+    let expected = cfg!(target_os = "linux") || (!limit.automatic && !limit.limits.max.is_empty());
+    let warning = expected.then(|| format!("agent lancé sans scope systemd ni limite mémoire : {why}"));
+    // Les deux avis comptent : une valeur invalide annonce une limite qui ne s'applique pas ici.
+    let warnings: Vec<String> = limit.warning.clone().into_iter().chain(warning).collect();
+    (None, (!warnings.is_empty()).then(|| warnings.join(" ; ")))
+}
+
+/// Variables qui mènent à systemd : un environnement qui les redirige empêche le scope.
+fn is_bus_var(name: &str) -> bool {
+    name == "XDG_RUNTIME_DIR" || name == "DBUS_SESSION_BUS_ADDRESS"
+}
+
+/// Lance un agent dans son propre scope, avec la limite `limit`. Sans scope possible (systemd
+/// absent, Windows), il est lancé directement : la limite ne fait jamais échouer un lancement.
 ///
 /// `std::process::Command` ne permet pas de relire ses entrées/sorties : `stdio` les pose à
 /// nouveau sur l'enveloppe `systemd-run` (le même réglage que celui déjà posé sur `cmd`), pour
 /// que l'enfant garde ses tubes. Dossier, variables et groupe de processus sont recopiés ici.
-pub fn spawn_limited(
-    cmd: &mut Command,
-    max: &str,
-    stdio: impl Fn(&mut Command),
-) -> std::io::Result<(std::process::Child, Option<String>)> {
-    spawn_with(SYSTEMD_RUN, cmd, max, stdio)
-}
-
-/// [`spawn_limited`] avec le programme `runner` à la place de systemd-run (test du repli).
-fn spawn_with(
+pub fn spawn_agent(
     runner: &str,
     cmd: &mut Command,
-    max: &str,
+    limit: &AgentLimit,
+    task: &str,
     stdio: impl Fn(&mut Command),
-) -> std::io::Result<(std::process::Child, Option<String>)> {
-    let max = max.trim();
-    if max.is_empty() {
-        return cmd.spawn().map(|child| (child, None));
-    }
-    let warning = if !memory_max_valid(max) {
-        format!("limite mémoire « {max} » ignorée : valeur invalide (8G, 512M, 50%…), lancement sans limite")
-    } else if !scope_available(runner, max) {
-        format!(
-            "limite mémoire « {max} » ignorée : {runner} --user --scope indisponible sur ce \
-             système, lancement sans limite"
-        )
-    } else {
-        let mut wrapped = wrap_with(runner, cmd, scope_args(max, None));
+) -> std::io::Result<AgentChild> {
+    let own_bus = cmd.get_envs().any(|(k, _)| k.to_str().is_some_and(is_bus_var));
+    let (accepted, mut warning) = agent_scope_for(runner, limit, own_bus);
+    if let Some(limit) = accepted {
+        let scope = AgentScope::register(task);
+        let mut wrapped = wrap_with(runner, cmd, scope.args(&limit, task));
         stdio(&mut wrapped);
         new_group(&mut wrapped);
         match wrapped.spawn() {
-            Ok(child) => return Ok((child, None)),
+            Ok(child) => {
+                scope.started(child.id());
+                return Ok(AgentChild {
+                    child,
+                    scope: Some(scope),
+                    warning,
+                });
+            }
             Err(e) => {
-                format!("limite mémoire « {max} » ignorée : {runner} n'a pas démarré ({e}), lancement sans limite")
+                warning = Some(format!(
+                    "agent lancé sans scope systemd ni limite mémoire : {runner} n'a pas démarré ({e})"
+                ));
             }
         }
-    };
-    cmd.spawn().map(|child| (child, Some(warning)))
+    }
+    cmd.spawn().map(|child| AgentChild {
+        child,
+        scope: None,
+        warning,
+    })
+}
+
+/// Session d'agent dans un terminal (voir [`AGENT_SCOPE_VAR`]) : son scope, inscrit, et la commande
+/// qui l'y lance (programme et arguments). `None` sans scope possible.
+pub fn wrap_agent_session(
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+    limit: &AgentLimit,
+    task: &str,
+) -> Option<(AgentScope, String, Vec<String>)> {
+    let own_bus = env.iter().any(|(k, _)| is_bus_var(k));
+    let (accepted, warning) = agent_scope_for(SYSTEMD_RUN, limit, own_bus);
+    // Une session n'a pas de journal de nœud : celui d'IDEuh.
+    if let Some(warning) = warning {
+        eprintln!("[ideuh] session « {task} » : {warning}");
+    }
+    let limit = accepted?;
+    let scope = AgentScope::register(task);
+    let mut wrapped = scope.args(&limit, task);
+    wrapped.push(program.to_string());
+    wrapped.extend(args.iter().cloned());
+    Some((scope, SYSTEMD_RUN.to_string(), wrapped))
 }
 
 // ---------------------------------------------------------------------------
@@ -231,8 +577,17 @@ pub const TREE_VERIFIED: bool = cfg!(any(target_os = "linux", windows));
 /// sans rapport ne fait pas passer le scope pour celui d'une instance vivante.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn gate_unit(id: &str) -> String {
+    own_unit(GATE_UNIT_PREFIX, id)
+}
+
+/// Nom (sans `.scope`) du scope d'un agent lancé par cette instance (voir [`gate_unit`]).
+fn agent_unit(id: &str) -> String {
+    own_unit(AGENT_UNIT_PREFIX, id)
+}
+
+fn own_unit(prefix: &str, id: &str) -> String {
     let pid = std::process::id();
-    format!("{GATE_UNIT_PREFIX}{pid}-{}-{id}", process_start(pid).unwrap_or(0))
+    format!("{prefix}{pid}-{}-{id}", process_start(pid).unwrap_or(0))
 }
 
 /// Démarrage d'un processus (champ 22 de `/proc/<pid>/stat`, en tops d'horloge depuis le
@@ -250,11 +605,14 @@ fn process_start(pid: u32) -> Option<u64> {
     }
 }
 
-/// Instance d'IDEuh propriétaire d'un scope de gate : son PID et son démarrage (absent dans le
+/// Instance d'IDEuh propriétaire d'un scope de gate ou d'agent : son PID et son démarrage (absent dans le
 /// nom d'un scope d'une version antérieure, `ideuh-gate-<pid>-<identifiant>.scope`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn scope_owner(unit: &str) -> Option<(u32, Option<u64>)> {
-    let rest = unit.strip_prefix(GATE_UNIT_PREFIX)?.strip_suffix(".scope")?;
+    let rest = unit
+        .strip_prefix(GATE_UNIT_PREFIX)
+        .or_else(|| unit.strip_prefix(AGENT_UNIT_PREFIX))?
+        .strip_suffix(".scope")?;
     let parts: Vec<&str> = rest.split('-').collect();
     match parts[..] {
         [pid, _] => Some((pid.parse().ok()?, None)),
@@ -288,7 +646,7 @@ pub struct SupervisedChild {
 /// au redémarrage : voir resources.rs), avec la limite mémoire `max` si le système l'accepte
 /// (sinon scope sans limite). Sans scope possible, lancement direct : le groupe de processus et
 /// le relevé de `/proc` prennent le relais. `cmd` a déjà son groupe ([`new_group`]) ; `stdio` :
-/// voir [`spawn_limited`].
+/// voir [`spawn_agent`].
 #[cfg_attr(windows, allow(dead_code))]
 pub fn spawn_supervised(
     runner: &str,
@@ -300,9 +658,7 @@ pub fn spawn_supervised(
 ) -> std::io::Result<SupervisedChild> {
     let max = max.trim();
     // Une gate qui redirige le bus de session ne pourrait pas joindre systemd.
-    let own_bus = cmd
-        .get_envs()
-        .any(|(k, _)| k == "XDG_RUNTIME_DIR" || k == "DBUS_SESSION_BUS_ADDRESS");
+    let own_bus = cmd.get_envs().any(|(k, _)| k.to_str().is_some_and(is_bus_var));
     let limit = if own_bus {
         None
     } else if memory_max_valid(max) && scope_available(runner, max) {
@@ -311,7 +667,7 @@ pub fn spawn_supervised(
         scope_available(runner, "").then_some("")
     };
     if let Some(limit) = limit {
-        let mut wrapped = wrap_with(runner, cmd, scope_args(limit, Some((unit, description))));
+        let mut wrapped = wrap_with(runner, cmd, scope_args(&Limits::gate(limit), Some((unit, description))));
         stdio(&mut wrapped);
         new_group(&mut wrapped);
         if let Ok(child) = wrapped.spawn() {
@@ -526,6 +882,17 @@ mod tree {
                 .all(|e| cgroup_empty(&e.path()))
     }
 
+    /// Cgroup du scope `unit`, dès que le processus `pid` y est.
+    pub(super) fn scope_cgroup(pid: u32, unit: &str) -> Option<PathBuf> {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+        text.lines()
+            .find_map(|l| l.strip_prefix("0::"))
+            // Chef terminé dont le scope est déjà retiré.
+            .map(|p| p.strip_suffix(" (deleted)").unwrap_or(p))
+            .filter(|p| p.ends_with(&format!("/{unit}")))
+            .map(|p| PathBuf::from(format!("{CGROUP_ROOT}{p}")))
+    }
+
     pub struct ProcessTree {
         /// Chef de session de la gate ; 0 pour un scope orphelin (cgroup seul).
         pid: u32,
@@ -604,16 +971,7 @@ mod tree {
                 return;
             }
             let Some(unit) = &self.unit else { return };
-            let Ok(text) = std::fs::read_to_string(format!("/proc/{}/cgroup", self.pid)) else {
-                return;
-            };
-            self.cgroup = text
-                .lines()
-                .find_map(|l| l.strip_prefix("0::"))
-                // Chef terminé dont le scope est déjà retiré.
-                .map(|p| p.strip_suffix(" (deleted)").unwrap_or(p))
-                .filter(|p| p.ends_with(&format!("/{unit}")))
-                .map(|p| PathBuf::from(format!("{CGROUP_ROOT}{p}")));
+            self.cgroup = scope_cgroup(self.pid, unit);
         }
 
         /// État du scope selon systemd ; inconnu sans le demander avant l'heure permise (voir
@@ -1082,17 +1440,17 @@ pub struct Orphans {
     pub unconfirmed: Vec<UnconfirmedScope>,
 }
 
-/// Arrête les scopes de gates laissés par une instance d'IDEuh disparue (plantage, arrêt en
-/// pleine vérification). Ceux d'une instance vivante, quelle qu'elle soit, ne sont pas touchés.
+/// Arrête les scopes de gates et d'agents laissés par une instance d'IDEuh disparue (plantage,
+/// arrêt en pleine vérification). Ceux d'une instance vivante, quelle qu'elle soit, ne sont pas touchés.
 /// Sans `systemctl --user` joignable, rien n'est fait.
 pub fn clean_orphan_scopes() -> Orphans {
     clean_orphan_scopes_with("systemctl")
 }
 
-/// Scopes `ideuh-gate-*` que systemd connaît (tous propriétaires), `None` sans `systemctl --user`.
+/// Scopes `ideuh-gate-*` et `ideuh-agent-*` que systemd connaît (tous propriétaires), `None` sans `systemctl --user`.
 #[cfg(target_os = "linux")]
-fn gate_scopes(systemctl: &'static str) -> Option<Vec<String>> {
-    let pattern = format!("{GATE_UNIT_PREFIX}*");
+fn own_scopes(systemctl: &'static str) -> Option<Vec<String>> {
+    let patterns = [GATE_UNIT_PREFIX, AGENT_UNIT_PREFIX].map(|p| format!("{p}*"));
     let list = systemctl_with(
         systemctl,
         &[
@@ -1101,7 +1459,8 @@ fn gate_scopes(systemctl: &'static str) -> Option<Vec<String>> {
             "--all",
             "--plain",
             "--no-legend",
-            &pattern,
+            &patterns[0],
+            &patterns[1],
         ],
     )?;
     Some(
@@ -1116,7 +1475,7 @@ pub(crate) fn clean_orphan_scopes_with(systemctl: &'static str) -> Orphans {
     #[cfg(target_os = "linux")]
     {
         let mut orphans = Orphans::default();
-        for unit in gate_scopes(systemctl).unwrap_or_default() {
+        for unit in own_scopes(systemctl).unwrap_or_default() {
             let Some((owner, start)) = scope_owner(&unit) else {
                 continue;
             };
@@ -1151,12 +1510,20 @@ fn stop_scope(systemctl: &'static str, unit: &str, orphans: &mut Orphans) {
             s.pid, s.command
         );
     }
+    let agent = unit.starts_with(AGENT_UNIT_PREFIX);
     if cleanup.confirmed && cleanup.survivors.is_empty() {
+        if agent {
+            forget_unit(systemctl, unit);
+        }
         orphans.cleaned.push(unit.to_string());
         return;
     }
     if cleanup.survivors.is_empty() {
         eprintln!("[ideuh] scope orphelin {unit} : nettoyage non confirmé");
+    }
+    // Un agent ne tient aucune ressource : rien à garder jusqu'à la preuve de sa fin.
+    if agent {
+        return;
     }
     orphans.unconfirmed.push(UnconfirmedScope {
         unit: unit.to_string(),
@@ -1240,8 +1607,8 @@ pub fn live_scopes() -> Vec<LiveScope> {
     LIVE_SCOPES.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Arrête les scopes `ideuh-gate-*` de CETTE instance (même PID et même démarrage) qui ne
-/// correspondent à aucune gate en cours : une vérification disparue les a laissés. Ne touche
+/// Arrête les scopes `ideuh-gate-*` et `ideuh-agent-*` de CETTE instance (même PID et même démarrage) qui ne
+/// correspondent à aucune gate ni aucun agent en cours : une vérification disparue les a laissés. Ne touche
 /// jamais le scope d'une gate vivante, d'une autre instance (vivante ou non : le démarrage
 /// d'IDEuh s'en charge, voir [`clean_orphan_scopes`]), ni un processus étranger.
 pub fn stop_unowned_scopes() -> Orphans {
@@ -1258,7 +1625,7 @@ pub(crate) fn stop_unowned_scopes_with(systemctl: &'static str) -> Orphans {
             return Orphans::default();
         };
         let mut orphans = Orphans::default();
-        for unit in gate_scopes(systemctl).unwrap_or_default() {
+        for unit in own_scopes(systemctl).unwrap_or_default() {
             if scope_owner(&unit) != Some((own, Some(own_start))) {
                 continue;
             }
@@ -1267,7 +1634,7 @@ pub(crate) fn stop_unowned_scopes_with(systemctl: &'static str) -> Orphans {
             if live_scopes().iter().any(|s| s.unit == name) {
                 continue;
             }
-            eprintln!("[ideuh] scope {unit} sans vérification enregistrée : arrêt");
+            eprintln!("[ideuh] scope {unit} sans propriétaire enregistré : arrêt");
             stop_scope(systemctl, &unit, &mut orphans);
         }
         orphans
@@ -1634,25 +2001,112 @@ pub fn shell_line_args(shell: &str, line: &str) -> Vec<String> {
     }
 }
 
-/// Sous Windows, pas de `cp` : copie récursive (`cp -a`), ou en liens physiques (`cp -al`).
-#[cfg(windows)]
-pub fn copy_tree(from: &Path, to: &Path, link: bool) -> std::io::Result<()> {
+/// Sort d'une entrée dans [`copy_tree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Take {
+    /// Lien physique (aucune donnée dupliquée) ; vraie copie si le système le refuse. Pour un
+    /// dossier : parcouru.
+    Link,
+    /// Vraie copie, date de modification comprise. Pour un dossier : parcouru.
+    Copy,
+    /// Laissée de côté, avec son contenu.
+    Skip,
+}
+
+/// Reprend `from` dans `to`, entrée par entrée, selon `how(chemin relatif, est un dossier)`. Même
+/// logique partout, sans `cp` : liens physiques d'ext4 comme de NTFS (même volume, sans droits
+/// d'administrateur), et vraie copie quand ils sont impossibles (autre volume, FAT, 1023 liens
+/// atteints sous NTFS). Renvoie le nombre de liens ainsi remplacés par des copies.
+///
+/// Un lien symbolique est recréé, jamais suivi ; absolu et menant dans `moved.0`, il est redirigé
+/// vers `moved.1` (sinon un worktree chargerait le code du projet principal).
+pub fn copy_tree(
+    from: &Path,
+    to: &Path,
+    moved: (&Path, &Path),
+    how: &dyn Fn(&Path, bool) -> Take,
+) -> std::io::Result<usize> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    copy_entry(from, to, Path::new(""), moved, how)
+}
+
+fn copy_entry(
+    from: &Path,
+    to: &Path,
+    rel: &Path,
+    moved: (&Path, &Path),
+    how: &dyn Fn(&Path, bool) -> Take,
+) -> std::io::Result<usize> {
     let meta = std::fs::symlink_metadata(from)?;
+    let take = how(rel, meta.is_dir());
+    if take == Take::Skip {
+        return Ok(0);
+    }
+    if meta.is_symlink() {
+        // Lien absolu vers la racine déplacée : redirigé vers la racine de la copie. Lien relatif :
+        // recréé tel quel, sans réécriture. Il se résout depuis son nouvel emplacement : tant qu'il
+        // reste dans l'arbre copié, il vise l'équivalent dans la copie. Un lien relatif qui sort de
+        // l'arbre ne l'est pas : selon sa profondeur, il peut encore atteindre le projet d'origine
+        // (IDEuh ne le réécrit pas). Testé par `relative_links_are_recreated_as_they_are`.
+        let target = std::fs::read_link(from)?;
+        let target = match target.strip_prefix(moved.0) {
+            Ok(inside) => moved.1.join(inside),
+            Err(_) => target,
+        };
+        symlink(&target, to, from)?;
+        return Ok(0);
+    }
     if meta.is_dir() {
         std::fs::create_dir_all(to)?;
+        let mut replaced = 0;
         for e in std::fs::read_dir(from)? {
-            let e = e?;
-            copy_tree(&e.path(), &to.join(e.file_name()), link)?;
+            let name = e?.file_name();
+            replaced += copy_entry(&from.join(&name), &to.join(&name), &rel.join(&name), moved, how)?;
         }
-    } else {
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        if !(link && std::fs::hard_link(from, to).is_ok()) {
-            std::fs::copy(from, to)?;
-        }
+        // Droits en dernier : un dossier en lecture seule doit d'abord recevoir son contenu.
+        #[cfg(unix)]
+        std::fs::set_permissions(to, meta.permissions())?;
+        return Ok(replaced);
     }
-    Ok(())
+    // Socket, tube nommé… : rien à reprendre, et une copie resterait bloquée.
+    if !meta.is_file() {
+        return Ok(0);
+    }
+    if take == Take::Link && std::fs::hard_link(from, to).is_ok() {
+        return Ok(0);
+    }
+    std::fs::copy(from, to)?;
+    // Windows garde déjà la date en copiant ; un descripteur en lecture suffit sous Unix.
+    #[cfg(unix)]
+    std::fs::File::open(to)?.set_modified(meta.modified()?)?;
+    Ok(usize::from(take == Take::Link))
+}
+
+#[cfg(unix)]
+fn symlink(target: &Path, link: &Path, _source: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Les liens symboliques de Windows demandent le mode développeur ou des droits : à défaut, une
+/// jonction pour un dossier (celles de pnpm), une copie pour un fichier.
+#[cfg(windows)]
+fn symlink(target: &Path, link: &Path, source: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    if !source.is_dir() {
+        return symlink_file(target, link).or_else(|_| std::fs::copy(source, link).map(|_| ()));
+    }
+    symlink_dir(target, link).or_else(|e| {
+        let absolute = link.parent().unwrap_or(link).join(target);
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "mklink", "/J"]).arg(link).arg(absolute);
+        no_window(&mut cmd);
+        match cmd.output() {
+            Ok(out) if out.status.success() => Ok(()),
+            _ => Err(e),
+        }
+    })
 }
 
 /// Chemin en texte, tel que l'interface et Claude Code l'attendent : sous Windows avec des `/`
@@ -1710,15 +2164,75 @@ pub fn runtime_dir() -> PathBuf {
 mod tests {
     use super::*;
 
+    /// Lien relatif : recréé tel quel (cible inchangée), qu'il reste dans l'arbre ou en sorte.
+    #[cfg(unix)]
+    #[test]
+    fn relative_links_are_recreated_as_they_are() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-rel-{}", uuid::Uuid::new_v4()));
+        let (from, to) = (tmp.join("a/deps"), tmp.join("b/deps"));
+        std::fs::create_dir_all(from.join("sub")).unwrap();
+        std::fs::write(from.join("sub/cible"), "x").unwrap();
+        std::os::unix::fs::symlink("sub/cible", from.join("interne")).unwrap();
+        std::os::unix::fs::symlink("../../../hors/projet", from.join("sub/sortie")).unwrap();
+        let how = |_: &Path, _: bool| Take::Link;
+        let moved = (tmp.join("a"), tmp.join("b"));
+        copy_tree(&from, &to, (&moved.0, &moved.1), &how).unwrap();
+        assert_eq!(std::fs::read_link(to.join("interne")).unwrap(), Path::new("sub/cible"));
+        assert_eq!(
+            std::fs::read_link(to.join("sub/sortie")).unwrap(),
+            Path::new("../../../hors/projet")
+        );
+        assert_eq!(std::fs::read_to_string(to.join("interne")).unwrap(), "x");
+        crate::test_util::remove_dir(tmp);
+    }
+
+    #[test]
+    fn copy_tree_links_copies_skips_and_redirects() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-copie-{}", uuid::Uuid::new_v4()));
+        let (from, to) = (tmp.join("a/deps"), tmp.join("b/deps"));
+        std::fs::create_dir_all(from.join("sub")).unwrap();
+        std::fs::create_dir_all(from.join("cache")).unwrap();
+        for f in ["lien", "copie", "sub/lien", "cache/x"] {
+            std::fs::write(from.join(f), f).unwrap();
+        }
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(from.join("copie"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(from.join("sub"), from.join("absolu")).unwrap();
+        let how = |rel: &Path, _: bool| match rel.to_str() {
+            Some("copie") => Take::Copy,
+            Some("cache") => Take::Skip,
+            _ => Take::Link,
+        };
+        let moved = (tmp.join("a"), tmp.join("b"));
+        assert_eq!(copy_tree(&from, &to, (&moved.0, &moved.1), &how).unwrap(), 0);
+        assert!(!to.join("cache").exists());
+        assert_eq!(std::fs::metadata(to.join("copie")).unwrap().modified().unwrap(), old);
+        // Écriture en place : visible à travers un lien physique, jamais à travers une copie.
+        for f in ["copie", "sub/lien"] {
+            std::fs::write(to.join(f), "change").unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(from.join("copie")).unwrap(), "copie");
+        assert_eq!(std::fs::read_to_string(from.join("sub/lien")).unwrap(), "change");
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_link(to.join("absolu")).unwrap(), to.join("sub"));
+        crate::test_util::remove_dir(tmp);
+    }
+
     #[test]
     fn memory_scope_has_the_limit_and_no_swap() {
         // La sonde et le lancement utilisent les mêmes propriétés (voir scope_args).
-        let args = scope_args("8G", None);
+        let args = scope_args(&Limits::gate("8G"), None);
         assert!(args.contains(&"MemoryMax=8G".to_string()), "{args:?}");
         assert!(args.contains(&"MemorySwapMax=0".to_string()), "{args:?}");
         assert_eq!(args.last().map(String::as_str), Some("--"));
         // Scope d'une gate sans limite : nommé, sans propriété de mémoire.
-        let args = scope_args("", Some(("ideuh-gate-12-abc", "gate x")));
+        let args = scope_args(&Limits::gate(""), Some(("ideuh-gate-12-abc", "gate x")));
         assert!(args.contains(&"--unit=ideuh-gate-12-abc".to_string()), "{args:?}");
         assert!(args.contains(&"--description=gate x".to_string()), "{args:?}");
         assert!(!args.iter().any(|a| a.starts_with("Memory")), "{args:?}");
@@ -1961,7 +2475,7 @@ mod tests {
             .current_dir("/tmp")
             .env("ZZ_TEST", "1")
             .env_remove("ZZ_GONE");
-        let wrapped = wrap_with(SYSTEMD_RUN, &cmd, scope_args("2G", None));
+        let wrapped = wrap_with(SYSTEMD_RUN, &cmd, scope_args(&Limits::gate("2G"), None));
         assert_eq!(wrapped.get_program(), "systemd-run");
         let args: Vec<_> = wrapped.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(
@@ -1970,14 +2484,6 @@ mod tests {
         );
         assert_eq!(wrapped.get_current_dir(), Some(Path::new("/tmp")));
         assert!(wrapped.get_envs().any(|(k, v)| k == "ZZ_TEST" && v.is_some()));
-    }
-
-    #[test]
-    fn spawn_limited_without_value_runs_the_command() {
-        let mut cmd = Command::new("true");
-        let (mut child, warning) = spawn_limited(&mut cmd, "  ", |_| {}).unwrap();
-        assert!(warning.is_none());
-        assert!(child.wait().unwrap().success());
     }
 
     #[test]
@@ -1992,33 +2498,133 @@ mod tests {
         }
     }
 
-    /// Repli quand systemd-run ne peut pas servir (simulé par un programme absent) : la commande
-    /// tourne sans limite, avec l'avertissement à consigner dans le journal du nœud.
+    const GIB: u64 = 1 << 30;
+
     #[test]
-    fn spawn_limited_falls_back_without_limit() {
-        let runner = "ideuh-systemd-run-absent";
-        let mut cmd = Command::new("true");
-        let (mut child, warning) = spawn_with(runner, &mut cmd, "1G", |_| {}).unwrap();
-        assert!(child.wait().unwrap().success());
-        let warning = warning.expect("avertissement de repli");
-        assert!(
-            warning.contains("ignorée") && warning.contains("sans limite"),
-            "{warning}"
+    fn agent_limit_is_automatic_explicit_or_none() {
+        let limit = |setting: &str, total: u64| AgentLimit::from_setting(setting, false, total);
+        // Un quart de la mémoire, au moins 4 Gio.
+        assert_eq!(limit("", 32 * GIB).limits.max, "8.0G");
+        assert_eq!(limit("", 31 * GIB).limits.max, "7.7G");
+        assert_eq!(limit("", 8 * GIB).limits.max, "4.0G");
+        assert_eq!(limit("", 0).limits.max, "4.0G");
+        // La valeur de l'utilisateur, telle quelle, et son seuil de freinage.
+        let own = limit(" 8G ", 32 * GIB);
+        assert_eq!(
+            (own.limits.max.as_str(), own.limits.high.as_deref()),
+            ("8G", Some("7.20G"))
         );
-        // Valeur invalide : repli aussi, signalé comme tel.
-        let mut cmd = Command::new("true");
-        let (mut child, warning) = spawn_limited(&mut cmd, "8 gigas", |_| {}).unwrap();
-        assert!(child.wait().unwrap().success());
-        assert!(warning.is_some_and(|w| w.contains("invalide")));
+        assert_eq!(limit("50%", GIB).limits.high.as_deref(), Some("45.00%"));
+        // Seules valeurs qui retirent le plafond.
+        for none in [MEMORY_NONE, "0", " 0 "] {
+            let free = limit(none, GIB);
+            assert_eq!((free.limits, free.warning), (Limits::default(), None), "{none}");
+        }
+        // Invalide : la limite automatique la remplace, et c'est dit.
+        for bad in ["8 gigas", "8", "aucune"] {
+            let bad = limit(bad, 32 * GIB);
+            assert_eq!(bad.limits, limit("", 32 * GIB).limits);
+            let args = AgentScope::register("t").args(&bad, "t");
+            for property in ["MemoryMax=8.0G", "MemoryHigh=7.20G"] {
+                assert!(args.iter().any(|a| a == property), "{args:?}");
+            }
+            assert!(bad.killed_message().contains("automatique"));
+            // Sans scope possible, les deux avis restent.
+            let (scope, warning) = agent_scope_for("ideuh-systemd-run-absent", &bad, true);
+            assert!(scope.is_none());
+            assert!(warning.is_some_and(|w| w.contains("invalide")));
+            assert!(
+                bad.warning
+                    .is_some_and(|w| w.contains("invalide") && w.contains("8.0G"))
+            );
+        }
+        // Message d'échec : la limite, et si elle vient d'IDEuh.
+        assert_eq!(
+            own.killed_message(),
+            "tué faute de mémoire, limite 8G (réglage tasks.memory_max)"
+        );
+        assert!(
+            limit("", 32 * GIB)
+                .killed_message()
+                .contains("limite 8.0G, automatique")
+        );
     }
 
-    /// Lancement réel par le scope : la sortie capturée, le dossier et les variables arrivent.
-    /// Ignoré (avec un message) quand `systemd-run --user` n'accepte pas de scope ici.
     #[test]
-    fn spawn_limited_through_the_scope_keeps_pipes_dir_and_env() {
+    fn agent_scope_command_has_its_name_and_limits() {
+        let limit = AgentLimit::from_setting("8G", false, 0);
+        let scope = AgentScope::register("t");
+        let args = scope.args(&limit, "100% sûr\n");
+        let name = scope.unit.trim_end_matches(".scope");
+        assert!(name.starts_with(&format!("ideuh-agent-{}-", std::process::id())));
+        assert_eq!(
+            args,
+            [
+                "--user",
+                "--scope",
+                "--quiet",
+                &format!("--unit={name}"),
+                "--description=Agent IDEuh « 100  sûr  »",
+                "-p",
+                "MemoryHigh=7.20G",
+                "-p",
+                "MemoryMax=8G",
+                "-p",
+                "MemorySwapMax=0",
+                "--"
+            ]
+        );
+        assert!(live_scopes().iter().any(|s| s.unit == name));
+        // Swap permis par le réglage ; sans limite, aucune propriété de mémoire.
+        let swap = scope.args(&AgentLimit::from_setting("8G", true, 0), "t");
+        assert!(!swap.iter().any(|a| a.contains("Swap")), "{swap:?}");
+        let free = scope.args(&AgentLimit::from_setting(MEMORY_NONE, false, 0), "t");
+        assert!(!free.iter().any(|a| a.starts_with("Memory")), "{free:?}");
+        // Le propriétaire se lit dans le nom, comme pour une gate.
+        assert_eq!(scope_owner(&scope.unit).map(|(pid, _)| pid), Some(std::process::id()));
+        let name = name.to_string();
+        drop(scope);
+        assert!(!live_scopes().iter().any(|s| s.unit == name));
+    }
+
+    #[test]
+    fn oom_kills_are_read_from_memory_events() {
+        assert_eq!(
+            oom_kills("low 0\nhigh 12\nmax 3\noom 1\noom_kill 2\noom_group_kill 0\n"),
+            2
+        );
+        assert_eq!(oom_kills("low 0\noom 1\noom_kill 0\n"), 0);
+        assert_eq!(oom_kills(""), 0);
+    }
+
+    /// Repli quand systemd-run ne peut pas servir (simulé par un programme absent), ou quand
+    /// l'agent pose son propre bus : il tourne sans scope, avec un avertissement à consigner.
+    #[test]
+    fn an_agent_without_scope_runs_directly() {
+        let limit = AgentLimit::from_setting("1G", false, 0);
+        let mut cmd = Command::new("true");
+        let mut agent = spawn_agent("ideuh-systemd-run-absent", &mut cmd, &limit, "t", |_| {}).unwrap();
+        assert!(agent.child.wait().unwrap().success());
+        assert!(agent.scope.is_none());
+        assert!(agent.warning.is_some_and(|w| w.contains("sans scope systemd")));
+        let mut cmd = Command::new("true");
+        cmd.env("XDG_RUNTIME_DIR", "/nulle-part");
+        let mut agent = spawn_agent(SYSTEMD_RUN, &mut cmd, &limit, "t", |_| {}).unwrap();
+        assert!(agent.child.wait().unwrap().success());
+        assert!(agent.scope.is_none());
+        assert!(agent.warning.is_some_and(|w| w.contains("XDG_RUNTIME_DIR")));
+    }
+
+    /// Lancement réel par le scope : la sortie capturée, le dossier et les variables arrivent, et
+    /// un processus détaché ne survit pas à l'arrêt du scope. Ignoré (avec un message) quand
+    /// `systemd-run --user` n'accepte pas de scope ici.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_agent_scope_keeps_pipes_dir_and_env_and_stops_everything() {
         use std::io::{Read, Write};
         use std::process::Stdio;
-        if !scope_available(SYSTEMD_RUN, "1G") {
+        let limit = AgentLimit::from_setting("1G", false, 0);
+        if !scope_accepts(SYSTEMD_RUN, &limit.limits) {
             eprintln!("ignoré : systemd-run --user --scope indisponible sur ce système");
             return;
         }
@@ -2027,12 +2633,20 @@ mod tests {
             c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         };
         let mut cmd = Command::new("sh");
-        cmd.args(["-c", "read l; echo out:$l:$ZZ_SCOPE:$(pwd -P); echo err >&2"])
-            .current_dir(&dir)
-            .env("ZZ_SCOPE", "ok");
+        cmd.args([
+            "-c",
+            "setsid sleep 60 >/dev/null 2>&1 & read l; echo out:$l:$ZZ_SCOPE:$(pwd -P); echo err >&2",
+        ])
+        .current_dir(&dir)
+        .env("ZZ_SCOPE", "ok");
         pipes(&mut cmd);
-        let (mut child, warning) = spawn_limited(&mut cmd, "1G", pipes).unwrap();
+        let AgentChild {
+            mut child,
+            scope,
+            warning,
+        } = spawn_agent(SYSTEMD_RUN, &mut cmd, &limit, "t", pipes).unwrap();
         assert!(warning.is_none(), "{warning:?}");
+        let scope = scope.expect("scope");
         child.stdin.take().unwrap().write_all(b"in\n").unwrap();
         let (mut out, mut err) = (String::new(), String::new());
         child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
@@ -2041,6 +2655,73 @@ mod tests {
         let real = std::fs::canonicalize(&dir).unwrap();
         assert_eq!(out.trim(), format!("out:in:ok:{}", real.display()));
         assert_eq!(err.trim(), "err");
+        assert_eq!(scope.oom(), Oom::No);
+        let state = || systemctl(&["show", "-p", "ActiveState", "--value", &scope.unit]).unwrap_or_default();
+        assert_eq!(state().trim(), "active", "le processus détaché tient le scope");
+        scope.stop(std::time::Duration::from_secs(2));
+        assert_eq!(state().trim(), "inactive");
+    }
+
+    /// Dépassement réel du plafond : le scope est arrêté, le verdict lisible, l'unité retirée.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_agent_over_its_limit_is_reported() {
+        let limit = AgentLimit::from_setting("60M", false, 0);
+        if !scope_accepts(SYSTEMD_RUN, &limit.limits) {
+            eprintln!("ignoré : systemd-run --user --scope indisponible sur ce système");
+            return;
+        }
+        // `tail` garde en mémoire une ligne sans fin.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exec tail /dev/zero"]);
+        let quiet = |c: &mut Command| {
+            c.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        };
+        quiet(&mut cmd);
+        let mut agent = spawn_agent(SYSTEMD_RUN, &mut cmd, &limit, "t", quiet).unwrap();
+        let scope = agent.scope.take().expect("scope");
+        let pid = agent.child.id();
+        while agent.child.try_wait().unwrap().is_none() {
+            scope.watch(pid);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_ne!(scope.oom(), Oom::No);
+        scope.stop(std::time::Duration::ZERO);
+        assert_ne!(
+            systemctl(&["show", "-p", "ActiveState", "--value", &scope.unit])
+                .unwrap_or_default()
+                .trim(),
+            "failed"
+        );
+    }
+
+    /// Les scopes d'agents suivent le même ménage que ceux des gates ; un arrêt non prouvé ne
+    /// retient aucune ressource.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn agent_scopes_are_cleaned_like_gates() {
+        let dir = std::env::temp_dir().join(format!("ideuh-agents-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let systemctl = fake_systemctl(&dir);
+        let mine = AgentScope::register("vivant");
+        let lost = format!("{}.scope", agent_unit("perdu"));
+        let start = process_start(std::process::id()).unwrap();
+        let orphan = format!("{AGENT_UNIT_PREFIX}{}-{}-a.scope", std::process::id(), start + 1);
+        std::fs::write(
+            dir.join("units"),
+            format!(
+                "{} loaded active running a\n{lost} loaded active running b\n{orphan} loaded active running c\n",
+                mine.unit
+            ),
+        )
+        .unwrap();
+        let orphans = clean_orphan_scopes_with(systemctl);
+        assert!(orphans.cleaned.is_empty() && orphans.unconfirmed.is_empty());
+        std::fs::write(dir.join("gone"), "").unwrap();
+        assert_eq!(clean_orphan_scopes_with(systemctl).cleaned, vec![orphan]);
+        assert_eq!(stop_unowned_scopes_with(systemctl).cleaned, vec![lost]);
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]

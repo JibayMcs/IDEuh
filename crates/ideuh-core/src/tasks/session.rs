@@ -89,7 +89,7 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
         read_only: &read_only,
     })?;
     let vars = task_vars(root, &row, &task);
-    super::ensure_prepared(
+    super::setup::ensure_prepared_for_session(
         &super::repo_dir(root, &row.repo),
         Path::new(&task.worktree),
         Path::new(&task.cwd),
@@ -98,6 +98,8 @@ pub fn launch(root: &Path, id: &str, settings: &crate::settings::Settings) -> Re
     )?;
     let mut env = super::worktree_env(root, &settings.tasks, &vars);
     env.extend(command.env);
+    // Session d'agent : dans son propre scope, comme un tour sans interface (voir pty.rs).
+    env.push((crate::platform::AGENT_SCOPE_VAR.into(), row.title.clone()));
     Ok(TaskLaunch {
         program: command.program,
         args: command.args,
@@ -152,6 +154,17 @@ pub(crate) fn agent_system_prompt(
     if extra_prompt.is_empty() {
         system += " Committe ton travail sur cette branche, avec des messages clairs, quand il est \
                    terminé : il sera ensuite fusionné dans le projet.";
+        // Session manuelle sur un worktree partiel : elle doit savoir ce qui manque et comment le
+        // reprendre (le nœud de graphe reçoit la même note dans son prompt).
+        let absent = super::sparse::excluded_dirs(Path::new(&task.worktree));
+        if !absent.is_empty() {
+            system += &format!(
+                " Checkout partiel : dossiers versionnés non extraits dans ce worktree : {}. Ils ne \
+                 sont pas supprimés. S'il te les faut : `git sparse-checkout add /<chemin depuis la \
+                 racine du dépôt>/`.",
+                absent.join(", ")
+            );
+        }
     } else {
         system = format!("{system}\n\n{extra_prompt}");
     }

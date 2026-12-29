@@ -314,21 +314,44 @@ pub struct Tasks {
     /// Modèle du relecteur.
     pub review_model: String,
     /// Builds Rust des tâches dans un dossier commun (`.ideuh/worktrees/.target`) plutôt
-    /// qu'un `target/` par worktree.
+    /// qu'un `target/` par worktree. Risqué : Cargo peut y prendre le code compilé par un autre
+    /// worktree, et une vérification valider le mauvais. Sans effet sous Windows.
     pub shared_build_dir: bool,
     /// Taille au-delà de laquelle ce dossier est vidé (Gio, 0 = jamais).
     pub build_dir_max_gb: u32,
+    /// Budget disque de `.ideuh/` par projet (Gio, 0 = aucun), contrôlé pendant les graphes :
+    /// au-delà, les builds des tâches terminées sont supprimés, puis une alerte part.
+    pub disk_budget_gb: u32,
     /// Chemin de Codex CLI, pour les agents sous Codex ou un modèle local ; vide = détection.
     pub codex_binary: String,
+    /// Projets Cargo : compilations des agents et des vérifications sans informations de débogage
+    /// ni compilation incrémentale (worktrees bien plus petits, artefacts communs aux deux).
+    pub slim_rust_profile: bool,
+    /// Projets Cargo : `target/` d'un nouveau worktree amorcé, par liens physiques, avec les
+    /// dépendances externes déjà compilées d'une base du projet (`.ideuh/target-base/`).
+    pub rust_target_base: bool,
+    /// `CARGO_BUILD_JOBS` des agents et des vérifications ; 0 = automatique (la moitié des
+    /// cœurs, au plus 8).
+    pub cargo_build_jobs: u32,
+    /// Vérifications Rust qui compilent en même temps sur la machine (0 = sans limite).
+    pub rust_builds: u32,
     /// Limite de mémoire par nœud (« 8G ») : agent et vérifications dans un scope systemd
-    /// (Linux, `systemd-run --user`) ; vide = aucune.
+    /// (Linux, `systemd-run --user`). Vide = automatique pour les agents (un quart de la mémoire,
+    /// au moins 4 Go) et aucune pour les vérifications ; « none » ou « 0 » = aucune.
     pub memory_max: String,
+    /// Swap permis au-delà de la mémoire, dans la limite de `memory_max`.
+    pub memory_swap: bool,
     /// Tours consécutifs sans changement du worktree et avec la même réponse de l'agent avant
     /// de bloquer le nœud (0 = pas de détection).
     pub loop_threshold: u32,
 }
 
 impl Tasks {
+    /// Budget disque en octets (0 = aucun).
+    pub fn disk_budget(&self) -> u64 {
+        u64::from(self.disk_budget_gb) << 30
+    }
+
     /// Vérifications qui tournent en même temps.
     pub fn test_slots(&self) -> usize {
         if self.serial_tests {
@@ -353,10 +376,16 @@ impl Default for Tasks {
             autonomy: crate::tasks::Autonomy::Auto,
             review: ReviewMode::Advisory,
             review_model: "sonnet".into(),
-            shared_build_dir: true,
+            shared_build_dir: false,
             build_dir_max_gb: 20,
+            disk_budget_gb: 0,
             codex_binary: String::new(),
+            slim_rust_profile: true,
+            rust_target_base: true,
+            cargo_build_jobs: 0,
+            rust_builds: 2,
             memory_max: String::new(),
+            memory_swap: false,
             loop_threshold: 3,
         }
     }
@@ -992,14 +1021,36 @@ autonomy = "{autonomy}"
 review = "{review}"
 review_model = {review_model}
 # Builds Rust des tâches dans un dossier commun (.ideuh/worktrees/.target) au lieu d'un
-# target/ par worktree, vidé à l'ouverture du projet au-delà de build_dir_max_gb Gio (0 = jamais)
+# target/ par worktree, vidé à l'ouverture du projet au-delà de build_dir_max_gb Gio (0 = jamais).
+# ATTENTION : avec true, une vérification peut valider le code compilé par un autre worktree
+# (Cargo compare des dates, et relâche son verrou avant de lancer les tests). Sans effet sous Windows.
 shared_build_dir = {shared_build_dir}
 build_dir_max_gb = {build_dir_max_gb}
+# Budget disque de .ideuh/ par projet, en Gio (0 = aucun), vérifié à l'ouverture et pendant les
+# graphes : au-delà, les builds des tâches terminées sont supprimés, puis une alerte vous prévient.
+# Les nœuds actifs ne sont jamais touchés.
+disk_budget_gb = {disk_budget_gb}
+# Projets Cargo : environnement commun aux agents et aux vérifications, sauf variable déjà fixée
+# dans .ideuh/worktree.toml. slim_rust_profile : ni débogage ni compilation incrémentale
+# (CARGO_INCREMENTAL, CARGO_PROFILE_DEV_DEBUG et CARGO_PROFILE_TEST_DEBUG à 0).
+# cargo_build_jobs : CARGO_BUILD_JOBS, 0 = la moitié des cœurs, au plus 8.
+slim_rust_profile = {slim_rust_profile}
+# Projets Cargo : les dépendances externes sont compilées une fois dans .ideuh/target-base/, puis
+# reprises par liens physiques dans le target/ de chaque nouveau worktree (sans effet avec
+# shared_build_dir). Refait quand Cargo.lock, rustc ou le profil changent ; false = supprimé.
+rust_target_base = {rust_target_base}
+cargo_build_jobs = {cargo_build_jobs}
+# Vérifications Rust qui compilent en même temps, toutes instances et tous projets confondus
+# (0 = sans limite)
+rust_builds = {rust_builds}
 # Chemin de Codex CLI (assistants "codex" et "local"), vide = détection automatique
 codex_binary = {codex_binary}
-# Limite de mémoire par nœud, par exemple "8G" : l'agent et les vérifications tournent dans un
-# scope `systemd-run --user` (Linux, sans swap). Vide = aucune limite ; sans systemd, sans effet.
+# Limite de mémoire par nœud, par exemple "8G" : l'agent (session comprise) et les vérifications
+# tournent chacun dans un scope `systemd-run --user` (Linux ; sans systemd, sans effet). Vide =
+# automatique pour les agents (un quart de la mémoire, au moins 4 Go), aucune pour les
+# vérifications ; "none" ou "0" = aucune limite. memory_swap = true : swap permis dans ces scopes.
 memory_max = {memory_max}
+memory_swap = {memory_swap}
 # Agent qui tourne en rond : après ce nombre de tours consécutifs sans aucun changement du
 # worktree et avec la même réponse, le nœud est bloqué en attente de votre décision (0 = jamais)
 loop_threshold = {loop_threshold}
@@ -1118,8 +1169,14 @@ claude_enabled = {plugins_claude}
         review_model = q(&s.tasks.review_model),
         shared_build_dir = s.tasks.shared_build_dir,
         build_dir_max_gb = s.tasks.build_dir_max_gb,
+        disk_budget_gb = s.tasks.disk_budget_gb,
         codex_binary = q(&s.tasks.codex_binary),
+        slim_rust_profile = s.tasks.slim_rust_profile,
+        rust_target_base = s.tasks.rust_target_base,
+        cargo_build_jobs = s.tasks.cargo_build_jobs,
+        rust_builds = s.tasks.rust_builds,
         memory_max = q(&s.tasks.memory_max),
+        memory_swap = s.tasks.memory_swap,
         loop_threshold = s.tasks.loop_threshold,
         plugins_disabled = list(&s.plugins.disabled),
         plugins_claude = s.plugins.claude_enabled,
@@ -1185,7 +1242,7 @@ impl SettingsState {
             eprintln!("{e}");
             Settings::default()
         });
-        crate::platform::set_memory_max(&settings.tasks.memory_max);
+        crate::platform::set_memory_limits(&settings.tasks.memory_max, settings.tasks.memory_swap);
         Self::new(settings)
     }
 
@@ -1229,7 +1286,7 @@ fn reload(core: &Core, file: &Path) {
             let old = core.settings.get();
             if old != new {
                 declare(&new);
-                crate::platform::set_memory_max(&new.tasks.memory_max);
+                crate::platform::set_memory_limits(&new.tasks.memory_max, new.tasks.memory_swap);
                 *core.settings.current.write().unwrap() = new.clone();
                 crate::index::settings_changed(core, &old, &new);
                 core.emit(CoreEvent::SettingsChanged(Box::new(new)));
@@ -1287,7 +1344,7 @@ fn save_to(core: &Core, path: &Path, settings: Settings) -> Result<()> {
     let (settings, warnings) = checked(settings);
     write(path, &settings)?;
     declare(&settings);
-    crate::platform::set_memory_max(&settings.tasks.memory_max);
+    crate::platform::set_memory_limits(&settings.tasks.memory_max, settings.tasks.memory_swap);
     let old = core.settings.get();
     *core.settings.current.write().unwrap() = settings.clone();
     crate::index::settings_changed(core, &old, &settings);
@@ -1364,6 +1421,7 @@ mod tests {
         s.appearance.show_system = false;
         s.assistants.correction_rungs = vec![0, 2];
         s.tasks.serial_tests = false;
+        s.tasks.disk_budget_gb = 40;
         s.tasks.allow_mcp = false;
         s.tasks.agent_model = "claude-opus-5-5".into();
         s.tasks.planner_model = "sonnet".into();
@@ -1558,6 +1616,20 @@ mod tests {
         let names: Vec<_> = recorder.take_events().iter().map(CoreEvent::name).collect();
         assert_eq!(names, ["settings:error"]);
         crate::test_util::remove_dir(base);
+    }
+
+    /// Un fichier d'avant ces réglages garde ses valeurs ; les nouveaux prennent leur défaut.
+    #[test]
+    fn existing_task_settings_are_kept() {
+        let s = parse("[tasks]\nshared_build_dir = true\nmemory_max = \"8G\"\n").unwrap();
+        assert!(s.tasks.shared_build_dir);
+        assert_eq!(s.tasks.memory_max, "8G");
+        assert!(s.tasks.slim_rust_profile && s.tasks.rust_target_base && !s.tasks.memory_swap);
+        assert_eq!((s.tasks.cargo_build_jobs, s.tasks.rust_builds), (0, 2));
+        assert_eq!(parse(&render(&s)).unwrap(), s);
+        // Dossier commun : jamais par défaut, et le fichier dit le risque.
+        assert!(!parse("").unwrap().tasks.shared_build_dir);
+        assert!(render(&s).contains("valider le code compilé par un autre worktree"));
     }
 
     #[test]

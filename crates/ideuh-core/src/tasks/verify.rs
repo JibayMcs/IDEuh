@@ -63,11 +63,16 @@ pub(crate) fn scan(worktree: &Path) -> Option<(usize, String)> {
         .hash(&mut hasher);
     let mut opts = StatusOptions::new();
     opts.include_untracked(true).recurse_untracked_dirs(true);
+    // Checkout partiel : les fichiers exclus ne sont pas supprimés.
+    let hidden = super::sparse::hidden(&repo);
     let statuses = repo.statuses(Some(&mut opts)).ok()?;
+    let changed =
+        |e: &git2::StatusEntry| e.status() != git2::Status::WT_DELETED || !e.path().is_ok_and(|p| hidden.contains(p));
     // Fichiers modifiés, non suivis compris (un par fichier, même dans un dossier nouveau).
-    let count = statuses.len();
+    let count = statuses.iter().filter(|e| changed(e)).count();
     let mut entries: Vec<(String, u64, u128)> = statuses
         .iter()
+        .filter(changed)
         .filter_map(|e| {
             let path = e.path().ok()?.to_string();
             let meta = std::fs::metadata(worktree.join(&path)).ok();

@@ -194,11 +194,15 @@ pub struct GraphLink {
 }
 
 pub(crate) mod baseline;
+mod cargo_base;
+mod deps;
+pub(crate) mod lifecycle;
 #[cfg(test)]
 mod merge_tests;
 pub(crate) mod migrate;
 pub(crate) mod session;
 pub(crate) mod setup;
+pub(crate) mod sparse;
 pub(crate) mod storage;
 pub(crate) mod verify;
 pub(crate) mod worktree;
@@ -229,6 +233,17 @@ pub(crate) fn repo_dir(root: &Path, repo: &str) -> PathBuf {
 pub(crate) fn repo_paths(root: &Path, repo: &str) -> Result<(PathBuf, PathBuf)> {
     let c = crate::repos::ctx(root, repo)?;
     Ok((c.workdir, c.sub))
+}
+
+/// Fichier servant de verrou, créé au besoin. Ouvert en lecture et en écriture : Windows refuse de
+/// verrouiller un fichier ouvert en ajout seul.
+fn open_lock(path: &Path) -> Result<std::fs::File> {
+    Ok(std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?)
 }
 
 /// Crée `.ideuh/` avec son `.gitignore` : tout y est local sauf `gates.toml`.
@@ -709,7 +724,7 @@ pub(crate) fn changed_files(worktree: &Path, base_sha: &str) -> Result<Vec<Commi
     let base = wt.find_commit(Oid::from_str(base_sha)?)?.tree()?;
     let mut opts = DiffOptions::new();
     opts.include_untracked(true).recurse_untracked_dirs(true);
-    let mut diff = wt.diff_tree_to_workdir_with_index(Some(&base), Some(&mut opts))?;
+    let mut diff = sparse::diff_to_work(&wt, &base, &mut opts)?;
     diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
     let abs = |p: &Path| worktree.join(p).slash();
     let mut out: Vec<CommitFile> = diff
@@ -771,6 +786,7 @@ mod tests {
             autonomy: Autonomy::Auto,
             executor: None,
             repo: None,
+            paths: Vec::new(),
         }
     }
 

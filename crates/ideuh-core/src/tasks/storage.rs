@@ -17,6 +17,9 @@ use super::*;
 /// ne commence jamais par un point).
 pub const SHARED_TARGET: &str = ".target";
 
+/// Dossier des bases de `target` des projets Cargo, dans `.ideuh/` (voir cargo_base.rs).
+pub const TARGET_BASES: &str = "target-base";
+
 pub fn shared_target(root: &Path) -> PathBuf {
     worktrees_dir(root).join(SHARED_TARGET)
 }
@@ -31,10 +34,16 @@ fn uses_cargo(root: &Path) -> bool {
         })
 }
 
+/// Dossier de build partagé demandé ? Jamais sous Windows : un exécutable en cours ne peut pas y
+/// être remplacé, et l'édition de liens d'un autre worktree échouerait.
+fn shares_target(cfg: &crate::settings::Tasks, windows: bool) -> bool {
+    cfg.shared_build_dir && !windows
+}
+
 /// Dossier de build partagé, s'il s'applique au projet (créé au besoin : le bac à sable de
 /// Claude ne peut ouvrir en écriture qu'un dossier existant).
 pub(crate) fn shared_target_for(root: &Path, cfg: &crate::settings::Tasks) -> Option<PathBuf> {
-    if !cfg.shared_build_dir || !uses_cargo(root) {
+    if !shares_target(cfg, cfg!(windows)) || !uses_cargo(root) {
         return None;
     }
     let dir = shared_target(root);
@@ -70,12 +79,47 @@ fn usable_sccache() -> Option<PathBuf> {
     found
 }
 
+/// Compilations simultanées de Cargo dans un worktree : `configured`, ou la moitié des cœurs, au
+/// plus 8 (au-delà, deux compilations de front saturent la mémoire).
+fn build_jobs(configured: u32, cores: usize) -> usize {
+    match configured {
+        0 => (cores / 2).clamp(1, 8),
+        n => n as usize,
+    }
+}
+
+/// Profil allégé et nombre de compilations, pour Cargo. Sans débogage ni incrémental, un worktree
+/// est jusqu'à quatre fois plus petit ; et comme `CI=1` coupe déjà l'incrémental des gates, le
+/// couper aussi pour l'agent leur fait partager leurs artefacts.
+fn cargo_env(cfg: &crate::settings::Tasks, cores: usize) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if cfg.slim_rust_profile {
+        for var in [
+            "CARGO_INCREMENTAL",
+            "CARGO_PROFILE_DEV_DEBUG",
+            "CARGO_PROFILE_TEST_DEBUG",
+        ] {
+            env.push((var.to_string(), "0".to_string()));
+        }
+    }
+    env.push((
+        "CARGO_BUILD_JOBS".to_string(),
+        build_jobs(cfg.cargo_build_jobs, cores).to_string(),
+    ));
+    env
+}
+
 /// Environnement des builds lancés pour les tâches (gates, agents, sessions) : cache de
-/// compilation sccache et dossier de build Rust partagé.
-pub(crate) fn build_env(root: &Path, cfg: &crate::settings::Tasks) -> Vec<(String, String)> {
+/// compilation sccache et, pour un projet Cargo (`root` ou `worktree`, dossier d'un autre dépôt
+/// du projet), profil allégé, compilations bridées et dossier de build partagé.
+pub(crate) fn build_env(root: &Path, worktree: &Path, cfg: &crate::settings::Tasks) -> Vec<(String, String)> {
     let mut env = Vec::new();
     if let Some(sccache) = usable_sccache() {
         env.push(("RUSTC_WRAPPER".to_string(), sccache.slash()));
+    }
+    if uses_cargo(root) || uses_cargo(worktree) {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        env.extend(cargo_env(cfg, cores));
     }
     if let Some(dir) = shared_target_for(root, cfg) {
         env.push(("CARGO_TARGET_DIR".to_string(), dir.slash()));
@@ -116,7 +160,7 @@ pub fn disk_usage(dir: &Path) -> u64 {
 }
 
 /// Un build tient le verrou de cargo sur un profil du dossier (`<profil>/.cargo-lock`).
-fn building(target: &Path) -> bool {
+pub(crate) fn building(target: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(target) else {
         return false;
     };
@@ -169,7 +213,8 @@ fn trim_over(dir: &Path, limit: u64) -> u64 {
 }
 
 /// Ménage à l'ouverture du projet (en arrière-plan) : journaux des graphes disparus ou trop
-/// anciens, dossier de build partagé au-delà de sa limite.
+/// anciens, dossier de build partagé au-delà de sa limite, builds des tâches terminées au-delà
+/// du budget disque.
 pub fn maintenance(root: &Path, settings: &crate::settings::Settings) {
     // Le ménage d'un projet piloté par une autre instance lui revient.
     if !root.join(STATE_DIR).join("ideuh.db").exists() {
@@ -181,9 +226,13 @@ pub fn maintenance(root: &Path, settings: &crate::settings::Settings) {
     if let Err(e) = crate::scheduler::cleanup_logs(root) {
         eprintln!("[ideuh] journaux des agents : {e}");
     }
+    super::cargo_base::drop_if_disabled(root, &settings.tasks);
     let freed = trim_shared_target(root, &settings.tasks);
     if freed > 0 {
         eprintln!("[ideuh] dossier de build partagé vidé ({} Mio)", freed >> 20);
+    }
+    if let Err(e) = super::lifecycle::enforce_budget(root, settings.tasks.disk_budget()) {
+        eprintln!("[ideuh] budget disque : {e}");
     }
 }
 
@@ -279,21 +328,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_target_only_for_rust_projects() {
+    fn shared_target_only_on_request_for_rust_projects() {
         let root = std::env::temp_dir().join(format!("ideuh-storage-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("app")).unwrap();
-        let cfg = crate::settings::Tasks::default();
-        assert!(build_env(&root, &cfg).iter().all(|(k, _)| k != "CARGO_TARGET_DIR"));
-        std::fs::write(root.join("app/Cargo.toml"), "").unwrap();
-        let env = build_env(&root, &cfg);
-        let dir = &env.iter().find(|(k, _)| k == "CARGO_TARGET_DIR").unwrap().1;
-        assert!(Path::new(dir).is_dir() && dir.ends_with(".ideuh/worktrees/.target"));
-        let off = crate::settings::Tasks {
-            shared_build_dir: false,
+        let default = crate::settings::Tasks::default();
+        let on = crate::settings::Tasks {
+            shared_build_dir: true,
             ..Default::default()
         };
-        assert!(build_env(&root, &off).iter().all(|(k, _)| k != "CARGO_TARGET_DIR"));
+        let target = |cfg| {
+            build_env(&root, &root, cfg)
+                .into_iter()
+                .find(|(k, _)| k == "CARGO_TARGET_DIR")
+                .map(|(_, v)| v)
+        };
+        assert_eq!(target(&on), None, "pas un projet Rust");
+        std::fs::write(root.join("app/Cargo.toml"), "").unwrap();
+        assert_eq!(target(&default), None, "un target par worktree par défaut");
+        #[cfg(unix)]
+        {
+            let dir = target(&on).unwrap();
+            assert!(Path::new(&dir).is_dir() && dir.ends_with(".ideuh/worktrees/.target"));
+        }
+        #[cfg(windows)]
+        assert_eq!(target(&on), None);
+        assert!(shares_target(&on, false) && !shares_target(&on, true) && !shares_target(&default, false));
         crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn cargo_projects_get_the_slim_profile_and_bounded_jobs() {
+        let get = |env: &[(String, String)], k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let mut cfg = crate::settings::Tasks::default();
+        let env = cargo_env(&cfg, 32);
+        for var in [
+            "CARGO_INCREMENTAL",
+            "CARGO_PROFILE_DEV_DEBUG",
+            "CARGO_PROFILE_TEST_DEBUG",
+        ] {
+            assert_eq!(get(&env, var).as_deref(), Some("0"), "{var}");
+        }
+        assert_eq!(get(&env, "CARGO_BUILD_JOBS").as_deref(), Some("8"));
+        assert_eq!((build_jobs(0, 6), build_jobs(0, 1), build_jobs(12, 4)), (3, 1, 12));
+        // Profil désactivé : seules les compilations restent bridées.
+        cfg.slim_rust_profile = false;
+        cfg.cargo_build_jobs = 3;
+        assert_eq!(cargo_env(&cfg, 32), [("CARGO_BUILD_JOBS".to_string(), "3".to_string())]);
     }
 
     #[test]

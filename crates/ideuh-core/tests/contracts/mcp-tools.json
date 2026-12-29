@@ -934,6 +934,13 @@
                   "type": "string"
                 }
               },
+              "sparse_exclude": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Dossiers versionnés non extraits dans les worktrees de tâche, sauf si les paths du nœud les touchent."
+              },
               "env": {
                 "type": "object",
                 "additionalProperties": {
@@ -989,6 +996,46 @@
             "type": "string",
             "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine."
           },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "disk_usage",
+      "description": "Poids sur le disque du projet visé, ou de tous les projets connus d'IDEuh (`all`) : poids total, poids de .ideuh/, part récupérable par disk_cleanup, dernier usage et graphes en cours. Les fichiers en liens physiques ne sont comptés qu'une fois. Résultat gardé en cache quelques minutes ; le premier calcul d'un gros projet peut prendre du temps.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "all": {
+            "type": "boolean",
+            "description": "Tous les projets connus (onglets et projets récents), du plus lourd au plus léger ; false par défaut."
+          },
+          "detail": {
+            "type": "boolean",
+            "description": "Ajoute la ventilation de .ideuh/ et la liste des éléments récupérables ; false par défaut."
+          },
+          "refresh": {
+            "type": "boolean",
+            "description": "Recalcule sans le cache ; false par défaut."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "disk_cleanup",
+      "description": "Supprime la part récupérable du projet visé (worktrees de tâches intégrées et de runs fusionnés, builds périmés, worktrees orphelins), jamais celui d'un nœud actif ni un travail non commité. L'utilisateur confirme dans IDEuh, sauf bypass des permissions actif : le nettoyage part alors sans confirmation, n'appelle donc cet outil qu'après l'accord de l'utilisateur dans la conversation (voir disk_usage avec detail).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
           "project": {
             "type": "string",
             "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."

@@ -8,7 +8,10 @@
     "autoMerge": "Run merged automatically (bypass)",
     "run": "Run",
     "merge": "Merge",
-    "refuse": "Refuse"
+    "refuse": "Refuse",
+    "cleanupConfirm": "Claude wants to clean up {project}: {count} item(s), {size} freed.\n{items}",
+    "cleanup": "Clean up",
+    "autoCleanup": "Clean-up of {project} started automatically (bypass)"
   },
   "lease": {
     "banner": "Project driven by another {app} instance, PID {pid}: orchestrator is read-only.",
