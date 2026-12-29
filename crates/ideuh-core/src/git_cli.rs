@@ -787,18 +787,22 @@ pub async fn git_abort(core: &Core, root: &str, operation: String) -> Result<()>
 
 pub async fn git_stash_push(core: &Core, root: &str, message: String, include_untracked: bool) -> Result<()> {
     let root = guard::check(core, root)?;
-    blocking(move || {
-        let mut args = vec!["stash", "push"];
-        if include_untracked {
-            args.push("--include-untracked");
-        }
-        let message = message.trim().to_string();
-        if !message.is_empty() {
-            args.extend(["-m", &message]);
-        }
-        git(&workdir(&root)?, &args, LOCAL_TIMEOUT).map(|_| ())
-    })
-    .await
+    blocking(move || stash_push(&workdir(&root)?, &message, include_untracked)).await
+}
+
+fn stash_push(workdir: &Path, message: &str, include_untracked: bool) -> Result<()> {
+    let mut cmd = git_cmd(workdir);
+    // Git retire lui-même les nouveaux fichiers mis de côté par un motif (`:/`) : pris à la lettre,
+    // il les laisserait en place, et réappliquer le stash échouerait. Aucun chemin n'est passé ici.
+    cmd.env_remove("GIT_LITERAL_PATHSPECS").args(["stash", "push"]);
+    if include_untracked {
+        cmd.arg("--include-untracked");
+    }
+    let message = message.trim();
+    if !message.is_empty() {
+        cmd.args(["-m", message]);
+    }
+    Run::new("git stash", LOCAL_TIMEOUT).exec(cmd).map(|_| ())
 }
 
 /// `apply` (garde le stash), `pop` (l'applique puis le retire) ou `drop`.
@@ -835,6 +839,8 @@ pub async fn git_generate_message(core: &Core, root: &str, paths: Vec<String>, a
     let root = guard::check(core, root)?;
     let settings = core.settings.get();
     blocking(move || {
+        // Une annulation reçue pendant la lecture du diff est gardée : l'assistant n'est pas lancé.
+        let _batch = GENERATION.batch();
         let workdir = workdir(&root)?;
         let rel = relative(&workdir, &paths)?;
         let (diff, truncated) = diff_for(&workdir, &rel, amend)?;
@@ -860,6 +866,9 @@ pub async fn git_generate_message(core: &Core, root: &str, paths: Vec<String>, a
             prompt += "\n(diff tronqué : seul le début est montré, le résumé --stat couvre tout)";
         }
 
+        if GENERATION.requested() {
+            return Err(Error::msg("annulé"));
+        }
         let out = crate::claude_cli::Oneshot {
             what: "message de commit",
             engine: settings.assistants.commit,
@@ -1178,9 +1187,13 @@ mod tests {
         assert_eq!(b[0].name, "feat");
         assert!(b[0].current);
         std::fs::write(tmp.join("a.txt"), "wip").unwrap();
-        git(&w, &["stash", "push", "-m", "essai"], LOCAL_TIMEOUT).unwrap();
+        std::fs::write(tmp.join("neuf.txt"), "neuf").unwrap();
+        stash_push(&w, " essai ", true).unwrap();
         assert_eq!(crate::git::status(&w).unwrap().stashes, 1);
+        // Les nouveaux fichiers sont partis avec le reste, et reviennent avec lui.
         assert!(crate::git::status(&w).unwrap().changes.is_empty());
+        git(&w, &["stash", "pop"], LOCAL_TIMEOUT).unwrap();
+        assert_eq!(crate::git::status(&w).unwrap().changes.len(), 2);
         crate::test_util::remove_dir(tmp);
     }
 

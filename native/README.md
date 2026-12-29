@@ -50,6 +50,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/symbols/`           | état de l'index, icônes par genre, filtre du plan du fichier              |
 | `src/ui/refactor/`          | aperçu, application et annulation des refactorisations ; renommage        |
 | `src/ui/explorer/`          | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
+| `src/ui/git/`               | état Git du projet ; `changes/` : panneau Modifications                   |
 | `src/ui/conversations/`     | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
 | `src/ui/handoff/`           | passation : état, blocages, échecs, bandeau                               |
 | `src/ui/terminal/`          | volet Terminal : onglets, recherche, cloche, persistance                  |
@@ -175,6 +176,26 @@ refactoring » est dans la notification et la palette.
 
 F2 dans l'éditeur fait un renommage textuel (mot entier, même casse, fichiers du même langage), montré
 dans ce même aperçu.
+
+### Git
+
+`ui::git::GitProject` est l'état Git d'un projet, commun aux vues Git (`ChangesView::git()`) : dépôts,
+dépôt affiché (choix gardé, `ideuh.activeRepo:<racine>`), statut relu sur `fs:changed`, et
+récupération en arrière-plan (`[git] auto_fetch_minutes`, dernier échec dans l'infobulle de
+« Fetch »).
+
+- **Une écriture** passe par `GitProject::run` (ou `perform` quand il n'y a que la réussite à
+  annoncer), avec une fonction de `ideuh_core::git_cli` : le `git` du système, jamais git2. Une
+  opération à la fois (`git_model::queue`), l'état est relu avant que le résultat ne soit rendu.
+- **Panneau Modifications** (`changes/`), à côté des fichiers. Comme la version Tauri, il n'a pas
+  d'index à part : cocher un fichier, c'est le mettre dans le prochain commit, et le cœur l'indexe à
+  ce moment-là. Commit, amend, commit et push (Ctrl+Entrée, Ctrl+Maj+Entrée), message rédigé par
+  l'assistant (annulable), fetch, pull, push (« Forcer » si les branches ont divergé), annulation d'un
+  fichier, ignorer, stash. Les règles du commit et le message gardé par dépôt sont ceux du cœur
+  (`git_model::draft`).
+- **Diff** (`changes/diff.rs`) : boîte simple et en lecture seule, les blocs modifiés sans contexte ni
+  coloration. Chaque bloc d'un fichier modifié peut être écarté du commit, ou annulé. Un fichier
+  nouveau ou renommé y est montré en entier.
 
 ### Un graphe
 
@@ -319,6 +340,10 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 
 ## Pas encore là
 
+- Git : une vraie vue de diff (contexte, deux colonnes, lignes longues), la résolution des conflits et
+  les boutons « Continuer » et « Abandonner » (le bandeau dit seulement qu'une opération est en
+  cours ; un fichier en conflit s'ouvre dans l'éditeur). Panneau Modifications : filtre sur la
+  conversation active, « Envoyer à Claude » et lien vers les réglages de rédaction.
 - Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
   Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
   déplier les relit.
@@ -342,7 +367,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   mettre au premier plan.
 
 Seuls `index:status` (symboles), `tabs:changed`, `settings:changed`, `settings:error`, `gates:orphan`, `fs:changed`
-(explorateur), `lease:changed`, `lease:warning`, `mcp:ask`, `mcp:expired`, `mcp:auto`,
+(explorateur, Git), `lease:changed`, `lease:warning`, `mcp:ask`, `mcp:expired`, `mcp:auto`,
 `conversations:changed`, `handoff:changed`, `handoff:resume`, `handoff:failed` et `claude:hook`
 (conversations), `graph:changed`, `graph:media`, `graph:activity`, `graph:pauseAfter` (par la
 relecture du graphe), `graph:open`, `graph:takenBack`, `tasks:queue`, `tasks:gate`, `tasks:step` et
