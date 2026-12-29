@@ -177,6 +177,26 @@
     "replace": "Remplacer dans le fichier",
     "unsavedFiles": "Fermer sans enregistrer ces fichiers ? Leurs modifications seront perdues."
   },
+  "media": {
+    "open": "Ouvrir avec l'application par défaut",
+    "reveal": "Afficher dans le gestionnaire de fichiers",
+    "unreadable": "Cette image ne peut pas être lue.",
+    "showSource": "Afficher la source",
+    "showPreview": "Afficher l'aperçu",
+    "next": "Suivant (flèche droite)",
+    "previous": "Précédent (flèche gauche)",
+    "deleteConfirm": "Supprimer « {name} » ? Le fichier copié dans .ideuh/media est effacé.",
+    "kind": {
+      "image": "Image",
+      "video": "Vidéo",
+      "audio": "Son",
+      "pdf": "Document PDF",
+      "document": "Document",
+      "archive": "Archive",
+      "font": "Police",
+      "unknown": "Fichier binaire"
+    }
+  },
   "debug": {
     "show": "Afficher le débogage",
     "start": "Déboguer ou continuer",

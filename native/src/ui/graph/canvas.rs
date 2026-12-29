@@ -5,8 +5,6 @@
 //! carte pour la déplacer avec sa sélection, double-clic pour la centrer. F cadre tout, Échap
 //! abandonne puis désélectionne. En édition : poignée pour tirer un lien, Suppr pour supprimer.
 
-use std::path::Path;
-
 use gpui::{
     Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -114,16 +112,21 @@ impl GraphView {
         cx.notify();
     }
 
-    fn mouse_down(&mut self, event: &MouseDownEvent, at: At, cx: &mut Context<Self>) {
+    fn mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        at: At,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(board) = &mut self.board else { return };
         if event.click_count == 2 {
             match board.hit(at) {
                 Hit::Thumb(node, rank) => {
-                    // L'image d'origine, dans la visionneuse du système.
-                    if let Some(item) = board.media(&node).get(rank) {
-                        cx.open_with_system(Path::new(&item.path));
+                    let item = board.media(&node).get(rank).map(|item| item.id);
+                    if let Some(item) = item {
+                        self.show_media(node, item, window, cx);
                     }
-                    self.seen(node, cx);
                 }
                 Hit::Card(id) => board.center_on(&id),
                 _ => {}
@@ -174,7 +177,7 @@ fn listen(view: &Entity<GraphView>, bounds: Bounds<Pixels>, hitbox: &Hitbox, win
         {
             entity.update(cx, |view, cx| {
                 view.focus.clone().focus(window, cx);
-                view.mouse_down(event, local(event.position, bounds), cx);
+                view.mouse_down(event, local(event.position, bounds), window, cx);
             });
         }
     });

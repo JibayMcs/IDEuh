@@ -45,6 +45,7 @@ use self::state::{Board, Change, Refusal};
 use self::sync::Sync;
 pub(super) use self::sync::flatten;
 use super::i18n::{t, t_with};
+use super::media::lightbox::{self, Lightbox};
 use super::node::form::to_lines;
 use super::node::{NodeData, NodePanel};
 use crate::app::{Status, Workspace};
@@ -60,6 +61,10 @@ pub struct GraphView {
     /// Dernière activité annoncée par l'agent de chaque nœud.
     activity: HashMap<String, SharedString>,
     thumbs: media::Thumbs,
+    /// Visionneuse des médias d'un nœud, par-dessus toute la fenêtre.
+    lightbox: Option<Entity<Lightbox>>,
+    /// Relecture des journaux en cours, à la recherche de médias.
+    scanning: bool,
     sync: Sync,
     title: Entity<InputState>,
     objective: Entity<TextareaState>,
@@ -135,6 +140,8 @@ impl GraphView {
             texts: HashMap::new(),
             activity: HashMap::new(),
             thumbs: media::Thumbs::default(),
+            lightbox: None,
+            scanning: false,
             sync: Sync::default(),
             title,
             objective,
@@ -281,6 +288,8 @@ impl GraphView {
             run_open: board.open_landings().any(|l| l.repo == node.repo),
             activity: self.activity.get(id).cloned(),
             taken: self.taken.get(id).cloned(),
+            media: board.media(id).len(),
+            fresh_media: board.media(id).iter().filter(|item| !item.seen).count(),
             node,
         })
     }
@@ -680,13 +689,19 @@ impl Render for GraphView {
                 });
         }
         self.follow_selection(window, cx);
-        body.children(self.header(cx)).child(
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .items_stretch()
-                .child(div().flex_1().min_w_0().child(self.canvas(cx)))
-                .when_some(self.panel.clone(), |row, panel| row.child(panel)),
-        )
+        body.children(self.header(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(div().flex_1().min_w_0().child(self.canvas(cx)))
+                    .when_some(self.panel.clone(), |row, panel| row.child(panel)),
+            )
+            .children(
+                self.lightbox
+                    .clone()
+                    .map(|view| lightbox::overlay(view, window)),
+            )
     }
 }

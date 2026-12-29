@@ -309,6 +309,20 @@ pub async fn copy_image(core: &Core, path: &str) -> Result<()> {
     .await
 }
 
+/// Copie une image déjà décodée : pixels RGBA, ligne par ligne (SVG, icônes…). Bloquant.
+pub fn copy_pixels(width: u32, height: u32, rgba: Vec<u8>) -> Result<()> {
+    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+        return Err(Error::msg("image invalide"));
+    }
+    with(|c| {
+        c.set_image(ImageData {
+            width: width as usize,
+            height: height as usize,
+            bytes: rgba.into(),
+        })
+    })
+}
+
 /// Colle dans `dir` les fichiers copiés ou l'image du presse-papiers ; jamais par-dessus un
 /// fichier existant (« nom (2).ext »). Des fichiers coupés sont déplacés, puis le
 /// presse-papiers est vidé (comme dans le gestionnaire de fichiers). Renvoie les chemins créés.
