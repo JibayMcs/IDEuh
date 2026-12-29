@@ -23,8 +23,7 @@
   },
   "workspace": {
     "failed": "Ouverture impossible : {reason}",
-    "opening": "Ouverture du projet",
-    "requestedFile": "Fichier demandé : {path}"
+    "opening": "Ouverture du projet"
   },
   "settings": {
     "open": "Réglages",
@@ -57,5 +56,12 @@
     "editor": "Éditeur",
     "files": "Fichiers",
     "terminal": "Terminal"
+  },
+  "editor": {
+    "noFile": "Aucun fichier ouvert",
+    "modified": "modifié",
+    "position": "ligne {line}, colonne {column}",
+    "unsavedSwitch": "Modifications non enregistrées : Ctrl+S, ou cliquer à nouveau pour les abandonner",
+    "unsavedClose": "Modifications non enregistrées : Ctrl+S, ou Ctrl+W à nouveau pour les abandonner"
   }
 }

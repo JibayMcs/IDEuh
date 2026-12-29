@@ -4,6 +4,11 @@ Liste générée à partir de `native/Cargo.lock` : `cargo metadata --locked`, c
 chaque `Cargo.toml`, à la date du 29/12/2026. Le projet lui-même est sous MIT. Les 879 dépendances
 (hors `ideuh-native` et `ideuh-core`) sont toutes issues de crates.io et déclarent une licence.
 
+## Icônes
+
+Les icônes de fichiers et de dossiers (`assets/icons/files/`) viennent de JetBrains
+(intellij-community), sous licence Apache 2.0 : voir `assets/icons/files/NOTICE.md`.
+
 ## Synthèse
 
 - Aucun paquet sans licence déclarée.

@@ -42,6 +42,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/commands.rs`                 | actions et routage des raccourcis                                         |
 | `src/ui/palette/`                    | palette, recherche de fichier et de symbole                               |
 | `src/ui/search/`                     | recherche dans les fichiers                                               |
+| `src/ui/explorer/`                   | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
 | `src/ui/settings/`                   | panneau des réglages (`settings.toml`, par le cœur)                       |
 | `src/i18n/`                          | langue courante ; textes dans `../locales/`                               |
 | `src/theme/`                         | thèmes clair et sombre                                                    |
@@ -113,15 +114,15 @@ chemin.
 
 Les identifiants et raccourcis sont ceux de la version Tauri, personnalisables par `[keys]` de
 `settings.toml`. **Sans écouteur, une commande reste inactive** : absente de la palette, et son
-raccourci n'est pas intercepté. C'est le cas de `file.save`, `claude.new`, `terminal.new`,
+raccourci n'est pas intercepté. C'est le cas de `claude.new`, `terminal.new`,
 `symbol.file`, `orchestrator.open` et `web.*` tant que leur fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les réglages ne la
 verraient pas.
 
 ### Ouvrir un fichier
 
 Ctrl+P, Ctrl+T et la recherche (Ctrl+Maj+F) émettent `app::commands::OpenFile` sur le `Workspace`
-du projet : la vue de l'éditeur s'y abonne. En attendant elle, le volet central affiche le fichier
-demandé.
+du projet ; l'éditeur du projet l'ouvre (`ui/workspace/panels.rs`). Ctrl+W referme le fichier ouvert,
+et ferme l'onglet du projet quand il n'y en a pas.
 
 ### Une traduction
 
@@ -154,7 +155,8 @@ reste (états Git, Claude…). Ne pas écrire de couleur dans une vue.
 
 ### Une icône
 
-Uniquement des SVG de [Lucide](https://lucide.dev), jamais d'emoji. Ajouter son nom à `icon_assets!` dans
+Uniquement des SVG de [Lucide](https://lucide.dev), jamais d'emoji (les icônes de fichiers par type
+sont à part : celles de JetBrains, `assets/icons/files/`, comme la version Tauri). Ajouter son nom à `icon_assets!` dans
 `src/ui/icons.rs` (`folder-open.svg` devient `FolderOpen`), l'ajouter au test du même fichier, puis
 `IconName::FolderOpen`.
 
@@ -174,6 +176,9 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 
 ## Pas encore là
 
+- Explorateur : glisser-déposer, copier et coller des fichiers, « ignorer dans Git » et mention dans
+  Claude. Les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) : replier puis
+  déplier les relit.
 - Demandes de confirmation du MCP (`ProjectEvent::McpAsk`) : refusées aussitôt, au lieu de laisser
   l'agent attendre. À remplacer par un dialogue dans `Workspace::receive`.
 - Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.

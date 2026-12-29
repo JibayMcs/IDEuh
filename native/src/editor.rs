@@ -13,6 +13,7 @@ use gpui::{App, AppContext, Focusable, Window};
 
 use crate::shell::Pane;
 pub use options::owns_arg;
+pub use view::{EditorView, bind_keys};
 
 /// Construit le volet. Signature stable : la coquille n'appelle que cette fonction.
 pub fn build(window: &mut Window, cx: &mut App) -> Pane {

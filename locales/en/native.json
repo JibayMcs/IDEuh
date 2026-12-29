@@ -23,8 +23,7 @@
   },
   "workspace": {
     "failed": "Could not open: {reason}",
-    "opening": "Opening the project",
-    "requestedFile": "Requested file: {path}"
+    "opening": "Opening the project"
   },
   "settings": {
     "open": "Settings",
@@ -57,5 +56,12 @@
     "editor": "Editor",
     "files": "Files",
     "terminal": "Terminal"
+  },
+  "editor": {
+    "noFile": "No file open",
+    "modified": "modified",
+    "position": "line {line}, column {column}",
+    "unsavedSwitch": "Unsaved changes: Ctrl+S, or click again to discard them",
+    "unsavedClose": "Unsaved changes: Ctrl+S, or Ctrl+W again to discard them"
   }
 }

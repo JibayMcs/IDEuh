@@ -151,6 +151,35 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
             s.result().is_some_and(|r| r.total == 1).then_some(())
         })
     });
+    // Un clic sur le résultat ouvre le fichier à sa ligne.
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    cx.update(|_, cx| {
+        let file = OpenFile {
+            path: root.join("src/alpha.rs"),
+            position: Some((2, 4)),
+        };
+        super::tools::open_file(&workspace, file, cx);
+    });
+    cx.run_until_parked();
+    let cursor = editor.read_with(cx, |editor, cx| editor.state().read(cx).cursor_position());
+    assert_eq!((cursor.line, cursor.character), (1, 3));
+    // Le focus est dans l'éditeur : Ctrl+S enregistre, Ctrl+W referme le fichier, pas l'onglet.
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    let saved = std::fs::read_to_string(root.join("src/alpha.rs")).unwrap();
+    assert_eq!(saved, "fn a() {}\n// xaiguille\n");
+    cx.simulate_input("y");
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |e, _| e.path().is_some() && e.is_modified()));
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |e, _| e.path().is_none()));
+    assert!(state.read_with(cx, |s, _| s.workspace(&id).is_some()));
+
+    // La recherche, restée affichée, se referme avec Échap.
+    cx.simulate_keystrokes("ctrl-shift-f");
     cx.simulate_keystrokes("escape");
     assert!(
         tools

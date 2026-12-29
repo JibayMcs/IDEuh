@@ -1,6 +1,7 @@
 //! Projet d'un onglet : le bandeau du bail, et son dock à trois volets (fichiers à gauche, Claude à
 //! droite, terminal en bas) autour de l'éditeur. Chaque onglet a son dock : tailles, volets
-//! repliés et contenu survivent au changement d'onglet. Les volets sont vides pour l'instant.
+//! repliés et contenu survivent au changement d'onglet. Les volets Claude et terminal sont vides pour
+//! l'instant.
 
 mod panels;
 
@@ -14,21 +15,31 @@ use ideuh_core::lease::Holder;
 use super::i18n::t_with;
 use super::icons::IconName;
 use crate::app::Workspace;
+use crate::editor::EditorView;
 
 pub struct WorkspaceView {
     workspace: Entity<Workspace>,
     dock: Entity<DockArea>,
+    editor: Entity<EditorView>,
 }
 
 impl WorkspaceView {
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
-        let dock = panels::dock(&workspace, window, cx);
-        Self { workspace, dock }
+        let (dock, editor) = panels::dock(&workspace, window, cx);
+        Self {
+            workspace,
+            dock,
+            editor,
+        }
     }
 
     pub fn dock(&self) -> &Entity<DockArea> {
         &self.dock
+    }
+
+    pub fn editor(&self) -> &Entity<EditorView> {
+        &self.editor
     }
 }
 
