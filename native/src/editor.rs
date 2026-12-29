@@ -20,6 +20,7 @@ mod bench;
 mod columns;
 mod file;
 mod gutter;
+mod header;
 mod languages;
 mod large;
 mod lines;

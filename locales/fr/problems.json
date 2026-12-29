@@ -8,5 +8,26 @@
     "off": "Analyse du code désactivée.",
     "noServer": "Aucun serveur de langage actif : cliquez dans un fichier pour démarrer l'analyse.",
     "none": "Aucun problème signalé par les serveurs actifs."
+  },
+  "state": {
+    "offTitle": "Analyse du code désactivée",
+    "offDetail": "Aucun diagnostic n'est calculé : le projet n'est pas vérifié.",
+    "startingTitle": "Démarrage de l'analyse…",
+    "startingDetail": "Les diagnostics arrivent quand le serveur est prêt.",
+    "missingTitle": "Aucun serveur de langage pour {name}",
+    "missingDetail": "Le serveur n'est pas installé : aucun diagnostic reçu, le projet n'est pas vérifié.",
+    "failedTitle": "Serveur {name} indisponible",
+    "idleTitle": "Aucun serveur de langage actif",
+    "idleDetail": "Aucun diagnostic reçu. Cliquez dans un fichier pris en charge ou démarrez l'analyse.",
+    "readyTitle": "Aucun problème signalé",
+    "readyDetail": "Analyse prête : {servers}",
+    "filtered": "Tous les problèmes sont masqués par les filtres."
+  },
+  "actions": {
+    "configure": "Configurer {name}",
+    "start": "Démarrer l'analyse",
+    "restart": "Redémarrer le serveur",
+    "log": "Afficher le journal",
+    "preferences": "Préférences"
   }
 }

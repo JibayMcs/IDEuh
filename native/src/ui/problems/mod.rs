@@ -17,17 +17,18 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_component::input::{Rope, RopeExt};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
 use ideuh_core::core::executor;
 use ideuh_core::lsp_client::position::{Encoding, Position, Text};
 use ideuh_core::lsp_client::types::{Diagnostic, Severity};
 use ideuh_core::platform::Slash;
-use ideuh_core::settings::AnalysisMode;
+use ideuh_core::toolchain::Language;
 
+use super::commands::OpenSettings;
 use super::explorer::file_icon;
-use super::i18n::t;
+use super::i18n::{t, t_with};
 use super::icons::IconName;
-use super::lsp::LspProject;
+use super::lsp::{self, Health, LspProject, language_of};
 use crate::app::Workspace;
 use crate::editor::{EditorView, Target};
 
@@ -42,6 +43,59 @@ pub fn severity_mark(severity: Severity, cx: &App) -> (IconName, Hsla) {
         Severity::Warning => (IconName::TriangleAlert, theme.warning),
         Severity::Info => (IconName::Info, theme.info),
         Severity::Hint => (IconName::Lightbulb, theme.muted_foreground),
+    }
+}
+
+/// Icône, couleur, titre et précision d'un état de l'analyse.
+fn describe(health: &Health, cx: &App) -> (IconName, Hsla, SharedString, SharedString) {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    match health {
+        Health::Off => (
+            IconName::CircleQuestionMark,
+            muted,
+            t("problems.state.offTitle"),
+            t("problems.state.offDetail"),
+        ),
+        Health::Starting(progress) => (
+            IconName::LoaderCircle,
+            theme.info,
+            t("problems.state.startingTitle"),
+            progress
+                .clone()
+                .unwrap_or_else(|| t("problems.state.startingDetail")),
+        ),
+        Health::Missing(language) => (
+            IconName::CircleQuestionMark,
+            theme.warning,
+            t_with("problems.state.missingTitle", &[("name", language.name)]),
+            t("problems.state.missingDetail"),
+        ),
+        Health::Failed {
+            language, reason, ..
+        } => (
+            IconName::CircleX,
+            theme.danger,
+            t_with("problems.state.failedTitle", &[("name", language.name)]),
+            reason
+                .clone()
+                .unwrap_or_else(|| t("problems.state.offDetail")),
+        ),
+        Health::Idle(_) => (
+            IconName::CircleQuestionMark,
+            theme.warning,
+            t("problems.state.idleTitle"),
+            t("problems.state.idleDetail"),
+        ),
+        Health::Ready(servers) => (
+            IconName::CircleCheck,
+            theme.success,
+            t("problems.state.readyTitle"),
+            t_with(
+                "problems.state.readyDetail",
+                &[("servers", &servers.join(", "))],
+            ),
+        ),
     }
 }
 
@@ -177,7 +231,9 @@ pub struct ProblemsView {
     columns: HashMap<PathBuf, Columns>,
     reading: Option<Task<()>>,
     focus: FocusHandle,
-    _changes: Subscription,
+    /// État de l'analyse au dernier dessin demandé, et fichier dont il parle.
+    health: Option<(Health, Option<PathBuf>)>,
+    _changes: [Subscription; 2],
 }
 
 impl EventEmitter<PanelEvent> for ProblemsView {}
@@ -226,13 +282,22 @@ impl ProblemsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let lsp = editor.read(cx).lsp().clone();
-        let changes = cx.observe(&lsp, |this, lsp, cx| {
-            // Les serveurs annoncent aussi leur état et leur journal : il ne se voit ici que dans
-            // une liste vide.
-            if this.rows.is_empty() || this.shown != Some(lsp.read(cx).problems_version()) {
-                cx.notify();
-            }
-        });
+        let changes = [
+            cx.observe(&lsp, |this, lsp, cx| {
+                // Le journal des serveurs ne se voit pas ici : seuls les diagnostics et l'état de
+                // l'analyse demandent un dessin.
+                let changed = this.shown != Some(lsp.read(cx).problems_version());
+                if this.follow_health(cx) || changed {
+                    cx.notify();
+                }
+            }),
+            // L'état dépend aussi du fichier affiché.
+            cx.observe(&editor, |this, _, cx| {
+                if this.follow_health(cx) {
+                    cx.notify();
+                }
+            }),
+        ];
         Self {
             workspace,
             editor,
@@ -245,6 +310,7 @@ impl ProblemsView {
             columns: HashMap::new(),
             reading: None,
             focus: cx.focus_handle(),
+            health: None,
             _changes: changes,
         }
     }
@@ -402,17 +468,158 @@ impl ProblemsView {
             .children(buttons)
     }
 
-    /// Liste vide : pourquoi.
-    fn empty_text(&self, cx: &App) -> SharedString {
+    /// Fichier dont parle l'état de l'analyse : celui affiché s'il a un langage servi, sinon un
+    /// fichier ouvert que rien n'analyse.
+    fn subject(&self, cx: &App) -> Option<PathBuf> {
+        let editor = self.editor.read(cx);
         let lsp = self.lsp.read(cx);
-        let settings = self.workspace.read(cx).core().settings.get();
-        if settings.analysis.mode == AnalysisMode::Off {
-            t("problems.empty.off")
-        } else if !lsp.is_running() {
-            t("problems.empty.noServer")
-        } else {
-            t("problems.empty.none")
+        let shown = editor.path().filter(|path| language_of(path).is_some());
+        let shown = shown.or_else(|| editor.paths().find(|path| lsp.missing(path).is_some()));
+        shown.map(Path::to_path_buf)
+    }
+
+    fn health(&self, cx: &App) -> (Health, Option<PathBuf>) {
+        let subject = self.subject(cx);
+        let mode = self.workspace.read(cx).core().settings.get().analysis.mode;
+        let health = self.lsp.read(cx).health(subject.as_deref(), mode);
+        (health, subject)
+    }
+
+    /// L'état de l'analyse a changé depuis la dernière fois.
+    fn follow_health(&mut self, cx: &App) -> bool {
+        let health = Some(self.health(cx));
+        let changed = self.health != health;
+        self.health = health;
+        changed
+    }
+
+    /// Propose à nouveau l'installation et montre le fichier, où son bandeau l'attend.
+    fn configure(&mut self, id: &str, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.lsp.update(cx, |lsp, cx| lsp.restore_offer(id, cx));
+        self.editor
+            .update(cx, |editor, cx| editor.open_at(path, None, window, cx));
+    }
+
+    /// Gestes possibles depuis un état. Aucun n'installe : le bandeau du fichier le fait.
+    fn actions(
+        &self,
+        health: &Health,
+        subject: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Button> {
+        let configure = |language: &'static Language, path: PathBuf, cx: &mut Context<Self>| {
+            let label = t_with("problems.actions.configure", &[("name", language.name)]);
+            Button::new("configurer-langage")
+                .outline()
+                .small()
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.configure(language.id, path.clone(), window, cx)
+                }))
+        };
+        match *health {
+            Health::Off => vec![
+                Button::new("preferences-analyse")
+                    .outline()
+                    .small()
+                    .label(t("problems.actions.preferences"))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+            ],
+            Health::Missing(language) => subject
+                .map(|path| configure(language, path, cx))
+                .into_iter()
+                .collect(),
+            Health::Failed {
+                language,
+                install: true,
+                ..
+            } => subject
+                .map(|path| configure(language, path, cx))
+                .into_iter()
+                .collect(),
+            Health::Failed { language, .. } => {
+                let restart = Button::new("redemarrer-serveur")
+                    .outline()
+                    .small()
+                    .label(t("problems.actions.restart"))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.lsp.read(cx).restart(language.id)),
+                    );
+                let log = Button::new("journal-serveur")
+                    .ghost()
+                    .small()
+                    .label(t("problems.actions.log"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        lsp::show_log(&this.lsp, language, window, cx)
+                    }));
+                vec![restart, log]
+            }
+            Health::Idle(Some(language)) => vec![
+                Button::new("demarrer-analyse")
+                    .outline()
+                    .small()
+                    .label(t("problems.actions.start"))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.lsp.read(cx).start_now(language)),
+                    ),
+            ],
+            Health::Idle(None) | Health::Starting(_) | Health::Ready(_) => Vec::new(),
         }
+    }
+
+    /// Liste vide : pourquoi, et quoi faire.
+    fn empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (health, subject) = self.health(cx);
+        let counts = self.lsp.read(cx).counts();
+        let hidden = counts.errors + counts.warnings + counts.infos > 0;
+        let actions = self.actions(&health, subject, cx);
+        let theme = cx.theme();
+        let (icon, color, title, detail) = describe(&health, cx);
+        let (title, detail) = match hidden && matches!(health, Health::Ready(_)) {
+            true => (t("problems.state.filtered"), None),
+            false => (title, Some(detail)),
+        };
+        v_flex()
+            .id("etat-analyse")
+            .debug_selector(|| "etat-analyse".into())
+            .size_full()
+            .overflow_y_scroll()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .p_3()
+            .text_center()
+            .child(Icon::new(icon).large().text_color(color))
+            .child(div().font_semibold().child(title))
+            .children(detail.map(|detail| {
+                let muted = theme.muted_foreground;
+                div().max_w_full().text_color(muted).child(detail)
+            }))
+            .children((!actions.is_empty()).then(|| h_flex().gap_2().children(actions)))
+            .into_any_element()
+    }
+
+    /// Au-dessus d'une liste que rien ne complète : d'autres problèmes peuvent exister.
+    fn notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (health, subject) = self.health(cx);
+        if matches!(health, Health::Ready(_)) {
+            return None;
+        }
+        let actions = self.actions(&health, subject, cx);
+        let (icon, color, title, _) = describe(&health, cx);
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(Icon::new(icon).text_color(color))
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .children(actions)
+                .into_any_element(),
+        )
     }
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -471,11 +678,7 @@ impl Render for ProblemsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh(cx);
         let body = match self.rows.is_empty() {
-            true => div()
-                .p_3()
-                .text_color(cx.theme().muted_foreground)
-                .child(self.empty_text(cx))
-                .into_any_element(),
+            true => self.empty(cx),
             false => uniform_list(
                 "problemes",
                 self.rows.len(),
@@ -486,11 +689,18 @@ impl Render for ProblemsView {
             .size_full()
             .into_any_element(),
         };
+        let counts = self.lsp.read(cx).counts();
+        let found = counts.errors + counts.warnings + counts.infos > 0;
+        // Des compteurs à zéro ne sont montrés que s'il y a de quoi filtrer : sans serveur, ils
+        // passeraient pour un projet sain.
+        let filters = found.then(|| self.filter_bar(cx));
+        let notice = (!self.rows.is_empty()).then(|| self.notice(cx)).flatten();
         v_flex()
             .track_focus(&self.focus)
             .size_full()
             .text_sm()
-            .child(self.filter_bar(cx))
+            .children(filters)
+            .children(notice)
             .child(div().flex_1().min_h_0().child(body))
     }
 }
