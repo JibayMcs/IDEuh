@@ -43,7 +43,7 @@ impl Section {
     pub fn icon(self) -> IconName {
         match self {
             Section::General => IconName::Settings,
-            Section::Appearance => IconName::Eye,
+            Section::Appearance => IconName::Palette,
             Section::Editor => IconName::CodeXml,
             Section::Terminal => IconName::SquareTerminal,
             Section::Assistants => IconName::Bot,
@@ -52,7 +52,7 @@ impl Section {
             Section::Git => IconName::GitBranch,
             Section::Tasks => IconName::ListChecks,
             Section::Files => IconName::Files,
-            Section::Keys => IconName::Zap,
+            Section::Keys => IconName::Keyboard,
             Section::Languages => IconName::Braces,
         }
     }
@@ -73,6 +73,25 @@ impl Section {
             Section::Languages => "prefs.sections.languages",
         }
     }
+}
+
+/// Sous-titres d'une section : (réglage qui ouvre le groupe, clé du sous-titre).
+pub const GROUPS: [(&str, &str); 4] = [
+    (
+        "security.bypass_permissions",
+        "native.settings.group.permissions",
+    ),
+    (
+        "notifications.desktop",
+        "native.settings.group.notifications",
+    ),
+    ("appearance.theme", "native.settings.group.interface"),
+    ("appearance.show_costs", "native.settings.group.statusBar"),
+];
+
+/// Sous-titre à montrer au-dessus de ce réglage.
+pub fn group(id: &str) -> Option<&'static str> {
+    GROUPS.iter().find(|(first, _)| *first == id).map(|g| g.1)
 }
 
 pub enum Kind {
@@ -704,6 +723,16 @@ mod tests {
         for key in keys.chain(Section::ALL.map(Section::title)) {
             for lang in [Lang::Fr, Lang::En] {
                 assert!(catalog().has(lang, key), "{key} ({lang:?})");
+            }
+        }
+    }
+
+    #[test]
+    fn groups_open_on_a_field_and_have_a_title() {
+        for (id, title) in GROUPS {
+            assert!(field(id).is_some(), "{id}");
+            for lang in [Lang::Fr, Lang::En] {
+                assert!(catalog().has(lang, title), "{title} ({lang:?})");
             }
         }
     }

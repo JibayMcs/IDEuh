@@ -416,6 +416,17 @@ impl SettingsView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
+                Button::new("retour-reglages")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowLeft)
+                    .accessibility_label(t("native.settings.back"))
+                    .tooltip(t("native.settings.back"))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(CloseSettings), cx);
+                    }),
+            )
+            .child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -450,6 +461,17 @@ impl SettingsView {
                     }),
             )
     }
+}
+
+/// Sous-titre d'un groupe de réglages.
+fn group_title(title: SharedString, cx: &gpui::App) -> AnyElement {
+    div()
+        .pt_4()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(title.to_uppercase())
+        .into_any_element()
 }
 
 /// Nom affiché d'un assistant : traduit pour les intégrés, sinon celui de sa déclaration.
@@ -490,11 +512,13 @@ impl Render for SettingsView {
                 button.ghost()
             }
         });
-        let mut rows: Vec<_> = FIELDS
-            .iter()
-            .filter(|f| f.section == self.section)
-            .map(|f| self.row(f, cx))
-            .collect();
+        let mut rows = Vec::new();
+        for f in FIELDS.iter().filter(|f| f.section == self.section) {
+            if let Some(title) = fields::group(f.id) {
+                rows.push(group_title(t(title), cx));
+            }
+            rows.push(self.row(f, cx));
+        }
         rows.extend(match self.section {
             Section::Assistants => self.ladders_section(cx),
             Section::Claude => self.claude_section(cx),

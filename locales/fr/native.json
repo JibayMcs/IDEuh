@@ -6,13 +6,15 @@
     "clean": "Nettoyer",
     "clean_size": "Nettoyer ({size})",
     "measuring": "Mesure en cours",
+    "activity": "Activité : {when}",
     "no_recent": "Aucun projet récent.",
     "refresh": "Mesurer à nouveau",
     "sort_date": "Dernière ouverture",
     "sort_weight": "Poids",
     "warning": "Nettoyage indisponible : {reason}",
     "sort": "Trier les projets",
-    "summary": "{count} projet(s) · {size}",
+    "summary_one": "{count} projet · {size}",
+    "summary_other": "{count} projets · {size}",
     "summary_recoverable": "{size} récupérables",
     "note": "Les barres partagent la même échelle. Le nettoyage affiche la liste de ce qui sera supprimé avant toute confirmation."
   },
@@ -229,8 +231,15 @@
     "opening": "Ouverture du projet"
   },
   "settings": {
+    "group": {
+      "permissions": "Autorisations",
+      "notifications": "Notifications",
+      "interface": "Interface",
+      "statusBar": "Barre d'état"
+    },
     "open": "Réglages",
     "close": "Fermer (Échap)",
+    "back": "Retour",
     "number": "Nombre entier entre {min} et {max}",
     "noFile": "Aucun dossier de configuration : les réglages ne peuvent pas être enregistrés.",
     "claudePlugin": "Extension Claude",
@@ -252,7 +261,8 @@
     "orphan": "Worktree orphelin",
     "partial": "{name} : {size} libérés. Éléments gardés :\n{kept}",
     "stale_build": "Dossier de build périmé",
-    "summary": "{count} élément(s) seront supprimés définitivement, soit {size}.",
+    "summary_one": "{count} élément sera supprimé définitivement, soit {size}.",
+    "summary_other": "{count} éléments seront supprimés définitivement, soit {size}.",
     "title": "Nettoyer {name}"
   },
   "close": {
