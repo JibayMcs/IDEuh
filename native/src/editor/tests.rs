@@ -742,10 +742,11 @@ fn a_renamed_file_keeps_its_marks(cx: &mut TestAppContext) {
     bench.show("b.env", None, cx);
     bench.show("a.rs", None, cx);
     let (a, b) = (bench.at("a.rs"), bench.at("b.env"));
+    // Pas `Git` ni `Conflicts` : les marges de Git les recalculent en arrière-plan.
     bench.editor.update(cx, |e, cx| {
         let mark = |line| vec![LineMark::new(line).background(gpui::red())];
-        e.set_marks(&a, Layer::Conflicts, mark(2), cx);
-        e.set_marks(&b, Layer::Conflicts, mark(1), cx);
+        e.set_marks(&a, Layer::Debug, mark(2), cx);
+        e.set_marks(&b, Layer::Debug, mark(1), cx);
     });
     let id = bench
         .editor
@@ -754,9 +755,7 @@ fn a_renamed_file_keeps_its_marks(cx: &mut TestAppContext) {
     let _events = cx.update(|_, cx| {
         cx.subscribe(&bench.editor, |editor, event: &EditorEvent, cx| {
             if let EditorEvent::Closed { path } = event {
-                editor.update(cx, |e, cx| {
-                    e.set_marks(path, Layer::Conflicts, Vec::new(), cx)
-                });
+                editor.update(cx, |e, cx| e.set_marks(path, Layer::Debug, Vec::new(), cx));
             }
         })
     });
@@ -767,8 +766,8 @@ fn a_renamed_file_keeps_its_marks(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(bench.tabs(cx), "[b.env*]");
     bench.editor.read_with(cx, |e, _| {
-        assert_eq!(e.marks(&b, Layer::Conflicts)[0].line, 2);
-        assert!(e.marks(&a, Layer::Conflicts).is_empty());
+        assert_eq!(e.marks(&b, Layer::Debug)[0].line, 2);
+        assert!(e.marks(&a, Layer::Debug).is_empty());
         // Le langage a changé, pas l'éditeur : son historique d'annulation reste.
         assert_eq!(e.state(&b).unwrap().entity_id(), id);
     });
