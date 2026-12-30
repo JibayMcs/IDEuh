@@ -28,7 +28,7 @@ use super::commands::OpenSettings;
 use super::explorer::file_icon;
 use super::i18n::{t, t_with};
 use super::icons::IconName;
-use super::lsp::{self, Health, LspProject, language_of};
+use super::lsp::{self, Health, LspProject};
 use crate::app::Workspace;
 use crate::editor::{EditorView, Target};
 
@@ -47,7 +47,7 @@ pub fn severity_mark(severity: Severity, cx: &App) -> (IconName, Hsla) {
 }
 
 /// Icône, couleur, titre et précision d'un état de l'analyse.
-pub(super) fn describe(health: &Health, cx: &App) -> (IconName, Hsla, SharedString, SharedString) {
+pub fn describe(health: &Health, cx: &App) -> (IconName, Hsla, SharedString, SharedString) {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     match health {
@@ -479,14 +479,9 @@ impl ProblemsView {
             .children(buttons)
     }
 
-    /// Fichier dont parle l'état de l'analyse : celui affiché s'il a un langage servi, sinon un
-    /// fichier ouvert que rien n'analyse.
+    /// Fichier dont parle l'état de l'analyse.
     fn subject(&self, cx: &App) -> Option<PathBuf> {
-        let editor = self.editor.read(cx);
-        let lsp = self.lsp.read(cx);
-        let shown = editor.path().filter(|path| language_of(path).is_some());
-        let shown = shown.or_else(|| editor.paths().find(|path| lsp.missing(path).is_some()));
-        shown.map(Path::to_path_buf)
+        lsp::subject(&self.lsp, &self.editor, cx)
     }
 
     fn health(&self, cx: &App) -> (Health, Option<PathBuf>) {

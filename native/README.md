@@ -48,6 +48,8 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/close/`          | boîte de la fermeture refusée                                             |
 | `src/ui/tabs/`           | onglets de projet et leur indicateur d'activité (`activity`)              |
 | `src/ui/titlebar.rs`     | barre de titre : onglets, Commandes, bypass, zones, thème, réglages       |
+| `src/ui/statusbar/`      | barre d'état ; `fit` : ce qui tient, `quotas` : résumé et détail          |
+| `src/ui/status/`         | widgets de la barre d'état : serveurs MCP, ressources de la machine       |
 | `src/ui/web.rs`          | ouvrir une URL dans le navigateur du système                              |
 | `src/ui/home/`           | accueil : cartes, graphique des poids, confirmation du nettoyage          |
 | `src/ui/workspace/`      | projet d'un onglet, son dock (`chrome`) et sa disposition (`layout`)      |
@@ -58,7 +60,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/refactor/`       | aperçu, application et annulation des refactorisations ; renommage        |
 | `src/ui/explorer/`       | volet explorateur : `tree` (état sans affichage), vue, actions, icônes    |
 | `src/ui/git/`            | état Git ; `changes/`, `diff/`, `history/`, `rebase/`… : ses vues         |
-| `src/ui/conversations/`  | conversations : liste, état, jauge, reprise, suppression, quotas, `/`     |
+| `src/ui/conversations/`  | conversations : liste, état, jauge, reprise, suppression, `usage`, `/`    |
 | `src/ui/handoff/`        | passation : état, blocages, échecs, bandeau                               |
 | `src/ui/terminal/`       | volet Terminal : onglets, recherche, cloche, persistance                  |
 | `src/ui/debug/`          | débogage : configurations, points d'arrêt, pile, variables, console       |
@@ -77,7 +79,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/style/`          | espacements, rayons, dimensions initiales du cadre                        |
 | `src/ui/icons.rs`        | icônes Lucide embarquées                                                  |
 | `src/editor/`            | éditeur : onglets de fichiers, disque, marges, langages ; et le prototype |
-| `src/ui/lsp/`            | serveurs de langage : état, pastille, journal, installation               |
+| `src/ui/lsp/`            | serveurs de langage : état, badge, journal, installation                  |
 | `src/ui/problems/`       | panneau Problèmes, en bas à côté des terminaux                            |
 | `src/{shell,graph}*`     | volets du prototype, à reprendre dans `ui/` quand leur tour vient         |
 
@@ -155,6 +157,16 @@ Ne pas exécuter ces graphes depuis l'application : « Exécuter » et « Repren
 - **États** : `ui::state_style` donne `label()`, `icon(cx)` et `color(cx)`. Une vue ne choisit jamais
   elle-même la couleur d'un état, et ne la montre jamais sans son mot ou son icône.
 - **Rythme** : `ui::style`. `Frame::of(taille)` donne des dimensions de départ, pas des tailles figées.
+
+## Barre d'état
+
+`ui::statusbar` ne mesure rien : elle observe le projet à l'écran (Git, serveurs de langage, tâches,
+MCP) et les quotas communs (`ui::conversations::usage`), qui ont leurs propres minuteries. Accueil et
+réglages ne gardent que les quotas et la machine. Une mesure manquante s'écrit, elle ne vaut jamais
+zéro ; sans serveur prêt, les compteurs montrent un tiret. Le coût suit `appearance.show_costs`, la
+machine `appearance.show_system`. Quand la place manque, `fit` envoie la machine, le coût puis MCP
+dans le menu de débordement, et retire enfin les jauges des quotas, jamais leur pourcentage. Un
+élément dont le détail est ouvert reste dans la barre : c'est lui qui le porte.
 
 ## Ajouter
 

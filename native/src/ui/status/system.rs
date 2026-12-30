@@ -1,5 +1,5 @@
 //! Ressources de la machine, équivalent de `src/components/SystemBadge.tsx` : processeur, mémoire
-//! et disque du projet dans la barre ; un clic ouvre le détail (cœurs, swap, disques, nœuds des
+//! et disque du projet dans la barre d'état ; un clic ouvre le détail (cœurs, swap, disques, nœuds des
 //! graphes en cours, processus les plus gourmands). Relevées toutes les deux secondes, hors du fil
 //! principal, tant que la vue existe (réglage `appearance.showSystem`).
 
@@ -8,8 +8,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Anchor, App, Context, Entity, EventEmitter, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
-    relative,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::popover::Popover;
@@ -170,6 +170,16 @@ impl SystemView {
         }
     }
 
+    /// Le détail est affiché.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
+        cx.notify();
+    }
+
     /// Processeur, mémoire et disque du projet, dans la barre.
     fn summary(&self, cx: &App) -> gpui::Div {
         let Some(stats) = &self.stats else {
@@ -189,7 +199,7 @@ impl SystemView {
         });
         h_flex()
             .gap_2()
-            .text_xs()
+            .text_sm()
             .child(gauge(
                 "jauge-processeur",
                 IconName::Cpu,
@@ -329,7 +339,7 @@ impl SystemView {
         Some(list)
     }
 
-    fn menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn menu(&self, room: Pixels, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let stats = self.stats.as_ref()?;
         let muted = cx.theme().muted_foreground;
         let load = |index: usize| format!("{:.2}", stats.load[index]);
@@ -372,7 +382,7 @@ impl SystemView {
             v_flex()
                 .id("ressources")
                 .w(px(380.))
-                .max_h(px(560.))
+                .max_h(room.min(px(560.)))
                 .overflow_y_scroll()
                 .gap_3()
                 .text_xs()
@@ -407,12 +417,14 @@ impl SystemView {
 }
 
 impl Render for SystemView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let summary = self.summary(cx);
+        // Au-dessus de la barre d'état, sans dépasser la fenêtre.
+        let room = window.viewport_size().height - px(90.);
         let view = cx.weak_entity();
-        let menu = self.open.then(|| self.menu(cx)).flatten();
+        let menu = self.open.then(|| self.menu(room, cx)).flatten();
         Popover::new("ressources-machine")
-            .anchor(Anchor::TopRight)
+            .anchor(Anchor::BottomRight)
             .open(self.open)
             .on_open_change(move |open, _, cx| {
                 let _ = view.update(cx, |this, cx| {
@@ -422,6 +434,7 @@ impl Render for SystemView {
             })
             .trigger(
                 Button::new("badge-systeme")
+                    .debug_selector(|| "badge-systeme".into())
                     .ghost()
                     .small()
                     .tooltip(t("system.title"))

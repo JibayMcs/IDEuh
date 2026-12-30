@@ -29,7 +29,7 @@
     "showCosts": "Costs and tokens",
     "showCostsHint": "Amounts (API equivalent) and token counts of tasks, graphs and agents; unchecked, they are hidden everywhere",
     "showSystem": "Machine resources",
-    "showSystemHint": "CPU and memory in the title bar; a click shows the details (cores, processes) and each graph node's share."
+    "showSystemHint": "CPU and memory in the window's bar; a click shows the details (cores, processes) and each graph node's share."
   },
   "editor": {
     "fontFamily": "Font",

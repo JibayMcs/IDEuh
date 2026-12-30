@@ -330,11 +330,10 @@ fn icon_button(
 }
 
 /// Première rangée de la fenêtre, sous la barre de titre du système, qui garde le déplacement et
-/// ses boutons. `tabs` : les onglets de projet ; `status` : les widgets d'état ; `project` : celui
-/// à l'écran, dont les volets ont leurs bascules.
+/// ses boutons. `tabs` : les onglets de projet ; `project` : celui à l'écran, dont les volets ont
+/// leurs bascules.
 pub fn title_bar(
     tabs: AnyElement,
-    status: Vec<AnyElement>,
     project: Option<&Entity<WorkspaceView>>,
     window: &Window,
     cx: &App,
@@ -357,7 +356,6 @@ pub fn title_bar(
         .h_full()
         .justify_end()
         .gap_1()
-        .children(status)
         .child(bypass_switch(size.width < LABELS_FROM, cx))
         .children(layout.map(|layout| {
             h_flex()
