@@ -20,7 +20,7 @@ pub const POLL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sort {
-    /// Dernier usage, le plus récent d'abord.
+    /// Dernière ouverture : l'ordre des projets récents.
     #[default]
     Date,
     /// Poids, le plus lourd d'abord.
@@ -40,10 +40,6 @@ pub struct RecentProject {
 impl RecentProject {
     pub fn total(&self) -> Option<u64> {
         self.report.as_ref().map(|report| report.total)
-    }
-
-    fn last_used(&self) -> Option<i64> {
-        self.report.as_ref().and_then(|report| report.last_used)
     }
 }
 
@@ -98,11 +94,12 @@ fn merge(recents: Vec<String>, overview: DiskOverview) -> Vec<RecentProject> {
         .collect()
 }
 
-/// Ordre d'affichage. Le tri est stable : à égalité, et tant que rien n'est mesuré, l'ordre des
-/// récents reste.
+/// Ordre d'affichage, à partir de celui des récents (le dernier ouvert d'abord). La date des
+/// fichiers d'un projet ne dit pas quand on l'a ouvert : elle ne trie rien. Le tri par poids est
+/// stable : à égalité, et tant que rien n'est mesuré, l'ordre des récents reste.
 fn sort(projects: &mut [&RecentProject], by: Sort) {
     match by {
-        Sort::Date => projects.sort_by_key(|p| std::cmp::Reverse(p.last_used())),
+        Sort::Date => {}
         Sort::Weight => projects.sort_by_key(|p| std::cmp::Reverse(p.total())),
     }
 }

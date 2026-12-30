@@ -6,13 +6,15 @@
     "clean": "Clean up",
     "clean_size": "Clean up ({size})",
     "measuring": "Measuring",
+    "activity": "Last activity: {when}",
     "no_recent": "No recent project.",
     "refresh": "Measure again",
     "sort_date": "Last opened",
-    "sort_weight": "Weight",
+    "sort_weight": "Size",
     "warning": "Cleanup unavailable: {reason}",
     "sort": "Sort projects",
-    "summary": "{count} project(s) · {size}",
+    "summary_one": "{count} project · {size}",
+    "summary_other": "{count} projects · {size}",
     "summary_recoverable": "{size} recoverable",
     "note": "All bars share the same scale. Cleanup lists what will be deleted before asking for confirmation."
   },
@@ -59,6 +61,7 @@
         "ok": "Close anyway"
       },
       "deletedSide": "File deleted in this version",
+      "tab": "Conflict · {name}",
       "edit": "Edit",
       "files_one": "{count} conflicted file",
       "files_other": "{count} conflicted files",
@@ -91,6 +94,7 @@
       "conflict": "Conflict",
       "staged": "staged",
       "create": "Create commit",
+      "pushHint": "Commit, then push",
       "amend": "Amend last commit"
     },
     "diff": {
@@ -161,6 +165,7 @@
       "remote": "Remote",
       "tags": "Tags",
       "tagsRead": "Tags of the commits read so far",
+      "references": "References",
       "openDiff": "Open the diff in a tab",
       "files_one": "{count} file",
       "files_other": "{count} files"
@@ -228,8 +233,15 @@
     "opening": "Opening the project"
   },
   "settings": {
+    "group": {
+      "permissions": "Permissions",
+      "notifications": "Notifications",
+      "interface": "Interface",
+      "statusBar": "Status bar"
+    },
     "open": "Preferences",
     "close": "Close (Esc)",
+    "back": "Back",
     "number": "Whole number between {min} and {max}",
     "noFile": "No configuration folder: the settings cannot be saved.",
     "claudePlugin": "Claude extension",
@@ -239,7 +251,8 @@
     "handoffDocs": "Handoff documents",
     "handoffDocsHint": "set per project, in the Claude extension section",
     "keysIntro": "IDEuh shortcuts, applied immediately. Click \"Change\", then press the combination; Escape cancels. Saved in [keys] of settings.toml.",
-    "keyRefused": "{combo} is used for typing: add Ctrl or Alt, or pick a function key."
+    "keyRefused": "{combo} is used for typing: add Ctrl or Alt, or pick a function key.",
+    "keyInMessage": "In the commit message only. A shortcut you pick here works everywhere."
   },
   "cleanup": {
     "accept": "Delete",
@@ -250,7 +263,8 @@
     "orphan": "Orphan worktree",
     "partial": "{name}: {size} freed. Kept items:\n{kept}",
     "stale_build": "Stale build folder",
-    "summary": "{count} item(s) will be permanently deleted, freeing {size}.",
+    "summary_one": "{count} item will be permanently deleted, freeing {size}.",
+    "summary_other": "{count} items will be permanently deleted, freeing {size}.",
     "title": "Clean up {name}"
   },
   "close": {
@@ -330,7 +344,8 @@
     "toggleBreakpoint": "Toggle breakpoint",
     "conditionIgnored": "{file}:{line}: condition not supported by this debugger, it always stops",
     "copyConsole": "Copy console",
-    "idleHint": "Pick a configuration, then \"Debug\" (F5).",
+    "header": "{name} · debug",
+    "startButton": "Start",
     "noBreakpoints": "Click in the editor margin, next to the line numbers, or press F9.",
     "notReady": "The project is not ready yet: try again in a moment."
   },
@@ -460,5 +475,28 @@
     "tabState": "{name}: {state}",
     "bypassOn": "Bypass on",
     "bypassOff": "Bypass off"
+  },
+  "status": {
+    "bar": "Status bar",
+    "branch": "Branch {name}: open the branches",
+    "detached": "Detached HEAD ({name}): open the branches",
+    "problems": "{errors} error(s), {warnings} warning(s): show the problems",
+    "server": "{name}: {state}",
+    "serverMissing": "server missing",
+    "serverFailed": "unavailable",
+    "serverIdle": "idle",
+    "offer": "Show the installation offer",
+    "quotas": "Assistant quotas",
+    "quotaNote": "Share of the subscription already used. The cost of graphs is counted separately.",
+    "quotaUsed": "{percent}% used",
+    "quotaPending": "measuring",
+    "quotaMissing": "not measured",
+    "quotaEmpty": "No limit reported: the reading is missing, the quota is not at zero.",
+    "quotaNever": "This assistant does not report a quota.",
+    "quotaStale": "Last reading: {ago}",
+    "resetUnknown": "Reset time unknown",
+    "cost": "Cost of the project's graphs: {cost} (API equivalent, separate from quotas)",
+    "costShort": "Cost of graphs: {cost}",
+    "more": "More information"
   }
 }

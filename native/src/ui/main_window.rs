@@ -1,5 +1,5 @@
 //! Fenêtre principale : la barre de titre, et sous elle l'accueil, ou la barre d'activité et le
-//! projet de l'onglet actif.
+//! projet de l'onglet actif ; la barre d'état en bas.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -23,7 +23,8 @@ use super::home::HomeView;
 use super::i18n::t_with;
 use super::palette::tools::{self, Tools};
 use super::settings::SettingsView;
-use super::status::system::{ShowNode, SystemView};
+use super::status::system::ShowNode;
+use super::statusbar::StatusBar;
 use super::style::Frame;
 use super::tabs::{self, ProjectIcons, project_tabs};
 use super::titlebar::title_bar;
@@ -55,9 +56,9 @@ pub struct MainWindow {
     /// Élément qui avait le focus à leur ouverture, à qui le rendre.
     before_settings: Option<FocusHandle>,
     focus: FocusHandle,
-    /// Badge des ressources de la machine, tant que le réglage le demande.
-    system: Option<(Entity<SystemView>, Subscription)>,
-    _subscriptions: [Subscription; 7],
+    /// Barre d'état, en bas.
+    status: Entity<StatusBar>,
+    _subscriptions: [Subscription; 8],
 }
 
 impl MainWindow {
@@ -65,7 +66,11 @@ impl MainWindow {
         let handle = window.window_handle();
         state.update(cx, |state, _| state.set_window(handle));
         host::window_changed(true, window.is_window_active());
+        let status = cx.new(|cx| StatusBar::new(state.clone(), cx));
         let subscriptions = [
+            cx.subscribe_in(&status, window, |this, _, node: &ShowNode, window, cx| {
+                this.show_node(&node.0, window, cx)
+            }),
             cx.observe_window_activation(window, |_, window, _| {
                 host::window_changed(true, window.is_window_active());
             }),
@@ -148,7 +153,7 @@ impl MainWindow {
             tools,
             state,
             projects: HashMap::new(),
-            system: None,
+            status,
             focus,
             _subscriptions: subscriptions,
         };
@@ -204,6 +209,11 @@ impl MainWindow {
     }
 
     #[cfg(test)]
+    pub fn status(&self) -> Entity<StatusBar> {
+        self.status.clone()
+    }
+
+    #[cfg(test)]
     pub fn icons(&self) -> Entity<ProjectIcons> {
         self.icons.clone()
     }
@@ -227,21 +237,6 @@ impl MainWindow {
             // Disparu entre-temps (autre onglet) : `Tools` rend alors le focus à la fenêtre.
             let previous = self.before_settings.take();
             previous.unwrap_or(self.focus.clone()).focus(window, cx);
-        }
-    }
-
-    /// Crée ou retire le badge système (`appearance.showSystem`) ; retiré, il ne mesure plus.
-    fn sync_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.state.read(cx).core().settings.get();
-        if !settings.appearance.show_system {
-            self.system = None;
-        } else if self.system.is_none() {
-            let state = self.state.clone();
-            let system = cx.new(|cx| SystemView::new(state, cx));
-            let shown = cx.subscribe_in(&system, window, |this, _, node: &ShowNode, window, cx| {
-                this.show_node(&node.0, window, cx)
-            });
-            self.system = Some((system, shown));
         }
     }
 
@@ -365,7 +360,6 @@ pub(super) fn project_name(root: &Path) -> SharedString {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content(window, cx);
-        self.sync_system(window, cx);
         self.reveal_tab(cx);
         // Réglages affichés : le projet est caché, ses commandes et sa recherche avec lui.
         let settings_shown = self.settings.is_some();
@@ -404,11 +398,8 @@ impl Render for MainWindow {
             &self.tabs_scroll,
             cx,
         );
-        // Widgets d'état : ressources de la machine, puis serveurs MCP du projet.
-        let system = self.system.as_ref();
-        let system = system.map(|(system, _)| system.clone().into_any_element());
-        let mcp = project.map(|project| project.read(cx).mcp().clone().into_any_element());
-        let status = system.into_iter().chain(mcp).collect();
+        self.status
+            .update(cx, |status, cx| status.follow(project, cx));
         let frame = Frame::of(window.viewport_size());
         root.relative()
             .track_focus(&self.focus)
@@ -417,13 +408,7 @@ impl Render for MainWindow {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(title_bar(
-                tabs.into_any_element(),
-                status,
-                project,
-                window,
-                cx,
-            ))
+            .child(title_bar(tabs.into_any_element(), project, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -442,6 +427,7 @@ impl Render for MainWindow {
                             .child(content),
                     ),
             )
+            .child(self.status.clone())
             .child(self.tools.clone())
             .child(self.ask.clone())
             // En dernier, donc par-dessus tout : la fermeture refusée attend un choix.

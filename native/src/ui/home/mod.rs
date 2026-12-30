@@ -8,19 +8,21 @@ mod format;
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px, rems,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::kbd::Kbd;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::disk::human;
 
-use super::commands::OpenFolder;
-use super::i18n::{t, t_with};
+use super::commands::{OpenFolder, Shortcuts};
+use super::i18n::{t, t_count, t_with};
 use super::icons::IconName;
 use crate::app::{AppState, Home, HomeEvent, RecentProject, Sort};
 
@@ -32,6 +34,28 @@ fn sort_key(sort: Sort) -> &'static str {
         Sort::Date => "native.home.sort_date",
         Sort::Weight => "native.home.sort_weight",
     }
+}
+
+/// Ligne de synthèse, d'après le poids et le récupérable de chaque projet (`None` : pas encore
+/// mesuré). Un total partiel passerait pour le vrai : il n'est donné qu'une fois tout mesuré.
+fn summary(measures: &[Option<(u64, u64)>]) -> SharedString {
+    let measured: Option<Vec<(u64, u64)>> = measures.iter().copied().collect();
+    let size: SharedString = match &measured {
+        Some(all) => human(all.iter().map(|m| m.0).sum()).into(),
+        None => t("native.home.measuring"),
+    };
+    let summary = t_count(
+        "native.home.summary",
+        measures.len() as i64,
+        &[("size", &size)],
+    );
+    let recoverable: u64 = measured.iter().flatten().map(|m| m.1).sum();
+    if recoverable == 0 {
+        return summary;
+    }
+    let size = human(recoverable);
+    let part = t_with("native.home.summary_recoverable", &[("size", &size)]);
+    format!("{summary} · {part}").into()
 }
 
 pub struct HomeView {
@@ -87,7 +111,8 @@ impl HomeView {
     }
 
     /// Titre de la page et ouverture d'un dossier.
-    fn heading(&self) -> impl IntoElement + use<> {
+    fn heading(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let keys = Shortcuts::now(cx).keys("project.open");
         h_flex()
             .justify_between()
             .flex_wrap()
@@ -103,6 +128,7 @@ impl HomeView {
                     .primary()
                     .icon(IconName::FolderOpen)
                     .label(t("native.home.open_folder"))
+                    .children(keys.map(|keys| Kbd::label(keys).outline()))
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx)),
             )
     }
@@ -110,23 +136,10 @@ impl HomeView {
     /// Poids de l'ensemble, tri et nouvelle mesure : rien ici ne supprime.
     fn toolbar(&self, projects: &[RecentProject], cx: &Context<Self>) -> impl IntoElement + use<> {
         let home = self.home.read(cx);
-        let reports = projects.iter().filter_map(|p| p.report.as_deref());
-        let (total, recoverable) = reports.fold((0, 0), |(total, recoverable), r| {
-            (total + r.total, recoverable + r.recoverable_bytes)
-        });
-        let mut summary = t_with(
-            "native.home.summary",
-            &[
-                ("count", &projects.len().to_string()),
-                ("size", &human(total)),
-            ],
-        )
-        .to_string();
-        if recoverable > 0 {
-            let size = human(recoverable);
-            let part = t_with("native.home.summary_recoverable", &[("size", &size)]);
-            summary = format!("{summary} · {part}");
-        }
+        let measures: Vec<Option<(u64, u64)>> = projects
+            .iter()
+            .map(|p| p.report.as_ref().map(|r| (r.total, r.recoverable_bytes)))
+            .collect();
         let current = home.sort();
         let sorting = self.home.clone();
         let refresh = self.home.clone();
@@ -137,7 +150,7 @@ impl HomeView {
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)
-                    .children((!projects.is_empty()).then_some(summary)),
+                    .children((!projects.is_empty()).then(|| summary(&measures))),
             )
             .child(
                 h_flex()
@@ -147,6 +160,7 @@ impl HomeView {
                             .outline()
                             .small()
                             .dropdown_caret(true)
+                            .icon(IconName::ArrowDownWideNarrow)
                             .label(t(sort_key(current)))
                             .tooltip(t("native.home.sort"))
                             .dropdown_menu(move |menu, _, _| {
@@ -222,7 +236,7 @@ impl HomeView {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format::ago(at, format::now()))
+                    .child(format::last_activity(at))
             }))
     }
 
@@ -362,11 +376,13 @@ impl Render for HomeView {
                 .child(v_flex().border_t_1().border_color(border).children(rows))
                 .child(div().pt_3().child(chart::legend(cx)))
                 .child(
-                    div()
+                    h_flex()
                         .pt_3()
+                        .gap_2()
                         .text_xs()
                         .text_color(muted)
-                        .child(t("native.home.note")),
+                        .child(Icon::new(IconName::Info).small())
+                        .child(div().flex_1().min_w_0().child(t("native.home.note"))),
                 )
                 .into_any_element()
         };
@@ -377,9 +393,42 @@ impl Render for HomeView {
                 .mx_auto()
                 .p_6()
                 .gap_4()
-                .child(self.heading())
+                .child(self.heading(cx))
                 .child(self.toolbar(&projects, cx))
                 .child(list),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ideuh_core::settings::Language;
+
+    use super::*;
+    use crate::ui::i18n::set_language;
+
+    #[test]
+    fn the_total_waits_for_every_measure() {
+        set_language(Language::Fr);
+        let size = human(3_000);
+        assert_eq!(
+            summary(&[Some((1_000, 0)), None]),
+            "2 projets · Mesure en cours"
+        );
+        // Le récupérable d'un seul projet serait partiel lui aussi.
+        assert_eq!(
+            summary(&[None, Some((1_000, 500))]),
+            "2 projets · Mesure en cours"
+        );
+        assert_eq!(
+            summary(&[Some((1_000, 0)), Some((2_000, 0))]),
+            format!("2 projets · {size}")
+        );
+        assert_eq!(
+            summary(&[Some((3_000, 500))]),
+            format!("1 projet · {size} · {} récupérables", human(500))
+        );
+        set_language(Language::En);
+        assert_eq!(summary(&[None]), "1 project · Measuring");
     }
 }

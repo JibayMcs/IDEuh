@@ -68,8 +68,9 @@ impl StateStyle {
         Self { key, icon, tone }
     }
 
+    /// Le mot, avec sa capitale : un état se lit seul, sous la même forme partout.
     pub fn label(&self) -> SharedString {
-        t(self.key)
+        capitalized(&t(self.key))
     }
 
     pub fn color(&self, cx: &App) -> Hsla {
@@ -88,6 +89,18 @@ impl StateStyle {
             ..self
         }
     }
+}
+
+/// La première lettre en capitale : ces mots sont aussi employés au milieu d'une phrase.
+pub fn capitalized(text: &str) -> SharedString {
+    let mut letters = text.chars();
+    let first = letters.next().map(char::to_uppercase);
+    first
+        .into_iter()
+        .flatten()
+        .chain(letters)
+        .collect::<String>()
+        .into()
 }
 
 /// État d'un nœud.
@@ -351,6 +364,7 @@ mod tests {
                 let word = style.label();
                 assert!(!word.is_empty() && word != style.key, "{}", style.key);
                 assert!(!word.contains('{'), "{word}");
+                assert!(!word.starts_with(char::is_lowercase), "{word}");
             }
         }
         for style in all() {

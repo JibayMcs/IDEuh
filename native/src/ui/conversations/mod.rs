@@ -16,7 +16,7 @@ mod session;
 mod slash;
 #[cfg(test)]
 mod tests;
-mod usage;
+pub mod usage;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -49,7 +49,6 @@ use self::preview::Preview;
 use self::relaunch::Launched;
 use self::row::ROW_HEIGHT;
 use self::slash::SlashSheet;
-use self::usage::Meters;
 use super::commands::Shortcuts;
 use super::git::changes::ChangesView;
 use super::handoff::HandoffBoard;
@@ -108,7 +107,6 @@ pub struct ConversationsView {
     /// Liste des commandes slash, quand elle est ouverte à la place des conversations.
     slash: Option<(Entity<SlashSheet>, Subscription)>,
     input: Entity<InputState>,
-    meters: Entity<Meters>,
     focus: FocusHandle,
     scroll: VirtualListScrollHandle,
     _subscriptions: [Subscription; 7],
@@ -180,7 +178,6 @@ impl ConversationsView {
             }),
         ];
         let preview = Preview::new(workspace.clone(), cx);
-        let meters = Meters::shared(cx);
         let mut this = Self {
             workspace,
             list: Vec::new(),
@@ -208,7 +205,6 @@ impl ConversationsView {
             handoffs: HandoffBoard::default(),
             slash: None,
             input,
-            meters,
             focus: cx.focus_handle(),
             scroll: VirtualListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -479,7 +475,7 @@ impl Render for ConversationsView {
             Line::File(..) | Line::Note(_) => size(px(0.), px(FILE_HEIGHT)),
         });
         let lines = Rc::new(lines.collect::<Vec<_>>());
-        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+        let muted = cx.theme().muted_foreground;
         let list = v_virtual_list(cx.entity(), "conversations", lines, |this, range, _, cx| {
             let (visible, lines) = (this.visible(), this.lines());
             let shown = lines.get(range).unwrap_or_default().iter();
@@ -541,11 +537,5 @@ impl Render for ConversationsView {
                         }),
                 ),
             })
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(self.meters.clone()),
-            )
     }
 }

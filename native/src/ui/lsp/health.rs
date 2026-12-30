@@ -13,9 +13,10 @@ use super::reason_text;
 pub enum Health {
     /// Analyse désactivée dans les réglages.
     Off,
-    /// Préparation, installation, démarrage ou analyse en cours ; avec son avancement s'il est
-    /// connu.
+    /// Préparation, installation ou démarrage en cours ; avec son avancement s'il est connu.
     Starting(Option<SharedString>),
+    /// Un serveur prêt annonce un travail : ses diagnostics peuvent encore changer.
+    Analyzing(SharedString),
     /// Le serveur du langage n'est pas installé.
     Missing(&'static Language),
     /// Installation ou serveur en échec.
@@ -38,6 +39,7 @@ impl PartialEq for Health {
         match (self, other) {
             (Self::Off, Self::Off) => true,
             (Self::Starting(a), Self::Starting(b)) => a == b,
+            (Self::Analyzing(a), Self::Analyzing(b)) => a == b,
             (Self::Missing(a), Self::Missing(b)) => a.id == b.id,
             (
                 Self::Failed {
@@ -86,10 +88,9 @@ pub(super) fn health<'a>(
         reason: status.reason.as_ref().map(reason_text),
         install: false,
     };
-    let starting = |status: &ClientStatus| {
-        status.state == ClientState::Starting
-            || (status.state == ClientState::Ready && status.progress.is_some())
-    };
+    // Le travail annoncé par un serveur prêt ne compte que s'il analyse le fichier affiché, ou
+    // sans fichier.
+    let language_id = subject.as_ref().map(|subject| subject.language.id);
     // Le langage du fichier l'emporte : un autre serveur prêt ne l'analyse pas.
     if let Some(subject) = subject {
         let language = subject.language;
@@ -110,12 +111,27 @@ pub(super) fn health<'a>(
             Some((_, status)) if status.state == ClientState::Error => {
                 return failed(language, status);
             }
-            Some((_, status)) if status.state != ClientState::Stopped => {}
+            Some((_, status)) if status.state == ClientState::Starting => {
+                return Health::Starting(status.progress.clone().map(Into::into));
+            }
+            Some((_, status)) if status.state == ClientState::Ready => {}
             _ => return Health::Idle(Some(language)),
         }
     }
-    if let Some((_, status)) = statuses.iter().find(|(_, status)| starting(status)) {
+    let starting = statuses
+        .iter()
+        .find(|(_, status)| status.state == ClientState::Starting);
+    if let Some((_, status)) = starting {
         return Health::Starting(status.progress.clone().map(Into::into));
+    }
+    let working = statuses
+        .iter()
+        .filter(|(id, status)| {
+            status.state == ClientState::Ready && language_id.is_none_or(|own| own == *id)
+        })
+        .find_map(|(_, status)| status.progress.clone());
+    if let Some(progress) = working {
+        return Health::Analyzing(progress.into());
     }
     let broken = statuses.iter().find_map(|(id, status)| {
         let language = LANGUAGES.iter().find(|language| language.id == *id)?;
@@ -179,8 +195,14 @@ mod tests {
         assert_eq!(of(Some(false), &starting), Health::Starting(None));
         let mut indexing = status(ClientState::Ready);
         indexing.progress = Some("3/9".into());
-        let indexing = [("rust", indexing)];
-        assert_eq!(of(None, &indexing), Health::Starting(Some("3/9".into())));
+        let working = [("rust", indexing.clone())];
+        assert_eq!(of(None, &working), Health::Analyzing("3/9".into()));
+        assert_eq!(of(Some(false), &working), Health::Analyzing("3/9".into()));
+        // Le travail d'un autre serveur ne concerne pas le fichier affiché.
+        let elsewhere = [("php", indexing), ("rust", status(ClientState::Ready))];
+        let both = Health::Ready(vec!["factice".into(), "factice".into()]);
+        assert_eq!(of(Some(false), &elsewhere), both);
+        assert_eq!(of(None, &elsewhere), Health::Analyzing("3/9".into()));
         let error = [("rust", status(ClientState::Error))];
         assert!(matches!(of(Some(false), &error), Health::Failed { .. }));
         assert!(matches!(of(None, &error), Health::Failed { .. }));

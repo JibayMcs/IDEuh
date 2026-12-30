@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px, rems, uniform_list,
 };
@@ -35,13 +35,21 @@ const FILES: f32 = 220.;
 /// Hauteur d'un fichier, en taille de texte.
 const FILE_ROW: f32 = 2.;
 
+/// Bordure d'une ligne : visible quand c'est elle que le clavier fait agir.
+pub(super) fn focus_ring(visible: bool, cx: &App) -> Hsla {
+    match visible {
+        true => theme::color(theme::roles(cx).focus),
+        false => gpui::transparent_black(),
+    }
+}
+
 pub struct HistoryPage {
     history: Entity<HistoryView>,
     _changes: Subscription,
 }
 
 impl HistoryPage {
-    fn new(history: Entity<HistoryView>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(history: Entity<HistoryView>, cx: &mut Context<Self>) -> Self {
         let changes = cx.observe(&history, |_, _, cx| cx.notify());
         let page = cx.weak_entity();
         history.update(cx, |history, cx| {
@@ -68,6 +76,14 @@ impl Render for HistoryPage {
 }
 
 impl HistoryView {
+    /// L'utilisateur a demandé l'historique : ses commits sont montrés, sauf hors d'un dépôt.
+    pub fn show_commits(&mut self, cx: &mut Context<Self>) {
+        let git = self.git.read(cx);
+        if !git.is_read() || git.status().is_repo {
+            self.open_page(cx);
+        }
+    }
+
     /// Montre l'onglet des commits.
     pub(super) fn open_page(&mut self, cx: &mut Context<Self>) {
         let history = cx.entity();
@@ -100,9 +116,7 @@ impl HistoryView {
             let note = div().p_3().text_color(theme.muted_foreground);
             return page.child(note.child(t("git.notRepo"))).into_any_element();
         }
-        let danger = theme.danger;
-        let error = self.error.clone();
-        let error = error.map(|error| div().p_2().text_color(danger).child(error));
+        let error = self.error_note(cx);
         let commits = resizable_panel().size(px(ROW_HEIGHT * ROWS));
         page.child(self.page_toolbar(cx))
             .children(self.file_banner(cx))
@@ -116,6 +130,13 @@ impl HistoryView {
                 ),
             )
             .into_any_element()
+    }
+
+    /// Pourquoi la dernière lecture a échoué, dans le volet comme dans l'onglet.
+    pub(super) fn error_note(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let danger = cx.theme().danger;
+        let error = self.error.clone();
+        error.map(|error| div().flex_none().p_2().text_color(danger).child(error))
     }
 
     /// Ce que montre la liste, filtre et relecture.
@@ -319,13 +340,19 @@ impl HistoryView {
         let list = uniform_list(
             "fichiers-du-commit",
             count,
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                range.map(|index| this.file_row(index, cx)).collect()
+            cx.processor(|this, range: Range<usize>, window, cx| {
+                let focused = this.files_focus.is_focused(window);
+                range
+                    .map(|index| this.file_row(index, focused, cx))
+                    .collect()
             }),
         )
         .track_scroll(&self.files_scroll)
         .size_full();
         v_flex()
+            .id("liste-des-fichiers")
+            .track_focus(&self.files_focus)
+            .on_key_down(cx.listener(Self::files_key))
             .flex_none()
             .w(px(FILES))
             .h_full()
@@ -350,7 +377,8 @@ impl HistoryView {
         Some((file, details.file == index))
     }
 
-    fn file_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// `focused` : la liste reçoit les touches, sa ligne active le montre.
+    fn file_row(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some((file, shown)) = self.changed_file(index) else {
             return div().into_any_element();
         };
@@ -370,6 +398,8 @@ impl HistoryView {
             .px(SPACE_SM)
             .rounded(theme.radius)
             .cursor_pointer()
+            .border_1()
+            .border_color(focus_ring(shown && focused, cx))
             .when(shown, |row| row.bg(selected))
             .when(!shown, |row| row.hover(move |row| row.bg(hover)))
             .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
@@ -391,7 +421,10 @@ impl HistoryView {
                     .text_color(color)
                     .child(letter),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.show_changed(index, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.files_focus.focus(window, cx);
+                this.show_changed(index, cx);
+            }))
             .into_any_element()
     }
 }

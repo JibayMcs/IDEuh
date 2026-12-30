@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{App, Context, Entity, Window, px};
+use gpui::{App, Context, Entity, EventEmitter, Window, px};
 use gpui_component::dock::{
     BasePanelView, DockArea, DockEvent, DockLayout, DockPlacement, NodeId, PanelInfo, PanelState,
 };
@@ -14,6 +14,13 @@ use crate::app;
 use crate::ui::style::Frame;
 
 pub type Panels = HashMap<View, Arc<dyn BasePanelView>>;
+
+/// L'utilisateur a demandé ce panneau (icône, commande, onglet du dock), déjà à l'écran ou non.
+/// Rouvrir la zone où il est rangé n'est pas le demander.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chosen(pub View);
+
+impl EventEmitter<Chosen> for Layout {}
 
 pub struct Layout {
     area: Entity<DockArea>,
@@ -79,6 +86,7 @@ impl Layout {
         if !self.arrangement.is_shown(view) {
             self.edit(window, cx, |arrangement| arrangement.show(view));
         }
+        cx.emit(Chosen(view));
     }
 
     /// Masque un panneau jusqu'à ce qu'on le redemande.
@@ -318,7 +326,21 @@ impl Layout {
         if found == self.arrangement {
             return;
         }
-        self.arrangement = found;
+        let before = std::mem::replace(&mut self.arrangement, found);
+        // Un onglet du dock, choisi dans une zone qui était déjà ouverte.
+        for view in View::ALL {
+            let mut zones = before
+                .place(view)
+                .and_then(|at| before.zone(at))
+                .into_iter();
+            if self.arrangement.is_shown(view)
+                && !before.is_shown(view)
+                && !before.is_hidden(view)
+                && zones.all(|zone| zone.open)
+            {
+                cx.emit(Chosen(view));
+            }
+        }
         // Une zone ouverte ou fermée alors que le centre est vide : sa place change de main.
         if self.arrangement.fill() != self.fill {
             self.apply(window, cx);

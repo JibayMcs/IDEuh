@@ -26,6 +26,21 @@ pub struct OpenPage {
 
 impl EventEmitter<OpenPage> for Workspace {}
 
+/// Ce que montre une page ouverte a changé : son onglet prend ce titre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenamePage {
+    pub key: String,
+    pub title: SharedString,
+}
+
+impl EventEmitter<RenamePage> for Workspace {}
+
+/// Clé de la page désormais affichée au centre ; `None` : un fichier ou un graphe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageShown(pub Option<String>);
+
+impl EventEmitter<PageShown> for Workspace {}
+
 pub(super) struct Page {
     pub key: String,
     pub title: SharedString,

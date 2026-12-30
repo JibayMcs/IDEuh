@@ -559,8 +559,10 @@ fn bars_follow_the_size_of_the_window(cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let bar = cx.debug_bounds("onglets-du-bas").expect("onglets du bas");
-        assert_eq!(bar.size.height, Frame::of(size).bottom);
-        assert_eq!(bar.bottom(), gpui::px(height), "zone repliée à sa hauteur");
+        let frame = Frame::of(size);
+        assert_eq!(bar.size.height, frame.bottom);
+        // Juste au-dessus de la barre d'état, sans vide ni recouvrement.
+        assert_eq!(bar.bottom(), size.height - frame.status);
         heights.push(bar.size.height);
     }
     assert_ne!(heights[0], heights[1]);

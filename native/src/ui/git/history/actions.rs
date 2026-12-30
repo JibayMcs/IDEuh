@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use gpui::{AppContext, ClipboardItem, Context, Window};
+use gpui::{AppContext, ClipboardItem, Context, ScrollStrategy, Window};
 use ideuh_core::git::CommitInfo;
 
 use super::{Form, HistoryView, New};
@@ -135,6 +135,21 @@ impl HistoryView {
         ))
     }
 
+    /// Fichier du commit actif à montrer d'abord : celui dont on lit l'historique, sous son nom
+    /// d'alors ou d'avant ; sinon le premier.
+    pub(super) fn wanted_file(&self) -> usize {
+        let files = self.details.as_ref().and_then(|d| d.files.as_ref());
+        let (Some(Ok(files)), Some(wanted)) = (files, &self.file) else {
+            return 0;
+        };
+        let renamed = || {
+            let mut files = files.iter();
+            files.position(|file| file.old_path.as_ref() == Some(wanted))
+        };
+        let now = files.iter().position(|file| file.path == *wanted);
+        now.or_else(renamed).unwrap_or(0)
+    }
+
     /// Montre, sous la liste, le diff d'un fichier du commit actif.
     pub(super) fn show_changed(&mut self, index: usize, cx: &mut Context<Self>) {
         let source = self.changed(index, cx);
@@ -144,6 +159,8 @@ impl HistoryView {
             details.file = index;
             details.diff = diff;
         }
+        self.files_scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
         cx.notify();
     }
 

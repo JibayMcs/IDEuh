@@ -36,7 +36,7 @@ use super::i18n::{lang, t, t_with};
 use crate::app::{self, AppState, Status, Workspace};
 pub use health::Health;
 pub(in crate::ui) use status::show_log;
-pub use status::{banner, chip};
+pub use status::{badge, banner, project_health, subject};
 
 /// Lignes de journal gardées par serveur.
 const LOG_LINES: usize = 2_000;
