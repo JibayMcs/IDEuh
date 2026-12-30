@@ -187,6 +187,14 @@ LangString deleteAppData ${LANG_FRENCH} "Supprimer mes données (réglages, ongl
   Push $3
 !macroend
 
+; Arrêt sur échec. En passif, `Abort` laisserait la fenêtre ouverte sur « installation interrompue ».
+!macro QuitOrAbort message
+  ${If} $PassiveMode = 1
+    Quit
+  ${EndIf}
+  Abort "${message}"
+!macroend
+
 ; Fermeture d'IDEuh, pour l'installateur et le désinstallateur. Aucun processus n'est tué :
 ; l'application décide elle-même, et protège le travail en cours.
 !macro CloseFunctions un
@@ -279,11 +287,7 @@ LangString deleteAppData ${LANG_FRENCH} "Supprimer mes données (réglages, ongl
     ${Do}
       MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appAskClose)" /SD IDCANCEL IDOK ask
       SetErrorLevel 1
-      ; En passif, `Abort` laisserait la fenêtre ouverte sur « installation interrompue ».
-      ${If} $PassiveMode = 1
-        Quit
-      ${EndIf}
-      Abort "$(appRunning)"
+      !insertmacro QuitOrAbort "$(appRunning)"
       ask:
       Call ${un}RequestClose
       StrCpy $R7 ${WAIT_AFTER_CLOSE}
@@ -356,6 +360,18 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
+; L'exécutable installé est intact ou remis en place. En passif, c'est IDEuh qui a lancé la mise à
+; jour et s'est fermé : avec /R, l'ancienne version est relancée.
+Function CopyFailed
+  SetErrorLevel 1
+  ${If} $PassiveMode = 1
+  ${AndIf} $Restart = 1
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARY}"
+    Call RunMainBinary
+  ${EndIf}
+  !insertmacro QuitOrAbort "$(copyFailed)"
+FunctionEnd
+
 ; Remplace l'exécutable installé par la copie complète. L'ancien est mis de côté jusqu'à la réussite,
 ; puis supprimé ; en cas d'échec, il reprend sa place. Aucun fichier temporaire ne reste.
 Function ReplaceMainBinary
@@ -365,8 +381,7 @@ Function ReplaceMainBinary
     Rename "$INSTDIR\${MAINBINARY}" "$INSTDIR\${MAINBINARY}.old"
     ${If} ${Errors}
       Delete "$INSTDIR\${MAINBINARY}.new"
-      SetErrorLevel 1
-      Abort "$(copyFailed)"
+      Call CopyFailed
     ${EndIf}
   ${EndIf}
 
@@ -377,8 +392,7 @@ Function ReplaceMainBinary
       Rename "$INSTDIR\${MAINBINARY}.old" "$INSTDIR\${MAINBINARY}"
     ${EndIf}
     Delete "$INSTDIR\${MAINBINARY}.new"
-    SetErrorLevel 1
-    Abort "$(copyFailed)"
+    Call CopyFailed
   ${EndIf}
 
   Delete "$INSTDIR\${MAINBINARY}.old"
@@ -394,8 +408,7 @@ Section Install
   File "/oname=${MAINBINARY}.new" "${EXE}"
   ${If} ${Errors}
     Delete "$INSTDIR\${MAINBINARY}.new"
-    SetErrorLevel 1
-    Abort "$(copyFailed)"
+    Call CopyFailed
   ${EndIf}
   Call ReplaceMainBinary
 
