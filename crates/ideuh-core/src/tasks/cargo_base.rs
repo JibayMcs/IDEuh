@@ -8,6 +8,8 @@
 //!   liés : le contenu de `deps/` et les programmes des scripts de build ;
 //! - tout le reste est vraiment copié (`.fingerprint/`, `*.d`, verrous, sorties des scripts de
 //!   build), et les chemins absolus de la base y deviennent ceux du worktree ;
+//! - Cargo range `target/` de deux façons, traitées toutes les deux : `deps/`, `build/` et
+//!   `.fingerprint/` jusqu'à la 1.100, un dossier `build/<paquet>/<empreinte>/` par unité ensuite ;
 //! - les crates du projet n'y sont pas : leurs fichiers portent le même nom dans tous les
 //!   worktrees, et Cargo, qui compare des dates, pourrait y prendre le code d'un autre.
 
@@ -30,6 +32,8 @@ use crate::settings::Tasks;
 
 /// Empreinte de ce qui a servi à compiler la base, écrite une fois celle-ci complète.
 const STAMP: &str = "empreinte";
+/// Façon de préparer la base ; à changer quand une base déjà faite ne convient plus.
+const LAYOUT: &[u8] = b"2";
 const QUERY_TIMEOUT: Duration = Duration::from_secs(300);
 const BUILD_TIMEOUT: Duration = Duration::from_secs(3600);
 
@@ -258,6 +262,7 @@ impl Cargo {
             hash.update((value.len() as u64).to_le_bytes());
             hash.update(value);
         };
+        add("disposition", LAYOUT);
         add("lock", &std::fs::read(self.dir.join("Cargo.lock"))?);
         let manifest: toml::Table = toml::from_str(&std::fs::read_to_string(self.dir.join("Cargo.toml"))?)
             .map_err(|e| Error::msg(format!("Cargo.toml : {e}")))?;
@@ -460,14 +465,42 @@ fn profile_dirs(target: &Path) -> Vec<PathBuf> {
     let top = dirs(target);
     let nested = top.iter().flat_map(|d| dirs(d));
     let all: Vec<PathBuf> = nested.chain(top.iter().cloned()).collect();
-    all.into_iter().filter(|d| d.join("deps").is_dir()).collect()
+    all.into_iter()
+        // Un paquet nommé `deps` ou `build` a son dossier dans `build/`.
+        .filter(|d| !d.ends_with("build") && !d.ends_with("deps"))
+        .filter(|d| d.join("deps").is_dir() || d.join("build").is_dir())
+        .collect()
+}
+
+/// Ce que désigne un chemin d'un target rangé par unité, `…/build/<paquet>/<empreinte>/<zone>/…` :
+/// l'empreinte et ce qui la suit.
+fn unit<'a>(parts: &'a [&'a str]) -> Option<(&'a str, &'a [&'a str])> {
+    let build = parts.iter().position(|p| *p == "build")?;
+    let hash = parts.get(build + 2)?;
+    let hashed = hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    hashed.then(|| (*hash, &parts[build + 3..]))
+}
+
+fn parts(rel: &Path) -> Vec<&str> {
+    rel.components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => n.to_str(),
+            _ => None,
+        })
+        .collect()
 }
 
 fn has_libraries(target: &Path) -> bool {
+    fn found(dir: &Path, depth: usize) -> bool {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+            let path = e.path();
+            path.extension().is_some_and(|x| x == "rlib" || x == "rmeta") || depth > 0 && found(&path, depth - 1)
+        })
+    }
     profile_dirs(target)
         .iter()
-        .flat_map(|p| std::fs::read_dir(p.join("deps")).into_iter().flatten().flatten())
-        .any(|e| e.path().extension().is_some_and(|x| x == "rlib" || x == "rmeta"))
+        // `build/<paquet>/<empreinte>/out/`.
+        .any(|p| found(&p.join("deps"), 0) || found(&p.join("build"), 3))
 }
 
 /// `<nom>-<16 chiffres hexadécimaux>` suivi de rien ou d'une extension ; `<nom>.<ext>` aussi (une
@@ -543,17 +576,16 @@ fn take(rel: &Path, is_dir: bool) -> Take {
     if is_dir {
         return Take::Copy;
     }
-    let parts: Vec<_> = rel
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(n) => n.to_str(),
-            _ => None,
-        })
-        .collect();
+    let parts = parts(rel);
     let name = parts.last().copied().unwrap_or_default();
     let area = parts.iter().find(|p| matches!(**p, "deps" | "build" | ".fingerprint"));
     let program = name.starts_with("build-script-") || name.starts_with("build_script_");
     let linked = match area {
+        // `out/` reçoit aussi ce qu'écrivent les scripts de build : seul un fichier au nom de l'unité
+        // vient de rustc.
+        Some(&"build") if let Some((hash, inside)) = unit(&parts) => {
+            matches!(inside, ["out", file] if file.contains(&format!("-{hash}.")))
+        }
         Some(&"deps") => true,
         Some(&"build") => program && !parts.contains(&"out"),
         _ => false,
@@ -591,7 +623,9 @@ fn rewrite_paths(target: &Path, rel: &Path, spellings: &[(String, String)]) -> R
         let kind = e.file_type()?;
         if kind.is_dir() {
             // Empreintes de Cargo : binaires, et leurs chemins sont relatifs au target.
-            if e.file_name() != ".fingerprint" {
+            let parts = parts(&rel);
+            let prints = e.file_name() == ".fingerprint" || matches!(unit(&parts), Some((_, ["fingerprint"])));
+            if !prints {
                 rewrite_paths(target, &rel, spellings)?;
             }
         // Jamais un fichier lié : l'écriture atteindrait la base.

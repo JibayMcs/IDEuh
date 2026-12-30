@@ -159,7 +159,14 @@ fn seeded_worktrees_build_right_without_rebuilding_dependencies_nor_leaking() {
     let base = snapshot(&p.base());
     let names: Vec<String> = base.keys().map(|f| f.slash()).collect();
     assert!(names.iter().any(|n| n.contains("libexterne-") && n.ends_with(".rlib")));
-    for local in ["/app-", "/libapp", "/outil-", "/liboutil"] {
+    for local in [
+        "/app-",
+        "/libapp",
+        "/outil-",
+        "/liboutil",
+        "/build/app/",
+        "/build/outil/",
+    ] {
         assert!(
             !names.iter().any(|n| n.contains(local)),
             "{local} dans la base : {names:?}"
@@ -177,7 +184,13 @@ fn seeded_worktrees_build_right_without_rebuilding_dependencies_nor_leaking() {
         same_file(file, &twin)
     };
     assert!(linked(&a, ".rlib") && linked(&b, ".rlib"));
-    for copied in [".d", "/invoked.timestamp", "/output", "/dossier.txt"] {
+    // `root-output` : son nom dans un target rangé par unité.
+    let output = if names.iter().any(|n| n.ends_with("/output")) {
+        "/output"
+    } else {
+        "/root-output"
+    };
+    for copied in [".d", "/invoked.timestamp", output, "/dossier.txt"] {
         assert!(!linked(&a, copied), "{copied}");
     }
     // Chemin absolu écrit par le script de build : celui du worktree.
@@ -264,6 +277,16 @@ fn only_files_replaced_by_cargo_are_linked() {
         ("debug/build/x-0123456789abcdef/out/libx.a", Take::Copy),
         ("debug/.fingerprint/x-0123456789abcdef/lib-x", Take::Copy),
         ("debug/.cargo-lock", Take::Copy),
+        (
+            "debug/build/x/0123456789abcdef/out/libx-0123456789abcdef.rlib",
+            Take::Link,
+        ),
+        ("debug/build/x/0123456789abcdef/out/x-0123456789abcdef.d", Take::Copy),
+        ("debug/build/x/0123456789abcdef/out/build_script_build", Take::Copy),
+        ("debug/build/x/0123456789abcdef/out/libx.a", Take::Copy),
+        ("debug/build/deps/0123456789abcdef/out/genere.rs", Take::Copy),
+        ("debug/build/x/0123456789abcdef/run/root-output", Take::Copy),
+        ("debug/build/x/0123456789abcdef/fingerprint/lib-x", Take::Copy),
         (".rustc_info.json", Take::Copy),
     ] {
         assert_eq!(take(Path::new(file), false), expected, "{file}");

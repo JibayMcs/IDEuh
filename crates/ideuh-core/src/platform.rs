@@ -2148,8 +2148,30 @@ impl Canonicalize for Path {
         }
         #[cfg(windows)]
         {
-            dunce::canonicalize(self)
+            dunce::canonicalize(self).map(short_form)
         }
+    }
+}
+
+/// `dunce` garde le préfixe `\\?\` d'un chemin de plus de 260 caractères : il ne commencerait plus
+/// par la racine de son projet, et serait refusé. La bibliothèque standard accepte les longs chemins
+/// sans lui. Il reste devant un nom que Windows lirait autrement (`CON`, point final).
+#[cfg(windows)]
+fn short_form(path: PathBuf) -> PathBuf {
+    const VERBATIM: &str = r"\\?\";
+    let Some(plain) = path.to_str().and_then(|p| p.strip_prefix(VERBATIM)) else {
+        return path;
+    };
+    let mut names = plain.split('\\');
+    let drive = names.next().unwrap_or_default();
+    let plain_name = |name: &str| {
+        let alone = format!(r"{VERBATIM}{drive}\{name}");
+        dunce::simplified(Path::new(&alone)) != Path::new(&alone)
+    };
+    if drive.len() == 2 && drive.ends_with(':') && names.all(plain_name) {
+        PathBuf::from(plain)
+    } else {
+        path
     }
 }
 
@@ -2163,6 +2185,34 @@ pub fn runtime_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_names_windows_reads_as_written_lose_the_verbatim_prefix() {
+        let long = format!(r"C:\{}\a.md", ["dossier"; 50].join("\\"));
+        assert_eq!(short_form(format!(r"\\?\{long}").into()), Path::new(&long));
+        for kept in [r"\\?\C:\a\CON", r"\\?\C:\a\b.", r"\\?\UNC\serveur\partage\a"] {
+            assert_eq!(short_form(kept.into()), Path::new(kept));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_long_path_stays_under_its_root() {
+        let tmp = std::env::temp_dir().join(format!("ideuh-long-{}", uuid::Uuid::new_v4()));
+        let dir = tmp.join(["un-dossier-au-nom-vraiment-tres-long-pour-l-en-tete"; 6].join("\\"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.md"), "x").unwrap();
+        let (root, file) = (tmp.canonical().unwrap(), dir.join("a.md").canonical().unwrap());
+        assert!(
+            file.as_os_str().len() > 260 && file.starts_with(&root),
+            "{}",
+            file.display()
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
+        assert_eq!(file.canonical().unwrap(), file);
+        crate::test_util::remove_dir(tmp);
+    }
 
     /// Lien relatif : recréé tel quel (cible inchangée), qu'il reste dans l'arbre ou en sorte.
     #[cfg(unix)]

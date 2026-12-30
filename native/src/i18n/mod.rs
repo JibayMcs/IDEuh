@@ -42,7 +42,12 @@ mod current {
 
 /// Langue de l'interface, d'après les réglages ; « auto » suit la langue du système.
 pub fn set_language(language: Language) {
-    let locale = sys_locale::get_locale().unwrap_or_default();
+    // Dans les tests, pas la langue de la machine : un fil de fond garde le français par défaut.
+    let locale = if cfg!(test) {
+        "fr".into()
+    } else {
+        sys_locale::get_locale().unwrap_or_default()
+    };
     let lang = Lang::from_setting(language, &locale);
     current::set(lang == Lang::Fr);
     // Erreurs écrites par le cœur (base trop récente).

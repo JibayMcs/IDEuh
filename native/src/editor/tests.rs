@@ -75,7 +75,7 @@ fn open<'a>(
         files: tabs.iter().map(at).collect(),
         active: active.map(|name| at(&name)),
     };
-    local_store::save_editor_tabs(&core, &root.to_string_lossy(), &session).unwrap();
+    local_store::save_editor_tabs(&core, &root.slash(), &session).unwrap();
 
     let state = cx.update(|cx| {
         gpui_component::init(cx);
@@ -224,7 +224,7 @@ fn files_live_in_tabs(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("ctrl-w");
     assert_eq!(bench.tabs(cx), "b.rs [c.rs]");
-    let root = bench.root.to_string_lossy().into_owned();
+    let root = bench.root.slash();
     wait(cx, "session enregistrée", |_| {
         let session = local_store::editor_tabs(&bench.core, &root).unwrap();
         let wanted = EditorTabs {

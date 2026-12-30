@@ -225,7 +225,7 @@ mod tests {
         settings.security.bypass_permissions = true;
         let (core, host) = core_with(&base, settings);
         open_file(&core, &file.slash()).unwrap();
-        assert_eq!(host.take_calls(), [format!("open-path {}", file.display())]);
+        assert_eq!(host.take_calls(), [format!("open-path {}", file.slash())]);
         crate::test_util::remove_dir(&base);
     }
 
