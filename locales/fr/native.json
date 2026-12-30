@@ -417,8 +417,6 @@
     "review": "À examiner",
     "reviewFiles_one": "{count} fichier",
     "reviewFiles_other": "{count} fichiers",
-    "reviewLines": "Lignes",
-    "reviewBranch": "Branche",
     "back": "Revenir au nœud",
     "backHint": "Fermer ce diff et revenir au nœud (Échap)",
     "more": "Autres décisions",

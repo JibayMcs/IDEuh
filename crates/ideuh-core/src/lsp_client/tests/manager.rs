@@ -101,10 +101,6 @@ fn the_language_chooses_the_server() {
     assert!(servers.offer_for("php").is_none());
 
     assert_eq!(servers.client_for(&abs(RS)).unwrap().language().id, "rust");
-    let mut found = block_on(servers.search_symbols("x"));
-    found.sort_by_key(|(id, _)| *id);
-    let found: Vec<_> = found.iter().map(|(id, s)| (*id, s.name.as_str())).collect();
-    assert_eq!(found, [("rust", "rust"), ("typescript", "typescript")]);
 }
 
 #[test]

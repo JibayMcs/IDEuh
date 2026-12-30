@@ -43,7 +43,6 @@ pub mod media;
 pub mod open;
 pub mod orchestrator;
 pub mod platform;
-pub mod plugins;
 pub mod process;
 pub mod project;
 pub mod pty;

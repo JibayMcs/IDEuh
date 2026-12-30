@@ -1464,11 +1464,6 @@ pub async fn graph_node_chat(
     blocking(move || agent::node_chat(&root, id, &node, CHAT_LIMIT, since.unwrap_or(0))).await
 }
 
-pub async fn graph_node_log(core: &Core, root: &str, id: i64, node: String) -> Result<Vec<LogEntry>> {
-    let root = guard::check(core, root)?;
-    blocking(move || agent::node_log(&root, id, &node, 300)).await
-}
-
 // ---------------------------------------------------------------------------
 // Reprise après fermeture d'IDEuh, commandes
 // ---------------------------------------------------------------------------

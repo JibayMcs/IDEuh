@@ -4,17 +4,11 @@
   "category": {
     "file": "File",
     "view": "View",
-    "analysis": "Analysis",
-    "plugins": "Extensions"
+    "analysis": "Analysis"
   },
   "cmd": {
-    "openFolder": "Open Folder…",
-    "findFile": "Go to File",
     "findSymbol": "Go to Symbol",
-    "findInFiles": "Find in Files",
-    "closeTab": "Close Tab",
     "closeAllTabs": "Close All Tabs",
-    "newConversation": "New Conversation",
     "sendActiveFile": "Send Active File to Claude",
     "compact": "Compact Active Conversation (/compact)",
     "recheckMcp": "Recheck MCP Servers",
@@ -39,16 +33,12 @@
     "toggleBottom": "Toggle Bottom Area",
     "toggleRight": "Toggle Right Area",
     "theme": "Theme: {theme}",
-    "preferences": "Preferences",
-    "newTerminal": "New Terminal",
     "startAnalysis": "Start Analysis ({language})",
     "sleepAll": "Put All Language Servers to Sleep",
     "analysisMode": "Analysis Mode: {mode}",
     "toggleEditor": "Show / hide the editor",
     "newTask": "New parallel task",
     "reviewRun": "Review and merge the integration run",
-    "orchestrate": "Orchestrate: goals → task graph",
-    "toggleConversations": "Show or hide the conversation history",
     "handoff": "Handoff to a new conversation"
   },
   "theme": {

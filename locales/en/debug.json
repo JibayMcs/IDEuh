@@ -31,15 +31,12 @@
   "callStack": "Call stack",
   "noFrames": "No stack: the program isn't paused.",
   "breakpoints": "Breakpoints",
-  "noBreakpoints": "Click the editor margin, left of the line numbers.",
   "clearBreakpoints": "Remove all",
-  "idleHint": "Pick a configuration, then the Debug button in the title bar.",
   "evalPlaceholder": "Expression to evaluate (Enter)",
   "evalWhenStopped": "Evaluation is possible when the program is paused",
   "noSession": "No debug session.",
   "stopped": "Paused ({reason})",
   "exited": "Program exited (code {code})",
   "ended": "Debug session ended.",
-  "variables": "Variables",
-  "noAssembly": "No assembly produced by dotnet build"
+  "variables": "Variables"
 }

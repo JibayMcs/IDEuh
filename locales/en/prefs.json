@@ -1,6 +1,5 @@
 {
   "title": "Preferences",
-  "closeHint": "Close (Esc)",
   "openSettingsFile": "Open settings.toml",
   "sections": {
     "general": "General",
@@ -9,14 +8,11 @@
     "terminal": "Terminal",
     "assistants": "Assistants",
     "claude": "Claude",
-    "security": "Security",
     "git": "Git",
     "files": "Files",
     "languages": "Languages",
     "tasks": "Tasks",
-    "notifications": "Notifications",
-    "keys": "Shortcuts",
-    "plugins": "Extensions"
+    "keys": "Shortcuts"
   },
   "appearance": {
     "theme": "Theme",
@@ -38,17 +34,14 @@
     "lineHeightHint": "in pixels",
     "tabSize": "Tab size",
     "tabSizeHint": "default, unless the file sets its own",
-    "wordWrap": "Word wrap",
-    "minimap": "Minimap"
+    "wordWrap": "Word wrap"
   },
   "terminal": {
     "fontSize": "Font size",
     "shell": "Shell",
     "shellHint": "empty = $SHELL; applies to new terminals",
     "scrollback": "Scrollback",
-    "scrollbackHint": "lines kept",
-    "webgl": "WebGL rendering",
-    "webglHint": "not recommended: typing stutters under WebKitGTK"
+    "scrollbackHint": "lines kept"
   },
   "claude": {
     "binary": "claude binary",
@@ -66,8 +59,6 @@
     "contextWindow": "Context window of conversations",
     "contextWindowHint": "context gauge: inferred from the transcript by default; 200k or 1M if it gets it wrong",
     "contextWindowAuto": "auto (inferred)",
-    "handoffDocs": "Handoff documents: set in Extensions, Claude Code plugins section",
-    "handoffDocsOpen": "Open Extensions",
     "mcp": "IDEuh MCP outside IDEuh",
     "mcpHint": "A Claude started in any terminal drives the orchestrator of the IDEuh open on its project (claude mcp add, for all folders)",
     "mcpInstall": "Install for Claude",
@@ -107,7 +98,6 @@
     "introEnd": "({location}), independent of what is installed on the system. A server detected on the machine is only used if you enable it for that language.",
     "installed": "Installed · {size}",
     "notInstalled": "Not installed",
-    "failed": "Failed",
     "managed": "Managed by IDEuh",
     "runtime": "runtime",
     "server": "server",
@@ -146,8 +136,6 @@
     "reviewModelHint": "haiku, sonnet, opus or a full model id.",
     "sharedBuildDir": "Shared Rust build folder",
     "sharedBuildDirHint": "Tasks build into .ideuh/worktrees/.target instead of one target/ per worktree. Not recommended: the slim profile already reduces disk usage.",
-    "sharedBuildDirWarning": "Risk of validating the wrong code: a check can run what another worktree compiled, with no visible sign.",
-    "sharedBuildDirWindows": "No effect on Windows: each worktree keeps its own target/.",
     "buildDirMaxGb": "Maximum size (GiB)",
     "buildDirMaxGbHint": "Beyond that, the folder is emptied when the project opens and after a run is merged (0 = never).",
     "slimRustProfile": "Slim Rust profile",
@@ -158,7 +146,6 @@
     "rustBuildsHint": "Checks running cargo at the same time on the whole machine, across all projects (0 = no limit).",
     "memoryMax": "Memory limit per node",
     "memoryMaxHint": "Each agent and each check runs in its own systemd scope, capped for example at 8G or 512M (Linux with systemd only; no effect elsewhere). An agent that exceeds it is killed and its node fails. Empty = automatic for agents (a quarter of the memory, at least 4 GB), no limit for checks; none or 0 = no limit.",
-    "memoryMaxAuto": "Automatic",
     "memoryMaxInvalid": "Invalid format: a number followed by K, M, G or T (8G, 512M, 1.5G), a percentage of memory (50%), none or 0.",
     "memorySwap": "Allow swap",
     "memorySwapHint": "Without swap, an agent or check over its limit is killed instead of slowing the machine down.",
@@ -166,7 +153,6 @@
     "loopThresholdHint": "Consecutive turns with no worktree change and the same agent reply before the node is blocked and a decision is requested (0 = never).",
     "codexBinary": "Codex CLI",
     "codexBinaryHint": "Path to Codex CLI, for the Codex and local model (Ollama) assistants.",
-    "codexBinaryAuto": "auto-detect",
     "agentModel": "Agent model",
     "agentModelHint": "For new graphs: an alias (opus, sonnet, haiku) or a full model ID (claude-opus-5-5…).",
     "plannerModel": "Planner model",
@@ -187,7 +173,6 @@
     "onlyUnfocusedHint": "No alert when IDEuh is in front: you already see it."
   },
   "keys": {
-    "intro": "IDEuh's global shortcuts (the editor keeps Monaco's own). Click \"Change\", then press the combination; Escape cancels. Saved under [keys] in settings.toml.",
     "change": "Change",
     "press": "Press the combination…",
     "reset": "Default",
@@ -196,7 +181,6 @@
     "conflict": "also used by: {other}",
     "cmd": {
       "view.files": "Show / hide files",
-      "view.claude": "Show / hide Claude",
       "view.terminal": "Show / hide the terminal",
       "claude.new": "New conversation",
       "app.preferences": "Preferences",
@@ -209,18 +193,10 @@
       "file.save": "Save",
       "tab.close": "Close tab",
       "project.open": "Open a folder",
-      "orchestrator.open": "Orchestrate (task graph)",
-      "web.open": "Open a web page…",
-      "web.toggle": "Show / hide the web page"
+      "orchestrator.open": "Orchestrate (task graph)"
     }
   },
-  "plugins": {
-    "intro": "An extension is a folder in {dir} holding plugin.json (name, permissions, panel) and main.js; the script uses the global ideuh object. Reload after a change. Built-in extensions (Web page) ship with IDEuh; a folder of the same name in this directory replaces them.",
-    "security": "Each extension runs isolated (an iframe without access to Tauri or the rest of the interface) and only acts through the ideuh API, within its permissions: editor, fs (reading project files), terminal, events, browser (native web pages, http and https addresses).",
-    "permissions": "permissions: {list}"
-  },
   "assistants": {
-    "all": "Everything on:",
     "conversations": "Conversations",
     "conversationsHint": "Assistant for new conversations in the panel (open conversations keep theirs).",
     "tasks": "Tasks",
@@ -235,7 +211,6 @@
     "commitHint": "“Generate” button of the Changes panel.",
     "codexModel": "Codex model",
     "codexModelHint": "For everything that goes through Codex (gpt-5.5…). Empty: the one from ~/.codex/config.toml.",
-    "codexModelDefault": "the one from ~/.codex/config.toml",
     "refused": "{name}: declaration refused ({error}).",
     "escalation": "Agent escalation",
     "escalationHint": "In new graphs, an agent that gets stuck (checks, review or integration still failing) hands over to a grafted node on the next rung: same task, same session, stronger model.",

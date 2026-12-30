@@ -33,22 +33,6 @@ pub fn load(path: &Path) -> Result<Option<Value>> {
     }
 }
 
-/// Remplace la disposition de la version Tauri. La clé [`NATIVE`] du fichier, qui appartient à la
-/// version native, est reprise telle quelle : une sauvegarde Tauri ne doit pas l'effacer.
-pub fn save(path: &Path, layout: &Value) -> Result<()> {
-    let _alone = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let native = fields_to_replace(path)?.remove(NATIVE);
-    let Some(native) = native else {
-        return write(path, layout);
-    };
-    let mut fields = match layout {
-        Value::Object(fields) => fields.clone(),
-        _ => Map::new(),
-    };
-    fields.insert(NATIVE.into(), native);
-    write(path, &Value::Object(fields))
-}
-
 /// Enregistre la disposition native sans toucher à celle de la version Tauri.
 pub fn save_native(path: &Path, native: Value) -> Result<()> {
     let _alone = WRITES.lock().unwrap_or_else(|e| e.into_inner());
@@ -101,7 +85,9 @@ mod tests {
         let path = dir.join("ideuh").join(FILE);
         assert_eq!(load(&path).unwrap(), None);
 
-        save(&path, &json!({ "left": 300, "zones": { "left": ["files"] } })).unwrap();
+        // Fichier laissé par une installation Tauri.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{ "left": 300, "zones": { "left": ["files"] } }"#).unwrap();
         save_native(&path, json!({ "version": 1 })).unwrap();
         save_native(&path, json!({ "version": 2 })).unwrap();
         assert_eq!(
@@ -114,44 +100,17 @@ mod tests {
     }
 
     #[test]
-    fn tauri_save_keeps_the_native_layout() {
+    fn damaged_file_is_copied_before_being_replaced() {
         let dir = temp_dir();
         let path = dir.join(FILE);
-        save_native(&path, json!({ "version": 3 })).unwrap();
-        // Sauvegarde Tauri après une sauvegarde native : la clé `native` reste.
-        save(&path, &json!({ "left": 200, "zones": {} })).unwrap();
-        assert_eq!(
-            load(&path).unwrap(),
-            Some(json!({ "left": 200, "zones": {}, "native": { "version": 3 } }))
-        );
-        // La disposition Tauri envoyée remplace l'ancienne, mais pas la clé native.
-        save(&path, &json!({ "left": 250 })).unwrap();
-        assert_eq!(
-            load(&path).unwrap(),
-            Some(json!({ "left": 250, "native": { "version": 3 } }))
-        );
+        std::fs::write(&path, "{ cassé").unwrap();
+        assert_eq!(load(&path).unwrap(), None);
+        save_native(&path, json!(1)).unwrap();
+        save_native(&path, json!(1)).unwrap();
+        assert!(load(&path).unwrap().is_some());
+        let kept = std::fs::read_to_string(path.with_extension("illisible-1.json")).unwrap();
+        assert_eq!(kept, "{ cassé");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         crate::test_util::remove_dir(&dir);
-    }
-
-    #[test]
-    fn damaged_file_is_copied_before_being_replaced() {
-        type Save = fn(&Path) -> Result<()>;
-        let saves: [Save; 2] = [
-            |path| save_native(path, json!(1)),
-            |path| save(path, &json!({ "left": 1 })),
-        ];
-        for write in saves {
-            let dir = temp_dir();
-            let path = dir.join(FILE);
-            std::fs::write(&path, "{ cassé").unwrap();
-            assert_eq!(load(&path).unwrap(), None);
-            write(&path).unwrap();
-            write(&path).unwrap();
-            assert!(load(&path).unwrap().is_some());
-            let kept = std::fs::read_to_string(path.with_extension("illisible-1.json")).unwrap();
-            assert_eq!(kept, "{ cassé");
-            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-            crate::test_util::remove_dir(&dir);
-        }
     }
 }

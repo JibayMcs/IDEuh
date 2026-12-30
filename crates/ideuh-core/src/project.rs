@@ -447,6 +447,7 @@ pub fn recents(core: &Core) -> Vec<String> {
 }
 
 /// Comme [`recents`], mais une liste illisible est signalée à l'interface.
+#[cfg(test)]
 pub fn recent_projects(core: &Core) -> Result<Vec<String>> {
     Ok(load_recents(core)?
         .into_iter()

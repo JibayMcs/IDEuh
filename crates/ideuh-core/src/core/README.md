@@ -10,7 +10,7 @@ vérifie qu'elle ne dépend pas de `tauri`). L'application (gpui) implémente ce
 | `Core` (un `Arc`, à cloner librement) | contexte et état partagé                                                      |
 | `CoreEvent`, `ProjectEvent`           | ce que le cœur annonce à l'interface                                          |
 | `Sink<T>`, `StreamSink<T>`            | flux vers l'interface                                                         |
-| `Host`, `Views`                       | dialogues, notifications, fenêtre, vues web                                   |
+| `Host`, `Views`                       | dialogues, notifications, fenêtre, vues des onglets                           |
 | `AppPaths` (`core.paths`)             | dossiers de l'application, par `AppPaths::system()`                           |
 | `WorkspaceId`                         | propriétaire d'onglets, de terminaux et de sessions                           |
 | `executor`, `error::blocking`         | travaux bloquants et asynchrones                                              |
@@ -74,8 +74,7 @@ note les appels à `Host` et `Views` et les événements émis.
   (`native/src/app/updates.rs`).
 - Refactorings : `refactor/` planifie (`Plan`) et applique en entier ou pas du tout
   (`refactor::apply`, `refactor::undo`) ; l'interface fournit ses documents ouverts (`Buffers`).
-- Le flux d'un terminal (`pty::PtyEvent`) porte les octets bruts : `pty::forward` les regroupe et
-  les décode en UTF-8 pour l'interface (`pty::PtyMessage`), pour toutes les interfaces.
+- Le flux d'un terminal (`pty::PtyEvent`) porte les octets bruts : l'interface les décode.
 - Une commande de lancement de tâche Codex n'a rien à suivre elle-même : `tasks::task_launch` lance
   le suivi de la session (`codex_sessions::follow`) avant de rendre la commande.
 - Après le tour d'un agent, vérification, réparation et relecture s'enchaînent dans `tasks/auto.rs`,

@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use super::client::{ClientHost, ClientOptions, LanguageClient, Launcher, StatusReason};
 use super::document::{Document, Documents};
 use super::position::{Encoding, TextEdit};
-use super::types::ProjectSymbol;
 use crate::core::executor;
 use crate::settings::{Analysis, AnalysisMode, LspLanguage};
 use crate::toolchain::{LANGUAGES, Language};
@@ -207,11 +206,6 @@ impl LanguageServers {
         );
     }
 
-    /// Remplace tout le texte d'un document (relu sur le disque).
-    pub fn replace(&self, path: &Path, text: &str) {
-        self.edit(path, |client| client.replace(path, text), |doc| doc.set_text(text));
-    }
-
     /// Le verrou du gestionnaire est tenu jusqu'au bout : aucun autre serveur ne peut reprendre le
     /// document entre le choix du client et la modification.
     fn edit(&self, path: &Path, served: impl FnOnce(&LanguageClient), alone: impl FnOnce(&mut Document)) {
@@ -297,17 +291,6 @@ impl LanguageServers {
         let state = self.state();
         let clients = state.clients.values().map(|r| &r.client);
         clients.filter(|c| c.is_ready()).cloned().collect()
-    }
-
-    /// Symboles de tout le projet, auprès de chaque serveur prêt, avec le langage de chacun. Un
-    /// serveur en échec n'empêche pas les autres de répondre.
-    pub async fn search_symbols(&self, query: &str) -> Vec<(&'static str, ProjectSymbol)> {
-        let clients = self.clients();
-        let searches = clients.iter().map(|client| async move {
-            let found = client.workspace_symbols(query).await.unwrap_or_default();
-            found.into_iter().map(|s| (client.language().id, s)).collect::<Vec<_>>()
-        });
-        join_all(searches.collect()).await.into_iter().flatten().collect()
     }
 
     /// Langage dont l'installation est à proposer pour un document (bandeau de l'éditeur).

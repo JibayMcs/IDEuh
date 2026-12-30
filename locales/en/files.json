@@ -8,7 +8,6 @@
     "dirty_other": "{count} open files with unsaved changes will be closed."
   },
   "copied": "Copied: {text}",
-  "copyFailed": "Copy failed",
   "menu": {
     "newFile": "New File",
     "newFolder": "New Folder",
@@ -22,9 +21,6 @@
     "gitExclude": "Exclude from Git locally (.git/info/exclude)",
     "openInSystem": "Open in file manager",
     "revealInSystem": "Show in file manager"
-  },
-  "keys": {
-    "delete": "Del"
   },
   "pasted_one": "{count} item pasted",
   "pasted_other": "{count} items pasted",

@@ -1,15 +1,8 @@
 {
-  "activity": {
-    "working": "Claude travaille…",
-    "waiting": "Claude attend votre réponse",
-    "idle": "Claude attend une nouvelle demande"
-  },
   "tabs": {
-    "bypassTitle": "Session lancée sans demande de permissions",
-    "closeTitle": "Fermer (la conversation reste reprenable)"
+    "bypassTitle": "Session lancée sans demande de permissions"
   },
   "newConversation": "Nouvelle conversation",
-  "newConversationTitle": "Nouvelle conversation (Ctrl+Maj+N)",
   "banner": {
     "bypassOn": "Bypass activé : les sessions ouvertes demandent encore les permissions.",
     "bypassOff": "Bypass désactivé : des sessions ouvertes tournent encore sans restriction.",
@@ -18,18 +11,14 @@
     "relaunch_other": "Relancer les {count} sessions"
   },
   "empty": {
-    "noSession": "Aucune session Claude ouverte",
     "resume": "Reprendre « {title} »"
   },
   "conversations": {
     "title": "Conversations",
-    "empty": "Aucune conversation",
     "noFiles": "Aucun fichier modifié",
     "diffTitle": "Diff avant la conversation / maintenant",
     "external": "(session lancée hors d'IDEuh)",
     "filesTitle": "Fichiers modifiés par cette conversation",
-    "hide": "Masquer (le transcript Claude est conservé)",
-    "toggle": "Historique des conversations ({count})",
     "context": "{used} / {window} tokens de contexte",
     "contextHintWarn": "pensez à la passation avant le compactage automatique",
     "contextHintAlert": "compactage automatique imminent : faites la passation",
@@ -38,10 +27,8 @@
   },
   "preview": {
     "empty": "Pas encore de message dans cette conversation.",
-    "hint": "Session en pause : ses derniers messages. Clique ou écris pour la reprendre.",
     "resume": "Reprendre la session"
   },
-  "newWith": "Nouvelle conversation {name}",
   "handoff": {
     "label": "Passation",
     "title": "Passation : écrit le document de passation, puis ouvre une nouvelle conversation qui reprend le travail",

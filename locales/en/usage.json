@@ -1,13 +1,7 @@
 {
-  "title": "Claude quota",
-  "short": "quota",
-  "unavailable": "Claude quota unavailable: {error}",
-  "limitLine": "{label}: {percent}%",
   "percent": "{percent}%",
   "refreshing": "Refreshing…",
   "resets": "Resets {when}",
-  "details": "What weighs on usage (sessions on this machine)",
-  "source": "Source: Claude Code /usage (no model request)",
   "limits": {
     "session": "Current session (5 h)",
     "weekAll": "Week · all models",
@@ -17,6 +11,5 @@
     "minutes": "in {n} min ({time})",
     "hours": "in {h} h {m} ({time})",
     "days": "in {n} d ({day} {time})"
-  },
-  "codexSource": "Limits reported by Codex at its last exchange (~/.codex)."
+  }
 }
