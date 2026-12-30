@@ -5,8 +5,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// Propriétaire d'un onglet, d'un terminal, d'un serveur de langage ou d'une session de
-/// débogage. Pour Tauri, c'est le nom (label) de la vue web ; pour le cœur, une valeur opaque.
-/// En JSON, une simple chaîne, comme le label qu'il remplace.
+/// débogage : pour le cœur, une valeur opaque.
+/// En JSON, une simple chaîne.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WorkspaceId(String);

@@ -24,7 +24,7 @@ pub struct Tab {
     pub label: WorkspaceId,
     /// Projet ouvert dans l'onglet (aucun : écran d'accueil).
     pub root: Option<String>,
-    /// Vue web créée (un onglet restauré n'en a pas avant d'être activé).
+    /// Vue créée (un onglet restauré n'en a pas avant d'être activé).
     pub loaded: bool,
 }
 
@@ -257,8 +257,7 @@ fn to_hide<'a>(tabs: &'a [Tab], active: &WorkspaceId) -> Vec<&'a WorkspaceId> {
 }
 
 /// Remet l'affichage d'accord avec l'onglet actif, à appeler après tout ce qui peut réafficher
-/// les vues (`Window::show` sous Linux : `gtk_widget_show_all` sur la fenêtre, donc sur les
-/// vues d'onglets rangées dans la couche GTK, même masquées).
+/// les vues.
 fn settle(core: &Core) {
     let inner = core.tabs.lock();
     for label in to_hide(&inner.tabs, &inner.active) {
@@ -340,9 +339,8 @@ pub fn handle_second_instance(core: &Core, argv: &[String], cwd: &Path) {
         }
     }
     if core.host.show_window() {
-        // `show` fait un `show_all` GTK (tao) : il réaffiche aussi les vues masquées.
+        // Fenêtre réaffichée : seule la vue de l'onglet actif doit rester visible.
         settle(core);
-        // Avec un horodatage que mutter accepte (voir focus.rs).
         core.host.raise_window();
     }
 }

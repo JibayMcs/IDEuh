@@ -23,8 +23,8 @@ include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 static UI_LANG: AtomicU8 = AtomicU8::new(0);
 
 /// Déclare la langue de l'interface : les erreurs destinées à l'utilisateur
-/// ([`crate::error::Error::NewerDatabase`]) s'écrivent alors dans cette langue. La version Tauri
-/// ne la déclare pas, elle reconnaît le texte d'origine (`reportError`).
+/// ([`crate::error::Error::NewerDatabase`]) s'écrivent alors dans cette langue. Sans
+/// déclaration, le texte d'origine est gardé.
 pub fn set_ui_lang(lang: Lang) {
     UI_LANG.store(
         match lang {

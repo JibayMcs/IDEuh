@@ -320,7 +320,7 @@ fn roots_of(core: &Core) -> Vec<Option<String>> {
     tabs::list(core).tabs.into_iter().map(|t| t.root).collect()
 }
 
-/// Racine et onglet actif écrits dans `tabs.json`, le fichier partagé avec la version Tauri.
+/// Racine et onglet actif écrits dans `tabs.json`, le fichier qu'écrivait aussi la version Tauri.
 fn saved(core: &Core) -> (Vec<String>, usize) {
     let file = core.paths.config_dir().unwrap().join("tabs.json");
     let json: serde_json::Value =

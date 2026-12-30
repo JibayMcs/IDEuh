@@ -126,10 +126,10 @@ pub fn init(cx: &mut App) {
     // Avant tout élément, comme la phase de capture de la version Tauri : les champs de saisie et
     // l'éditeur ne prennent pas ces combinaisons.
     cx.intercept_keystrokes(intercept).detach();
-    // Propre au panneau des réglages, hors registre : la version Tauri ne le personnalise pas.
+    // Propre au panneau des réglages, hors registre : la version Tauri ne le personnalisait pas.
     cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some("Settings"))]);
     // Actions du composant d'édition, qui ne leur donne pas de raccourci ; Ctrl+. (correctifs) en a
-    // un. Dans la version Tauri, elles appartiennent à Monaco.
+    // un. Dans la version Tauri, elles appartenaient à Monaco.
     let editor = Some("IdeuhFiles > Input");
     cx.bind_keys([
         KeyBinding::new("ctrl-space", ShowCompletions, editor),

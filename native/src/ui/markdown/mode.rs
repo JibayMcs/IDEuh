@@ -1,5 +1,5 @@
 //! Présentation des fichiers Markdown, la même pour tous les projets et retenue d'une session à
-//! l'autre (`ideuh.markdownMode`, partagé avec la version Tauri).
+//! l'autre (`ideuh.markdownMode`, clé reprise de la version Tauri).
 
 use gpui::{App, Global};
 use ideuh_core::core::{Core, executor};

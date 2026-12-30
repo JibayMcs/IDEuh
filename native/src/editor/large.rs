@@ -1,7 +1,7 @@
 //! Mode « gros fichier » : au-delà d'un seuil, ni analyse syntaxique ni plis de code.
 //!
 //! Analyser un texte de plusieurs mégaoctets occupe un processeur pendant des secondes, à refaire
-//! après chaque frappe, et l'arbre obtenu pèse bien plus que le texte. Monaco s'arrête de même dans
+//! après chaque frappe, et l'arbre obtenu pèse bien plus que le texte. Monaco s'arrêtait de même dans
 //! la version Tauri (avec des seuils plus larges, 20 Mo et 300 000 lignes). Le seuil ne protège pas
 //! la pile : les parcours de l'arbre n'en dépendent pas ([`super::syntax`]).
 

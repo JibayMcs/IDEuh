@@ -1,8 +1,8 @@
 //! Exécuteur du cœur : les travaux bloquants (disque, Git, processus) et les tâches de fond.
 //!
 //! Un seul pour le processus, créé au premier usage et accessible sans [`super::Core`]
-//! (`error::blocking` n'a pas de contexte). L'interface peut le partager : l'adaptateur Tauri le
-//! donne à Tauri au démarrage, pour ne pas avoir deux jeux de fils.
+//! (`error::blocking` n'a pas de contexte). L'interface peut le partager, pour ne pas avoir
+//! deux jeux de fils.
 
 use std::future::Future;
 use std::sync::LazyLock;

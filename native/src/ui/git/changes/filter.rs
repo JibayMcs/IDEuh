@@ -1,5 +1,5 @@
 //! Filtre « seulement cette conversation » : le panneau ne montre que les fichiers modifiés par la
-//! conversation active. Il est retenu d'une session à l'autre (`ideuh.changesFilter`, partagé avec
+//! conversation active. Il est retenu d'une session à l'autre (`ideuh.changesFilter`, clé reprise de
 //! la version Tauri). Un fichier coché mais masqué part quand même dans le commit : le panneau le
 //! dit.
 

@@ -217,7 +217,7 @@ impl TerminalsPanel {
         this
     }
 
-    /// Racine du projet, telle que la version Tauri la nomme dans ses données.
+    /// Racine du projet, telle que la version Tauri la nommait dans ses données.
     fn root(&self, cx: &App) -> Option<String> {
         let workspace = self.workspace.read(cx);
         let ready = *workspace.status() == Status::Ready;
