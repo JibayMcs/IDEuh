@@ -640,7 +640,7 @@ Les textes sont ceux de `locales/<langue>/<domaine>.json`, à la racine du dép�
 version Tauri** : réutiliser une clé existante quand le texte est le même ; un texte propre au natif
 va dans `native.json`. La même clé dans `fr` et `en`, puis `t("domaine.cle")`,
 `t_with("domaine.cle", &[("nom", valeur)])` pour un texte contenant `{nom}`, ou `t_count` pour un
-pluriel (`<clé>_one` / `<clé>_other`). `npm run i18n:check` vérifie les deux interfaces. Aucun texte
+pluriel (`<clé>_one` / `<clé>_other`). Le test `crates/ideuh-core/tests/i18n.rs` vérifie les deux langues et les clés utilisées. Aucun texte
 affiché en dur dans une vue.
 
 Le chargement, le repli (français, puis anglais, puis la clé), l'interpolation et les pluriels sont
@@ -696,8 +696,8 @@ native/packaging/linux/build-appimage.sh                      # construit en rel
 native/packaging/linux/build-appimage.sh --binary chemin/ideuh-native --version 1.0.0 --output dist
 ```
 
-- **Sortie** : `native/target/appimage/` par défaut. La version vient de `src-tauri/tauri.conf.json`,
-  comme celle de la version Tauri.
+- **Sortie** : `native/target/appimage/` par défaut. La version vient de `native/Cargo.toml` (un test la
+  vérifie égale à celle de la version Tauri).
 - **À installer** : la toolchain et les paquets du job `native` de la CI (`.github/workflows/ci.yml`),
   plus `curl` et `file`. Ni FUSE, ni appimagetool.
 - **Outils** (appimagetool, runtime, patchelf) : versions et empreintes sha256 en tête du script,
@@ -715,8 +715,8 @@ native/packaging/linux/build-appimage.sh --binary chemin/ideuh-native --version 
   l'AppImage ne pose aucun `LD_LIBRARY_PATH`. Le runtime pose `APPIMAGE` (le fichier à remplacer lors
   d'une mise à jour), `APPDIR`, `ARGV0` et `OWD`, que `process::child_env` du cœur retire des
   terminaux, de git et des agents. Tout nouveau lancement de processus doit passer par lui.
-- **Entrée de menu** : `fr.jibaymcs.ideuh.desktop` et les icônes de `packaging/icons` (copiées de
-  `src-tauri/icons`). `StartupWMClass` est l'`app_id` de la fenêtre (`fr.jibaymcs.ideuh.native`) : les
+- **Entrée de menu** : `fr.jibaymcs.ideuh.desktop` et les icônes de `packaging/icons` (reprises de la
+  version Tauri). `StartupWMClass` est l'`app_id` de la fenêtre (`fr.jibaymcs.ideuh.native`) : les
   changer ensemble.
 
 ## Pas encore là

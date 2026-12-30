@@ -1,0 +1,179 @@
+/* Thème sombre inspiré de la New UI JetBrains. */
+:root {
+  --bg: #1e1f22;
+  --bg-panel: #2b2d30;
+  --bg-hover: #393b40;
+  --bg-active: #2e436e;
+  --border: #1e1f22;
+  --border-soft: #393b40;
+  --text: #dfe1e5;
+  --text-dim: #868a91;
+  --accent: #3574f0;
+  --git-modified: #6c9bf3;
+  --git-added: #73bd79;
+  --git-untracked: #d5756c;
+  --git-deleted: #6f737a;
+  /* Échecs, risques élevés (rouge) et avertissements (ambre). */
+  --danger: #f75464;
+  --warning: #e0bb65;
+  --git-conflicted: #e55765;
+  --test: #3fb7c4;
+  --mono: "JetBrains Mono Variable", "JetBrains Mono", "DejaVu Sans Mono", monospace;
+  --button-hover: #43454a;
+  --accent-hover: #4682fa;
+  --close-hover: #4e5157;
+  --shadow: #0008;
+  --claude: #d97757;
+  --warn-bg: #3d3523;
+  --warn-border: #5c4e2b;
+  --error-bg: #4a2b2e;
+  --error-border: #7a3b40;
+  --ui-font-size: 13px;
+  /* Hauteur commune de toutes les barres (onglets de l'éditeur, panneaux, sous-barres). */
+  --bar-h: 34px;
+  color-scheme: dark;
+}
+
+/* Thème clair, inspiré de JetBrains Light. */
+:root[data-theme="light"] {
+  --bg: #ffffff;
+  --bg-panel: #f7f8fa;
+  --bg-hover: #dfe1e5;
+  --bg-active: #d5e1ff;
+  --border: #ebecf0;
+  --border-soft: #dfe1e5;
+  --text: #1e1f22;
+  --text-dim: #6c707e;
+  --accent: #3574f0;
+  --git-modified: #0a65d0;
+  --git-added: #3c8b3f;
+  --git-untracked: #c4392c;
+  --git-deleted: #8c8c8c;
+  --danger: #c4392c;
+  --warning: #a67f00;
+  --git-conflicted: #c4392c;
+  --test: #0f7d88;
+  --button-hover: #ebecf0;
+  --accent-hover: #2f66d6;
+  --close-hover: #dfe1e5;
+  --shadow: #0003;
+  --claude: #c15f3c;
+  --warn-bg: #fdf3d8;
+  --warn-border: #f0d89a;
+  --error-bg: #fde7e7;
+  --error-border: #f2b8b8;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font:
+    var(--ui-font-size)/1.4 system-ui,
+    -apple-system,
+    "Segoe UI",
+    Ubuntu,
+    sans-serif;
+  user-select: none;
+}
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+button:hover {
+  background: var(--button-hover);
+}
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+}
+button.primary:hover {
+  background: var(--accent-hover);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button:disabled:hover {
+  background: var(--bg-hover);
+}
+button.primary:disabled:hover {
+  background: var(--accent);
+}
+/* Variantes des boutons texte (les boutons-icônes gardent leur propre style) : action risquée
+   (rouge), réussite ou validation (vert), prudence (orange). */
+button.danger:not(.icon-btn) {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: white;
+}
+button.danger:not(.icon-btn):hover {
+  background: color-mix(in srgb, var(--danger) 85%, black);
+}
+button.success:not(.icon-btn) {
+  background: var(--git-added);
+  border-color: var(--git-added);
+  color: white;
+}
+button.success:not(.icon-btn):hover {
+  background: color-mix(in srgb, var(--git-added) 85%, black);
+}
+button.warn:not(.icon-btn) {
+  background: color-mix(in srgb, var(--warning) 20%, transparent);
+  border-color: var(--warning);
+  color: var(--warning);
+}
+button.warn:not(.icon-btn):hover {
+  background: color-mix(in srgb, var(--warning) 32%, transparent);
+}
+/* Action destructive secondaire (supprimer, abandonner) : contour rouge, sans remplissage. */
+button.danger-btn {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+  background: transparent;
+}
+button.danger-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+button:is(.danger, .success):not(.icon-btn):disabled:hover {
+  background: inherit;
+}
+
+kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.icon-btn {
+  background: none;
+  border: none;
+  padding: 0 6px;
+  color: var(--text-dim);
+  font-size: 15px;
+  line-height: 20px;
+  border-radius: 3px;
+}
+.icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}

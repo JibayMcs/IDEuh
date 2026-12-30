@@ -269,7 +269,7 @@ mod tests {
     use super::*;
     use gpui_component::try_parse_color;
 
-    const CSS: &str = include_str!("../../../src/styles/00-theme.css");
+    const CSS: &str = include_str!("web_theme.css");
 
     /// Couleurs hexadécimales d'un bloc CSS, en forme longue (`#0008` devient `#00000088`).
     fn css_colors(selector: &str) -> Vec<(String, String)> {

@@ -200,13 +200,13 @@ fn keystroke(character: char) -> Keystroke {
     }
 }
 
-/// Écrit dans le dossier temporaire un fichier Rust de 10 000 lignes tiré de `src-tauri/src`.
+/// Écrit dans le dossier temporaire un fichier Rust de 10 000 lignes tiré de `crates/ideuh-core/src`.
 /// La mesure ne l'enregistre jamais.
 fn generate() -> anyhow::Result<PathBuf> {
-    let sources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src-tauri/src");
+    let sources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../crates/ideuh-core/src");
     anyhow::ensure!(
         sources.is_dir(),
-        "banc de frappe : le dossier {} est absent (le banc lit les sources de src-tauri, \
+        "banc de frappe : le dossier {} est absent (le banc lit les sources du cœur, \
          relancer depuis un dépôt complet)",
         sources.display()
     );
