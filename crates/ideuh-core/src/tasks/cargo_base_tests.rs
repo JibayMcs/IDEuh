@@ -25,8 +25,26 @@ fn commit(dir: &Path) {
     }
 }
 
+type Snapshot = BTreeMap<PathBuf, (std::time::SystemTime, Vec<u8>)>;
+
+/// Fichiers ajoutés, retirés ou modifiés, avec ce qui a changé.
+fn changes(before: &Snapshot, after: &Snapshot) -> Vec<String> {
+    let files: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    let change = |file: &PathBuf| {
+        let what = match (before.get(file), after.get(file)) {
+            (None, _) => "ajouté",
+            (_, None) => "retiré",
+            (Some(a), Some(b)) if a.1 != b.1 => "contenu",
+            (Some(a), Some(b)) if a.0 != b.0 => "date",
+            _ => return None,
+        };
+        Some(format!("{what} : {}", file.slash()))
+    };
+    files.into_iter().filter_map(change).collect()
+}
+
 /// Contenu et date de tous les fichiers d'un dossier.
-fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (std::time::SystemTime, Vec<u8>)> {
+fn snapshot(dir: &Path) -> Snapshot {
     let mut found = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -35,7 +53,9 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (std::time::SystemTime, Vec<u8>)> {
             if path.is_dir() {
                 stack.push(path);
             } else {
-                let at = e.metadata().unwrap().modified().unwrap();
+                // Pas `e.metadata()` : sous Windows, elle vient du dossier, où la date d'un fichier
+                // changée par un autre de ses liens n'est pas à jour.
+                let at = std::fs::metadata(&path).unwrap().modified().unwrap();
                 found.insert(path.clone(), (at, std::fs::read(&path).unwrap()));
             }
         }
@@ -213,15 +233,16 @@ fn seeded_worktrees_build_right_without_rebuilding_dependencies_nor_leaking() {
     let (out, log) = p.run(&b, &[]);
     assert_eq!(out, "b1 o1 []");
     assert!(!log.contains("Compiling externe"), "{log}");
-    assert!(snapshot(&p.base()) == base, "la base a changé");
+    assert_eq!(changes(&base, &snapshot(&p.base())), [""; 0], "la base a changé");
 
     // Le pire cas : la dépendance elle-même est recompilée dans un worktree.
     let before = snapshot(&b.join("target"));
     let (out, log) = p.run(&a, &[("EXTERNE", "fuite")]);
     assert_eq!(out, "a1 o2 [fuite]");
     assert!(log.contains("Compiling externe"), "{log}");
-    assert!(snapshot(&p.base()) == base, "la base a changé");
-    assert!(snapshot(&b.join("target")) == before, "l'autre worktree a changé");
+    assert_eq!(changes(&base, &snapshot(&p.base())), [""; 0], "la base a changé");
+    let after = snapshot(&b.join("target"));
+    assert_eq!(changes(&before, &after), [""; 0], "l'autre worktree a changé");
     let (out, log) = p.run(&b, &[]);
     assert_eq!(out, "b1 o1 []");
     assert!(!log.contains("Compiling"), "{log}");
