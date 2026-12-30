@@ -3343,6 +3343,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "chrono",
+ "embed-resource",
  "gpui",
  "gpui-base",
  "gpui-component",

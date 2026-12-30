@@ -122,6 +122,10 @@ sys-locale = "0.3"
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"
 
+# Icône et version de l'exécutable Windows (build.rs) ; déjà tirée par gpui.
+[build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 # Contexte gpui sans affichage (`TestAppContext`).
 gpui = { version = "=0.3.0", features = ["test-support"] }

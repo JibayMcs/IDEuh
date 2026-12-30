@@ -719,6 +719,37 @@ native/packaging/linux/build-appimage.sh --binary chemin/ideuh-native --version 
   version Tauri). `StartupWMClass` est l'`app_id` de la fenêtre (`fr.jibaymcs.ideuh.native`) : les
   changer ensemble.
 
+## Installateur Windows
+
+`packaging/windows/build-installer.sh` construit `IDEuh-{version}-x64-setup.exe` avec `makensis`
+(3.09), sans Tauri ni npm : sous Git Bash sur Windows, il compile aussi l'application (runtime C++
+lié dans l'exécutable) ; ailleurs, `--binary` lui donne un exécutable déjà construit. Il ne signe
+rien.
+
+`installer.nsi` remplace l'installateur de la version Tauri : même dossier
+(`%LOCALAPPDATA%\IDEuh`, ou celui choisi), mêmes clés HKCU, mêmes raccourcis, et l'exécutable est
+installé sous le nom `ideuh.exe` (sources citées en tête du script). Il prend `/P`, `/R`, `/S`,
+`/UPDATE`, `/ARGS`, `/NS` et `/D=`. Il ne tue jamais IDEuh : il attend sa sortie, puis lui demande
+de se fermer (la [fermeture protégée](#fermeture-protégée) s'applique) ; en `/S`, il échoue. Les
+données (`fr.jibaymcs.ideuh` sous `%APPDATA%` et `%LOCALAPPDATA%`) ne partent qu'avec la case du
+désinstallateur.
+
+Essayé sous wine avec un faux exécutable : installation silencieuse, mise à jour silencieuse et
+passive, relance avec `/ARGS`, refus et acceptation de la fermeture, désinstallation avec et sans la
+case. **À essayer sous un vrai Windows** :
+
+- construire `ideuh-native.exe` : lien de la ressource (`build.rs`) avec le manifeste de gpui,
+  icône (fichier, fenêtres, barre des tâches), onglet « Détails » des propriétés, et démarrage sur
+  une machine sans redistribuable Visual C++ ;
+- mettre à jour une vraie version Tauri par son bouton : une seule entrée dans « Applications
+  installées », même dossier, raccourcis du menu Démarrer, du bureau et épinglés à la barre des
+  tâches toujours valides, icône groupée avec la fenêtre, onglets rouverts, notifications ;
+- la demande de fermeture avec un travail en cours (confirmation d'IDEuh au premier plan ou non),
+  plusieurs fenêtres, et un terminal ou un agent qui survit à l'application ;
+- l'assistant interactif (dossier, case « bureau », case « lancer »), en anglais et en français, à
+  150 % et 200 % d'échelle (placement de la case du désinstallateur) ;
+- la désinstallation depuis les Paramètres, SmartScreen et l'antivirus.
+
 ## Pas encore là
 
 - Éditeur : au-delà de 20 000 lignes ou 2 Mo, ni coloration ni plis (voir « Gros fichiers »). Le
