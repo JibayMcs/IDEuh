@@ -90,6 +90,7 @@ actions!(
         ToggleTheme,
         ShowHome,
         ShowHelp,
+        CheckUpdate,
     ]
 );
 

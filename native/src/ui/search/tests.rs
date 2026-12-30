@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use ideuh_core::assistants::AssistantRegistry;
 use ideuh_core::core::AppPaths;
@@ -18,7 +18,7 @@ use crate::app::{self, AppState, Status, Workspace};
 use crate::ui;
 use crate::ui::main_window::MainWindow;
 use crate::ui::search::SearchView;
-use crate::ui::workspace::WorkspaceView;
+use crate::ui::workspace::{View, WorkspaceView};
 
 /// Dessine et fait tourner gpui jusqu'à ce que `check` réponde.
 pub(crate) fn wait<T>(
@@ -162,10 +162,7 @@ fn replace_keeps_excluded_matches_and_unsaved_files(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("ctrl-shift-f");
     cx.run_until_parked();
-    let tools = project.main.read_with(cx, |main, _| main.tools());
-    let search = tools
-        .read_with(cx, |tools, cx| tools.search_panel(cx))
-        .expect("panneau de recherche");
+    let search = project.view.read_with(cx, |view, _| view.search().clone());
     search.update_in(cx, |search, window, cx| {
         search.set_query("alpha".into(), window, cx);
         search.toggle_replace(cx);
@@ -210,10 +207,7 @@ fn an_excluded_match_stays_excluded(cx: &mut TestAppContext) {
     let (project, cx) = open_project(cx, &[("a.txt", "é ab ab ab\nab\n")]);
     cx.simulate_keystrokes("ctrl-shift-f");
     cx.run_until_parked();
-    let tools = project.main.read_with(cx, |main, _| main.tools());
-    let search = tools
-        .read_with(cx, |tools, cx| tools.search_panel(cx))
-        .expect("panneau de recherche");
+    let search = project.view.read_with(cx, |view, _| view.search().clone());
     let look = |query: &str, replace: &str, total: usize, cx: &mut VisualTestContext| {
         search.update_in(cx, |search, window, cx| {
             search.result = None;
@@ -254,4 +248,63 @@ fn an_excluded_match_stays_excluded(cx: &mut TestAppContext) {
     look("ab", "x", 4, cx);
     replace_all(cx);
     assert_eq!(read(&project.root, "a.txt"), "é xc xc ab\nxc\n");
+}
+
+/// La requête et les résultats survivent au passage par une autre vue, et Échap rend le focus.
+#[gpui::test]
+fn the_search_is_kept_while_another_view_is_shown(cx: &mut TestAppContext) {
+    let (project, cx) = open_project(cx, &[("a.txt", "alpha\n"), ("b.txt", "beta\n")]);
+    open_in_editor(&project, "a.txt", cx);
+    let search = project.view.read_with(cx, |view, _| view.search().clone());
+    let editor = project.view.read_with(cx, |view, _| view.editor().clone());
+    let state = editor.read_with(cx, |editor, _| editor.active_state().cloned().unwrap());
+    let run = |id: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| ui::commands::run(id, window, cx));
+        cx.run_until_parked();
+    };
+    let shown = |view: View, cx: &mut VisualTestContext| {
+        project
+            .view
+            .read_with(cx, |v, cx| v.layout().read(cx).arrangement().is_shown(view))
+    };
+    let query = |cx: &mut VisualTestContext| {
+        search.read_with(cx, |search, cx| search.query.read(cx).value().to_string())
+    };
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.run_until_parked();
+    cx.simulate_input("beta");
+    wait(cx, "résultats", |cx| {
+        restart_cancelled(&search, cx);
+        search.read_with(cx, |s, _| (s.result()?.total == 1).then_some(()))
+    });
+    run("view.files", cx);
+    assert!(shown(View::Files, cx) && !shown(View::Search, cx));
+    // L'icône la rend telle quelle, même si l'éditeur a une sélection.
+    state.update(cx, |state, cx| state.set_selected_range(0..5, cx));
+    project
+        .view
+        .update_in(cx, |view, window, cx| view.toggle_search(window, cx));
+    cx.run_until_parked();
+    assert!(shown(View::Search, cx) && !shown(View::Files, cx));
+    assert_eq!(query(cx), "beta");
+    let total = search.read_with(cx, |search, _| search.result().map(|r| r.total));
+    assert_eq!(total, Some(1));
+
+    // Le raccourci, lui, prend la sélection, et ne replie jamais la vue.
+    run("search.files", cx);
+    assert!(shown(View::Search, cx));
+    assert_eq!(query(cx), "alpha");
+
+    // Échap rend le focus à l'éditeur ; la vue reste.
+    let in_editor = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| editor.focus_handle(cx).contains_focused(window, cx))
+    };
+    editor.update_in(cx, |editor, window, cx| {
+        editor.focus_handle(cx).focus(window, cx)
+    });
+    run("search.files", cx);
+    assert!(!in_editor(cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(in_editor(cx) && shown(View::Search, cx));
 }

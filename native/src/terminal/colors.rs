@@ -145,10 +145,10 @@ mod tests {
         assert_eq!(default_rgb(255, &LIGHT), 0xeeeeee);
     }
 
-    /// Les couleurs sont celles de xterm dans la version Tauri.
+    /// Les couleurs sont celles de xterm dans la version Tauri (copie dans `web_palettes.txt`).
     #[test]
     fn palettes_are_those_of_the_web_version() {
-        const SOURCE: &str = include_str!("../../../src/components/Terminal.tsx");
+        const SOURCE: &str = include_str!("web_palettes.txt");
         const NAMES: [&str; 8] = [
             "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
         ];

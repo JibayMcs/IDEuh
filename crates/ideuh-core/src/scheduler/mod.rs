@@ -23,12 +23,15 @@ use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::orchestrator::{Graph, GraphNode, GraphStatus, LockMode, NodeKind, NodeState, load_graph, validate};
 use crate::settings::Settings;
-use crate::tasks::{open_db, sql};
+use crate::tasks::{atomic, open_db, patient, sql};
 
 /// Nombre de nœuds touchés par le même échec d'environnement qui met le graphe en pause.
 const ENV_PAUSE_NODES: usize = 2;
 
 const TICK: Duration = Duration::from_secs(2);
+/// Base occupée à chaque passage pendant ce temps : ce n'est plus un verrou passager, le graphe est
+/// mis en pause avec l'erreur.
+const BUSY_LIMIT: Duration = Duration::from_secs(600);
 /// Contrôle du budget disque pendant un graphe.
 const BUDGET_EVERY: Duration = Duration::from_secs(120);
 /// Début du message d'un graphe dont le projet dépasse son budget disque.
@@ -70,9 +73,17 @@ pub struct Runner {
     budget_checking: AtomicBool,
     /// Le dépassement du budget est déjà signalé (une alerte par dépassement).
     budget_alerted: AtomicBool,
+    /// Début d'une suite ininterrompue de passages remis parce que la base est occupée
+    /// ([`unless_busy`]).
+    busy_since: Mutex<Option<Instant>>,
 }
 
 impl Runner {
+    /// Passage de l'ordonnanceur mené au bout : la base n'est plus occupée.
+    fn pass_done(&self) {
+        *self.busy_since.lock().unwrap() = None;
+    }
+
     /// Le nœud passe à `state`. Appelé avant l'écriture en base : qui lit un état d'arrivée voit
     /// aussi que le fil se termine.
     fn entering(&self, node: &str, state: NodeState) {
@@ -306,12 +317,14 @@ pub(crate) fn set_state(
     state: NodeState,
     message: Option<&str>,
 ) -> Result<()> {
-    db.execute(
-        "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
-        params![state, message, graph, node],
-    )
-    .map_err(sql)?;
-    log_event(db, graph, Some(node), state.as_str(), message.unwrap_or(""))
+    atomic(db, |db| {
+        db.execute(
+            "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
+            params![state, message, graph, node],
+        )
+        .map_err(sql)?;
+        log_event(db, graph, Some(node), state.as_str(), message.unwrap_or(""))
+    })
 }
 
 /// Prévient l'interface qu'un graphe a changé (elle le recharge).
@@ -468,6 +481,7 @@ impl Ctx {
     fn stop_paused(&self, stopping: Stopping, message: String) {
         let (root, id) = (self.root.clone(), self.graph);
         std::thread::spawn(move || {
+            let _patient = patient();
             let Ok(db) = open_db(&root) else { return };
             if !stop_halted(&db, stopping, VERIFY_STOP_WAIT) {
                 let unconfirmed = format!("{message} {UNCONFIRMED_NOTE}");
@@ -544,12 +558,14 @@ fn log_event(db: &Connection, graph: i64, node: Option<&str>, kind: &str, text: 
 }
 
 fn set_status(db: &Connection, graph: i64, status: GraphStatus, message: Option<&str>) -> Result<()> {
-    db.execute(
-        "UPDATE graphs SET status = ?1, message = ?2 WHERE id = ?3",
-        params![status, message, graph],
-    )
-    .map_err(sql)?;
-    log_event(db, graph, None, status.as_str(), message.unwrap_or(""))
+    atomic(db, |db| {
+        db.execute(
+            "UPDATE graphs SET status = ?1, message = ?2 WHERE id = ?3",
+            params![status, message, graph],
+        )
+        .map_err(sql)?;
+        log_event(db, graph, None, status.as_str(), message.unwrap_or(""))
+    })
 }
 
 /// [`set_status`], seulement si le graphe est encore dans l'état `from`. Renvoie `false` sinon :
@@ -561,17 +577,19 @@ fn switch_status(
     to: GraphStatus,
     message: Option<&str>,
 ) -> Result<bool> {
-    let changed = db
-        .execute(
-            "UPDATE graphs SET status = ?1, message = ?2 WHERE id = ?3 AND status = ?4",
-            params![to, message, graph, from],
-        )
-        .map_err(sql)?;
-    if changed == 0 {
-        return Ok(false);
-    }
-    log_event(db, graph, None, to.as_str(), message.unwrap_or(""))?;
-    Ok(true)
+    atomic(db, |db| {
+        let changed = db
+            .execute(
+                "UPDATE graphs SET status = ?1, message = ?2 WHERE id = ?3 AND status = ?4",
+                params![to, message, graph, from],
+            )
+            .map_err(sql)?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        log_event(db, graph, None, to.as_str(), message.unwrap_or(""))?;
+        Ok(true)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -916,6 +934,7 @@ pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<(
         .spawn(move || {
             if let Err(e) = schedule(&ctx) {
                 eprintln!("[ideuh] graphe {} : {e}", ctx.graph);
+                let _patient = patient();
                 if let Ok(db) = ctx.db() {
                     let _ = set_status(&db, ctx.graph, GraphStatus::Paused, Some(&e.to_string()));
                 }
@@ -937,6 +956,7 @@ fn watch_budget(ctx: &Ctx) {
     }
     let ctx = ctx.clone();
     std::thread::spawn(move || {
+        let _patient = patient();
         if let Some(_lease) = crate::lease::pin(&ctx.root)
             && let Err(e) = check_budget(&ctx, limit)
         {
@@ -1042,22 +1062,35 @@ fn schedule(ctx: &Ctx) -> Result<()> {
                 pause_point::announce(ctx, reached);
                 return Ok(());
             }
-            Next::Again => continue,
+            Next::Again => {
+                ctx.runner.pass_done();
+                continue;
+            }
             Next::Go(graph) => graph,
         };
         // Hors du plan : la lecture d'un quota peut durer.
-        if check_quota(ctx, &graph, &mut last_quota)? {
+        let Some(resumed) = unless_busy(ctx, check_quota(ctx, &graph, &mut last_quota))? else {
+            // Rien n'est écrit : le quota est à relire au prochain passage, pas dans deux minutes, et
+            // rien ne part entre-temps.
+            last_quota = None;
+            std::thread::sleep(TICK);
+            continue;
+        };
+        if resumed {
+            ctx.runner.pass_done();
             // Quota repassé sous le seuil : relire d'abord, pour qu'une pause de point en attente
             // se pose avant tout lancement (le plan ne l'a pas posée pendant la pause de quota).
             continue;
         }
         if ctx.runner.quota_paused.load(Ordering::SeqCst) {
-            let db = ctx.db()?;
-            for n in graph.nodes.iter().filter(|n| n.state == NodeState::Ready) {
-                note_wait(ctx, &db, n, "en attente : quota");
+            if let Some(db) = unless_busy(ctx, ctx.db())? {
+                for n in graph.nodes.iter().filter(|n| n.state == NodeState::Ready) {
+                    note_wait(ctx, &db, n, "en attente : quota");
+                }
+                ctx.runner.pass_done();
             }
-        } else {
-            unless_busy(ctx, with_plan(&ctx.root, ctx.graph, || launch(ctx)))?;
+        } else if unless_busy(ctx, with_plan(&ctx.root, ctx.graph, || launch(ctx)))?.is_some() {
+            ctx.runner.pass_done();
         }
         std::thread::sleep(TICK);
     }
@@ -1065,10 +1098,20 @@ fn schedule(ctx: &Ctx) -> Result<()> {
 
 /// Résultat d'un passage de l'ordonnanceur ; `None` si la base était occupée par une autre écriture
 /// ([`Error::is_busy`]) : le passage est à refaire au suivant, le graphe n'est pas mis en pause pour si peu.
+/// Pas sans limite : sans un passage complet ([`Runner::pass_done`]) pendant [`BUSY_LIMIT`], l'erreur
+/// est rendue.
+///
+/// L'ordonnanceur garde le délai court ([`crate::tasks::BUSY_WAIT`]) : il attend sous le plan, dont
+/// les commandes de l'interface ont besoin.
 fn unless_busy<T>(ctx: &Ctx, pass: Result<T>) -> Result<Option<T>> {
     match pass {
         Ok(v) => Ok(Some(v)),
         Err(e) if e.is_busy() => {
+            let mut since = ctx.runner.busy_since.lock().unwrap();
+            if since.get_or_insert_with(Instant::now).elapsed() > BUSY_LIMIT {
+                *since = None;
+                return Err(e);
+            }
             eprintln!("[ideuh] graphe {} : base occupée, passage remis au suivant", ctx.graph);
             Ok(None)
         }
@@ -1255,6 +1298,8 @@ fn spawn_node(ctx: &Ctx, node: String) {
     let _ = std::thread::Builder::new()
         .name(format!("noeud-{node}"))
         .spawn(move || {
+            // Un verrou passager de la base ne met pas le nœud en attente d'une décision.
+            let _patient = patient();
             let result = run_node(&ctx, &node);
             let taken = ctx.runner.taken.lock().unwrap().remove(&node);
             let stopped = ctx.runner.stopped.lock().unwrap().remove(&node);
@@ -1612,6 +1657,7 @@ fn settle_stop(root: &Path, id: i64, status: GraphStatus, integration: bool, unc
     let lease = crate::lease::pin(&root);
     std::thread::spawn(move || {
         let _lease = lease;
+        let _patient = patient();
         #[cfg(test)]
         let _settled = Settled(root.clone(), id);
         let Ok(db) = open_db(&root) else { return };
@@ -1733,6 +1779,7 @@ fn stop_halted(db: &Connection, stopping: Stopping, wait: Duration) -> bool {
         let id = *id;
         // Bail retenu tant que ce fil écrit ; aucun : une autre instance pilote le projet.
         let Some(_lease) = lease else { return };
+        let _patient = patient();
         let t0 = Instant::now();
         while !runner.active.lock().unwrap().is_empty() && t0.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(200));
@@ -2219,6 +2266,7 @@ pub(crate) fn end_integration(
 fn follow_integration(core: Core, root: PathBuf, id: i64, node: String) {
     std::thread::spawn(move || {
         use crate::integration::ItemStatus;
+        let _patient = patient();
         let end = |state: NodeState, message: Option<String>| end_integration(&root, id, &node, state, message);
         let run = || -> Result<()> {
             loop {
@@ -3271,6 +3319,40 @@ mod tests {
         crate::test_util::remove_dir(root.parent().unwrap());
     }
 
+    /// Verrou d'écriture tenu plus longtemps que l'attente d'une commande (disque saturé : une
+    /// écriture garde le verrou pendant ses `fsync`) au moment où un nœud écrit sa fin : le nœud
+    /// l'attend et le graphe va au bout, sans décision à prendre.
+    #[test]
+    fn a_node_outlasts_a_lock_held_longer_than_the_command_wait() {
+        let nodes = [
+            small_node("p", NodeKind::Shell, Some("sleep 1"), &[]),
+            small_node("n", NodeKind::Notify, None, &["p"]),
+        ];
+        let (root, id, core, _recorder) = project_with_core("node-busy", &nodes);
+        start(&core, &root, id, &Settings::default()).unwrap();
+        assert!(wait_until(|| node_row(&root, id, "p").0 == "running"));
+        let writer = open_db(&root).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // La commande finit pendant ce temps, et sa première écriture dépasse le délai court.
+        std::thread::sleep(crate::tasks::BUSY_WAIT + Duration::from_secs(3));
+        writer.execute_batch("ROLLBACK").unwrap();
+        let status = || load_graph(&open_db(&root).unwrap(), id).unwrap().status;
+        assert!(
+            wait_until(|| status() == GraphStatus::Done && existing_runner(&root, id).is_none()),
+            "{:?} {:?}",
+            status(),
+            node_row(&root, id, "p")
+        );
+        let blocked: i64 = writer
+            .query_row("SELECT count(*) FROM graph_events WHERE kind = 'blocked'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(blocked, 0);
+        drop(writer);
+        crate::test_util::remove_dir(root.parent().unwrap());
+    }
+
     /// La lecture du quota a duré : une annulation ou une pause manuelle survenue entre-temps garde
     /// son état et son message.
     #[test]
@@ -3456,6 +3538,24 @@ mod tests {
         // Toute autre erreur reste une erreur.
         assert!(unless_busy::<()>(&ctx, Err(Error::msg("graphe introuvable"))).is_err());
         assert!(unless_busy::<()>(&ctx, Err(Error::msg("database is locked"))).is_err());
+        // Occupée sans interruption au-delà de la limite : l'erreur est rendue.
+        let busy = || {
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let refused = db.execute("DELETE FROM graph_events", []).map_err(sql);
+            writer.execute_batch("ROLLBACK").unwrap();
+            refused
+        };
+        let since = |ago: Duration| *ctx.runner.busy_since.lock().unwrap() = Instant::now().checked_sub(ago);
+        since(BUSY_LIMIT / 2);
+        assert!(unless_busy(&ctx, busy()).unwrap().is_none());
+        since(BUSY_LIMIT + Duration::from_secs(1));
+        assert!(unless_busy(&ctx, busy()).is_err());
+        // Une étape réussie ne suffit pas (une lecture passe toujours), un passage complet si.
+        since(BUSY_LIMIT / 2);
+        unless_busy(&ctx, Ok(())).unwrap();
+        assert!(ctx.runner.busy_since.lock().unwrap().is_some());
+        ctx.runner.pass_done();
+        assert!(ctx.runner.busy_since.lock().unwrap().is_none());
         drop((db, writer));
         crate::test_util::remove_dir(root.parent().unwrap());
     }
@@ -4558,9 +4658,11 @@ mod tests {
             .unwrap()
         };
         start(&core, &root, id, &settings).unwrap();
+        // Au-delà de `MemoryHigh`, le noyau freine l'agent avant que `MemoryMax` ne le tue : de 20 à 60 s
+        // selon la charge de la machine.
         let t0 = Instant::now();
         while (node("gourmand").0 != NodeState::Blocked || node("sobre").0 != NodeState::Merged)
-            && t0.elapsed() < Duration::from_secs(60)
+            && t0.elapsed() < Duration::from_secs(240)
         {
             std::thread::sleep(Duration::from_millis(100));
         }

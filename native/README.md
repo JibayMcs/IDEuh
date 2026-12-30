@@ -32,6 +32,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/instance.rs`    | instance unique                                                           |
 | `src/app/host.rs`        | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
 | `src/app/closing.rs`     | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
+| `src/app/updates.rs`     | mises à jour : configuration, installation, redémarrage                   |
 | `src/app/state.rs`       | `AppState` et `Workspace` : onglets, projets, distribution des événements |
 | `src/app/commands/`      | registre des commandes, raccourcis, recherche floue                       |
 | `src/app/layout.rs`      | disposition des panneaux : lecture au démarrage, écriture différée        |
@@ -46,6 +47,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/activity_bar.rs` | barre d'activité : une icône par vue, accueil et aide                     |
 | `src/ui/help.rs`         | aide : raccourcis en vigueur, accès à la palette et aux préférences       |
 | `src/ui/close/`          | boîte de la fermeture refusée                                             |
+| `src/ui/confirm.rs`      | rendu des `window.prompt` (confirmations du cœur) : clavier, action rouge |
 | `src/ui/tabs/`           | onglets de projet et leur indicateur d'activité (`activity`)              |
 | `src/ui/titlebar.rs`     | barre de titre : onglets, Commandes, bypass, zones, thème, réglages       |
 | `src/ui/statusbar/`      | barre d'état ; `fit` : ce qui tient, `quotas` : résumé et détail          |
@@ -113,6 +115,10 @@ compris. Si quelque chose tourne, rien ne se ferme : aller à l'onglet, mettre e
 (la fermeture attend que plus rien ne tourne), ou forcer après confirmation. Une nouvelle façon de
 quitter doit passer par `request_close`, jamais par `cx.quit()`.
 
+Le redémarrage après une mise à jour (`CloseTarget::Restart`) suit le même chemin et demande en plus
+l'accord avant d'arrêter ce qui tourne dans les terminaux. La nouvelle version n'est lancée qu'à la fin
+de `app::run`, services arrêtés ; elle attend le verrou de l'instance unique, rendu avec le processus.
+
 ## Projet de démonstration
 
 `ideuh-native-demo` prépare, dans un dossier neuf, de quoi revoir l'interface et refaire les mêmes
@@ -165,8 +171,11 @@ MCP) et les quotas communs (`ui::conversations::usage`), qui ont leurs propres m
 réglages ne gardent que les quotas et la machine. Une mesure manquante s'écrit, elle ne vaut jamais
 zéro ; sans serveur prêt, les compteurs montrent un tiret. Le coût suit `appearance.show_costs`, la
 machine `appearance.show_system`. Quand la place manque, `fit` envoie la machine, le coût puis MCP
-dans le menu de débordement, et retire enfin les jauges des quotas, jamais leur pourcentage. Un
-élément dont le détail est ouvert reste dans la barre : c'est lui qui le porte.
+dans le menu de débordement, et retire enfin les jauges des quotas, jamais leur pourcentage, puis le
+langage du fichier. La branche et le serveur se tronquent. Un assistant qui n'est pas installé n'est que
+dans le détail des quotas. C'est la seule barre d'état : l'éditeur n'en a pas, il donne la position du
+curseur par `EditorView::caret`. Un clic sur un compteur affiche sa vue (`WorkspaceView::show`), sans
+jamais la replier. Un élément dont le détail est ouvert reste dans la barre : c'est lui qui le porte.
 
 ## Ajouter
 
@@ -632,7 +641,7 @@ Les textes sont ceux de `locales/<langue>/<domaine>.json`, à la racine du dép�
 version Tauri** : réutiliser une clé existante quand le texte est le même ; un texte propre au natif
 va dans `native.json`. La même clé dans `fr` et `en`, puis `t("domaine.cle")`,
 `t_with("domaine.cle", &[("nom", valeur)])` pour un texte contenant `{nom}`, ou `t_count` pour un
-pluriel (`<clé>_one` / `<clé>_other`). `npm run i18n:check` vérifie les deux interfaces. Aucun texte
+pluriel (`<clé>_one` / `<clé>_other`). Le test `crates/ideuh-core/tests/i18n.rs` vérifie les deux langues et les clés utilisées. Aucun texte
 affiché en dur dans une vue.
 
 Le chargement, le repli (français, puis anglais, puis la clé), l'interpolation et les pluriels sont
@@ -679,6 +688,80 @@ sont à part : celles de JetBrains, `assets/icons/files/`, comme la version Taur
 
 Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIME_DIR` temporaires.
 
+## AppImage (Linux)
+
+`packaging/linux/build-appimage.sh` construit `IDEuh-{version}-x86_64.AppImage`, sans Tauri ni npm :
+
+```sh
+native/packaging/linux/build-appimage.sh                      # construit en release puis emballe
+native/packaging/linux/build-appimage.sh --binary chemin/ideuh-native --version 1.0.0 --output dist
+```
+
+- **Sortie** : `native/target/appimage/` par défaut. La version vient de `native/Cargo.toml` (un test la
+  vérifie égale à celle de la version Tauri).
+- **À installer** : la toolchain et les paquets du job `native` de la CI (`.github/workflows/ci.yml`),
+  plus `curl` et `file`. Ni FUSE, ni appimagetool.
+- **Outils** (appimagetool, runtime, patchelf) : versions et empreintes sha256 en tête du script,
+  téléchargés dans `~/.cache/ideuh-appimage` (ou `IDEUH_APPIMAGE_CACHE`), jamais dans le dépôt, et
+  revérifiés à chaque usage.
+- **Compatibilité** : l'AppImage demande au moins la glibc de la machine qui a construit le binaire
+  (le script l'affiche). Une version publiée se construit sur Ubuntu 22.04.
+- **Signature** : aucune ici. La signature `.sig` de la mise à jour se fait après, sur le fichier
+  produit, par `scripts/sign-release.sh` (voir [Publication](#publication)). La clé du serveur de mises à jour (`IDEUH_UPDATE_KEY`) est lue à la compilation.
+- **Bibliothèques** : seulement libxkbcommon, libxkbcommon-x11 et libxcb-xkb. glibc, pilotes
+  graphiques, libvulkan, X11, Wayland et fontconfig sont ceux du système ; ni WebKit ni GStreamer.
+  Une dépendance nouvelle arrête la construction : la classer dans `from_system` ou `to_bundle`.
+  `ldd` ne voit pas les bibliothèques ouvertes à l'exécution (libvulkan, Wayland).
+- **Environnement** : `AppRun` est un lien vers le binaire, qui trouve ses bibliothèques par RPATH ;
+  l'AppImage ne pose aucun `LD_LIBRARY_PATH`. Le runtime pose `APPIMAGE` (le fichier à remplacer lors
+  d'une mise à jour), `APPDIR`, `ARGV0` et `OWD`, que `process::child_env` du cœur retire des
+  terminaux, de git et des agents. Tout nouveau lancement de processus doit passer par lui.
+- **Entrée de menu** : `fr.jibaymcs.ideuh.desktop` et les icônes de `packaging/icons` (reprises de la
+  version Tauri). `StartupWMClass` est l'`app_id` de la fenêtre (`fr.jibaymcs.ideuh.native`) : les
+  changer ensemble.
+
+## Installateur Windows
+
+`packaging/windows/build-installer.sh` construit `IDEuh-{version}-x64-setup.exe` avec `makensis`
+(3.09), sans Tauri ni npm : sous Git Bash sur Windows, il compile aussi l'application (runtime C++
+lié dans l'exécutable) ; ailleurs, `--binary` lui donne un exécutable déjà construit. Il ne signe
+rien.
+
+`installer.nsi` remplace l'installateur de la version Tauri : même dossier
+(`%LOCALAPPDATA%\IDEuh`, ou celui choisi), mêmes clés HKCU, mêmes raccourcis, et l'exécutable est
+installé sous le nom `ideuh.exe` (sources citées en tête du script). Il prend `/P`, `/R`, `/S`,
+`/UPDATE`, `/ARGS`, `/NS` et `/D=`. Il ne tue jamais IDEuh : il attend sa sortie, puis lui demande
+de se fermer (la [fermeture protégée](#fermeture-protégée) s'applique) ; en `/S`, il échoue. Les
+données (`fr.jibaymcs.ideuh` sous `%APPDATA%` et `%LOCALAPPDATA%`) ne partent qu'avec la case du
+désinstallateur.
+
+Essayé sous wine avec un faux exécutable : installation silencieuse, mise à jour silencieuse et
+passive, relance avec `/ARGS`, refus et acceptation de la fermeture, désinstallation avec et sans la
+case. **À essayer sous un vrai Windows** :
+
+- construire `ideuh-native.exe` : lien de la ressource (`build.rs`) avec le manifeste de gpui,
+  icône (fichier, fenêtres, barre des tâches), onglet « Détails » des propriétés, et démarrage sur
+  une machine sans redistribuable Visual C++ ;
+- mettre à jour une vraie version Tauri par son bouton : une seule entrée dans « Applications
+  installées », même dossier, raccourcis du menu Démarrer, du bureau et épinglés à la barre des
+  tâches toujours valides, icône groupée avec la fenêtre, onglets rouverts, notifications ;
+- la demande de fermeture avec un travail en cours (confirmation d'IDEuh au premier plan ou non),
+  plusieurs fenêtres, et un terminal ou un agent qui survit à l'application ;
+- l'assistant interactif (dossier, case « bureau », case « lancer »), en anglais et en français, à
+  150 % et 200 % d'échelle (placement de la case du désinstallateur) ;
+- la désinstallation depuis les Paramètres, SmartScreen et l'antivirus.
+
+## Publication
+
+`scripts/release.sh X.Y.Z` (ou `X.Y.Z-beta.N`) puis `git push --follow-tags` : la CI
+(`.github/workflows/release.yml`) lance les deux scripts ci-dessus, signe leurs fichiers et publie la
+release une fois complète (voir le README de la racine).
+
+`scripts/sign-release.sh --version X.Y.Z FICHIER...` écrit `FICHIER.sig` (Linux x86_64), avec
+`TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` dans l'environnement. Pour un
+essai, **une clé jetable**, jamais celle des releases : `tauri signer generate -w /tmp/essai/cle`,
+puis `IDEUH_UPDATE_PUBKEY="$(cat /tmp/essai/cle.pub)"` à la place de la clé de l'application.
+
 ## Pas encore là
 
 - Éditeur : au-delà de 20 000 lignes ou 2 Mo, ni coloration ni plis (voir « Gros fichiers »). Le
@@ -695,8 +778,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
   fil d'exécution.
 - Explorateur : les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) :
   replier puis déplier les relit.
-- Événements du cœur reçus mais ignorés : `update:available` (la recherche n'est pas lancée) et
-  `web:changed` (pas de pages web ici).
+- Événement du cœur reçu mais ignoré : `web:changed` (pas de pages web ici).
 - Symboles : ceux des serveurs de langage ne complètent pas l'index, et le plan du fichier vient
   toujours de tree-sitter.
 - Serveurs de langage : CodeLens, références, occurrences surlignées et choix entre plusieurs
@@ -705,7 +787,6 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 - Médias : pas de lecture vidéo, audio ou PDF dans la fenêtre (l'application du système les ouvre).
 - Panneau de nœud : suivi en direct de l'agent, anciens messages de la conversation,
   et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
-- Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
   passe pas par la fenêtre et n'est pas protégée.
 - Dialogue d'enregistrement : gpui ne permet ni titre ni filtre par type de fichier.

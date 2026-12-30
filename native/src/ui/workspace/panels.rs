@@ -1,4 +1,4 @@
-//! Volets du dock d'un projet : l'explorateur, les modifications Git, l'historique, les tâches, l'éditeur, les conversations, les terminaux, les problèmes et le débogage.
+//! Volets du dock d'un projet : l'explorateur, la recherche, les modifications Git, l'historique, les tâches, l'éditeur, les conversations, les terminaux, les problèmes et le débogage.
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -18,6 +18,7 @@ use super::super::graph::tabs::{CenterTabs, OpenGraph};
 use super::super::i18n::{t, t_with};
 use super::super::main_window::project_name;
 use super::super::problems::ProblemsView;
+use super::super::search::SearchView;
 use super::super::tasks::{ShowChanges, TasksView};
 use super::super::terminal::{Reveal, TerminalsPanel};
 use super::arrangement::View;
@@ -198,6 +199,8 @@ pub struct Views {
     pub explorer: Entity<ExplorerView>,
     pub editor: Entity<EditorView>,
     pub center: Entity<CenterTabs>,
+    pub search: Entity<SearchView>,
+    pub problems: Entity<ProblemsView>,
     pub changes: Entity<ChangesView>,
     pub tasks: Entity<TasksView>,
     pub conversations: Entity<ConversationsView>,
@@ -212,6 +215,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let editor = cx.new(|cx| EditorView::new(workspace.clone(), window, cx));
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
+    let search = cx.new(|cx| SearchView::new(workspace.clone(), editor.clone(), window, cx));
     let changes = cx.new(|cx| ChangesView::new(workspace.clone(), editor.clone(), window, cx));
     editor.update(cx, |editor, _| editor.set_changes(changes.downgrade()));
     {
@@ -251,19 +255,23 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let panels: Panels = [
         panel_handle(center),
         panel_handle(explorer.clone()),
+        panel_handle(search.clone()),
         panel_handle(changes.clone()),
         panel_handle(history.clone()),
         panel_handle(tasks.clone()),
         panel_handle(conversations.clone()),
         panel_handle(terminals.clone()),
-        panel_handle(problems),
+        panel_handle(problems.clone()),
         panel_handle(debug.clone()),
     ]
     .into_iter()
     .filter_map(|panel| Some((View::from_panel(panel.panel_name(cx))?, panel)))
     .collect();
     let layout = cx.new(|cx| Layout::new(area.clone(), panels, window, cx));
-    tabs.update(cx, |tabs, cx| tabs.follow_zoom(&area, cx));
+    tabs.update(cx, |tabs, cx| {
+        tabs.follow_zoom(&area, cx);
+        tabs.follow_session(&changes, &history, window, cx);
+    });
     show_commits(&layout, &history, cx);
     reveal_requested::<_, Reveal>(&layout, &terminals, View::Terminal, window, cx);
     reveal_requested::<_, ShowPanel>(&layout, &debug, View::Debug, window, cx);
@@ -284,6 +292,8 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         explorer,
         editor,
         center: tabs,
+        search,
+        problems,
         changes,
         tasks,
         conversations,

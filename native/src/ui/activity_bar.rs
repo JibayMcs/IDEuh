@@ -14,7 +14,6 @@ use ideuh_core::graph_model::tab_status::GraphTabState;
 use super::commands::{Shortcuts, run};
 use super::i18n::{t, t_with};
 use super::icons::IconName;
-use super::palette::tools::Tools;
 use super::style::{Frame, SPACE_SM, SPACE_XS};
 use super::tasks::TasksView;
 use super::workspace::{View, WorkspaceView};
@@ -22,8 +21,14 @@ use crate::theme::{color, roles};
 
 const BUTTON: f32 = 38.;
 
-/// Vues toujours proposées, dans l'ordre ; la recherche se place après la première.
-const VIEWS: [View; 4] = [View::Files, View::Changes, View::History, View::Tasks];
+/// Vues toujours proposées, dans l'ordre.
+const VIEWS: [View; 5] = [
+    View::Files,
+    View::Search,
+    View::Changes,
+    View::History,
+    View::Tasks,
+];
 /// Vues du bas : proposées ici quand elles ont été glissées sur un côté, où elles n'ont pas
 /// d'onglet.
 const MOVABLE: [View; 3] = [View::Terminal, View::Problems, View::Debug];
@@ -61,6 +66,7 @@ impl Item {
             .when(self.selected, |item| {
                 item.child(
                     div()
+                        .debug_selector(move || format!("activite-active-{}", self.id))
                         .absolute()
                         .left_0()
                         .top(px(6.))
@@ -100,7 +106,13 @@ impl Item {
 }
 
 /// Bouton d'une vue : elle s'affiche, ou se replie si elle est déjà à l'écran.
-fn view_item(view: View, project: &WorkspaceView, shortcuts: &Shortcuts, cx: &App) -> AnyElement {
+fn view_item(
+    view: View,
+    entity: &Entity<WorkspaceView>,
+    shortcuts: &Shortcuts,
+    cx: &App,
+) -> AnyElement {
+    let project = entity.read(cx);
     let attention = view == View::Tasks && decision(project.tasks().read(cx));
     let label = match attention {
         true => t_with("native.frame.decision", &[("name", &view.label())]),
@@ -113,7 +125,13 @@ fn view_item(view: View, project: &WorkspaceView, shortcuts: &Shortcuts, cx: &Ap
         selected: project.layout().read(cx).arrangement().is_shown(view),
         attention,
     };
-    item.draw(move |window, cx| run(view.command(), window, cx), cx)
+    let project = entity.clone();
+    let click = move |window: &mut Window, cx: &mut App| match view {
+        // Sa commande prend la sélection de l'éditeur : ici, la recherche revient telle quelle.
+        View::Search => project.update(cx, |project, cx| project.toggle_search(window, cx)),
+        _ => run(view.command(), window, cx),
+    };
+    item.draw(click, cx)
 }
 
 /// Bouton d'une commande qui n'a pas d'état.
@@ -137,38 +155,16 @@ fn command_item(
 /// `project` : celui à l'écran.
 pub fn activity_bar(
     project: &Entity<WorkspaceView>,
-    tools: &Entity<Tools>,
     frame: Frame,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let shortcuts = Shortcuts::now(cx);
-    let project = project.read(cx);
-    let arrangement = project.layout().read(cx).arrangement();
+    let arrangement = project.read(cx).layout().read(cx).arrangement();
     let beside = |view: &View| {
         let place = arrangement.place(*view);
         matches!(place, Some(DockPlacement::Left | DockPlacement::Right))
     };
-    let searching = tools.read(cx).search_panel(cx).is_some();
-    let search = Item {
-        id: "search.files",
-        icon: IconName::Search,
-        hint: shortcuts.hint(t("common.views.search"), "search.files"),
-        selected: searching,
-        attention: false,
-    };
-    let tools = tools.clone();
-    let search = search.draw(
-        move |window, cx| match searching {
-            true => tools.update(cx, |tools, cx| tools.hide_search(window, cx)),
-            false => run("search.files", window, cx),
-        },
-        cx,
-    );
-    let mut views: Vec<_> = VIEWS
-        .into_iter()
-        .map(|view| view_item(view, project, &shortcuts, cx))
-        .collect();
-    views.insert(1, search);
+    let views = VIEWS.map(|view| view_item(view, project, &shortcuts, cx));
     let moved = MOVABLE.into_iter().filter(beside);
     v_flex()
         .id("barre-activite")

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use gpui::{
     AnyView, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window, div, px,
+    ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window, div,
 };
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, WindowExt};
@@ -18,7 +18,7 @@ use ideuh_core::sysmon::NodeUsage;
 use super::activity_bar::activity_bar;
 use super::ask::{self, AskView};
 use super::close;
-use super::commands::{NextProject, PreviousProject, ZoomCenter};
+use super::commands::{CheckUpdate, NextProject, PreviousProject, ZoomCenter};
 use super::debug;
 use super::home::HomeView;
 use super::i18n::t_with;
@@ -50,7 +50,7 @@ pub struct MainWindow {
     tab_revealed: Option<WorkspaceId>,
     /// Boîte des questions du cœur.
     ask: Entity<AskView>,
-    /// Palette et recherche.
+    /// Palette.
     tools: Entity<Tools>,
     /// Panneau des réglages, le temps qu'il est affiché.
     settings: Option<Entity<SettingsView>>,
@@ -363,15 +363,15 @@ impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content(window, cx);
         self.reveal_tab(cx);
-        // Réglages affichés : le projet est caché, ses commandes et sa recherche avec lui.
+        // Réglages affichés : le projet est caché, ses commandes avec lui.
         let settings_shown = self.settings.is_some();
         let project = (!self.home_shown && !settings_shown)
             .then(|| self.projects.get(&self.state.read(cx).tabs().active))
             .flatten();
-        let search = (!settings_shown)
-            .then(|| self.tools.read(cx).search_panel(cx))
-            .flatten();
-        let root = tools::listen(div(), &self.tools, project, cx);
+        let status = self.status.clone();
+        let root = tools::listen(div(), &self.tools, project, cx).on_action(
+            move |_: &CheckUpdate, _, cx| status.update(cx, |status, cx| status.check_update(cx)),
+        );
         let root = match project {
             Some(project) => {
                 let project = project.read(cx);
@@ -416,10 +416,7 @@ impl Render for MainWindow {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .children(project.map(|project| activity_bar(project, &self.tools, frame, cx)))
-                    .children(
-                        search.map(|search| div().flex_none().w(px(360.)).h_full().child(search)),
-                    )
+                    .children(project.map(|project| activity_bar(project, frame, cx)))
                     .child(
                         div()
                             .flex_1()

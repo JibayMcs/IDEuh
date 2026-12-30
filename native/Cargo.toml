@@ -5,7 +5,8 @@
 
 [package]
 name = "ideuh-native"
-version = "0.1.0"
+# Celle de l'application (src-tauri/tauri.conf.json) : les mises à jour s'y comparent, un test le vérifie.
+version = "0.4.37"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -120,6 +121,10 @@ sys-locale = "0.3"
 # Rendre au système la mémoire libérée par le décodage des vignettes (malloc_trim de glibc).
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"
+
+# Icône et version de l'exécutable Windows (build.rs) ; déjà tirée par gpui.
+[build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 # Contexte gpui sans affichage (`TestAppContext`).

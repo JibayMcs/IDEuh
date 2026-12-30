@@ -166,22 +166,55 @@ localStorage telles quelles. Seules les clés `ideuh.*` sont copiées.
     ni les blocs écartés ne sont gardés) ;
   - `ideuh.activeRepo:*` : le dépôt du panneau Git ;
   - `ideuh.run:*` : la configuration d'exécution choisie ;
-  - dans `ideuh.session:*`, le champ `terminals`, les onglets de sorte `file` (un seul par fichier)
-    et l'onglet actif.
+  - `ideuh.recentCommands`, `ideuh.markdownMode`, `ideuh.changesFilter`, `ideuh.plannerModel` et
+    `ideuh.taskAutonomy` ;
+  - dans `ideuh.session:*`, les champs `terminals`, `claudeTabs`, `activeClaude`, `expanded` et
+    `recentFiles`, les onglets `file` (un seul par fichier), `graph`, `diff`, `review`, `commit`,
+    `task`, `merge` et `history` (celui-ci n'existe que dans la version native), `activeTab`, et
+    `centerTab` (voir plus bas).
 
   La version Tauri ne relit pas ces changements et les remplace à sa prochaine copie.
+- Un fichier illisible (tronqué) n'est jamais écrasé : la première écriture de la version native en
+  garde une copie, `local-storage.illisible-<n>.json`, et en commence un autre.
 - Écriture atomique par la commande `local_store_save` (`crates/ideuh-core/src/local_store.rs`).
-- Lecture typée : `local_store::read`, qui garde brutes les clés inconnues ou illisibles. Testée
-  par `cargo test --lib local_store`.
+- Lecture typée : `local_store::read`, qui garde brutes les clés inconnues ou illisibles. Dans une
+  session, une disposition ou `ideuh.graphView`, un champ ou un élément de type faux est ignoré et
+  le reste est lu. Rien de cela n'est retiré du fichier. Testée par `cargo test --lib local_store`.
 - Les builds de développement utilisent le même fichier, avec le localStorage de leur propre
   origine : il reflète le dernier IDEuh lancé.
+
+### Reprise par la version native
+
+Au premier lancement, la version native retrouve le travail laissé par la version Tauri. Une donnée
+n'a qu'une source : soit la même clé, que la version native met ensuite à jour, soit son propre
+fichier, qui l'emporte dès qu'il existe.
+
+| Donnée | Reprise | Enregistrée ensuite dans |
+| --- | --- | --- |
+| `ideuh.layout` | si `layout.json` n'a ni `native` ni `zones` | `layout.json`, clé `native` |
+| `ideuh.graphView` : `cards`, `graphs` (`view`, `endpoints`, `look`) | pour un graphe sans fichier de vue | `graph-views/<projet>-<graphe>.json` (configuration) |
+| `ideuh.graphView` : `panels` du mode en cours (`sections["panel:expanded"]`) | si `graph-views/panel.json` n'existe pas | `graph-views/panel.json` |
+| `claudeTabs`, `activeClaude` | un onglet de terminal arrêté par conversation ou session de tâche : rien n'est lancé, Entrée ou le panneau des conversations la reprend | mêmes champs |
+| `expanded` | dossiers qui existent encore | même champ |
+| onglets `graph`, `diff`, `review`, `commit`, `task`, `merge` | rouverts au centre, sans prendre le focus | mêmes onglets |
+| autres clés de la liste ci-dessus | telles quelles | mêmes clés |
+
+- Sont ignorés : un fichier disparu (sauf dans un commit), un graphe ou une conversation supprimés,
+  le worktree d'une tâche supprimé, un conflit résolu depuis.
+- `activeTab` vaut pour tous les onglets dans la version Tauri. La version native y note le fichier
+  de l'éditeur, et dans `centerTab` l'identifiant du graphe ou de la page affichés à sa place
+  (`null` : l'éditeur). Sans `centerTab`, c'est `activeTab` qui compte.
+- Sans équivalent dans la version native, gardés tels quels sans être montrés : les onglets `web` et
+  `webPages` (les pages s'ouvrent dans le navigateur du système), `sections` et `output` de
+  `ideuh.graphView`, `ideuh.lang` (la langue vient des réglages), `ideuh.plugin.*` et les clés
+  inconnues.
 
 Toute nouvelle clé doit commencer par `ideuh.`, être ajoutée ici et à `LocalStore`.
 `<racine>` désigne le chemin absolu du projet.
 
 | Clé | Fichier | Sens | Format |
 | --- | --- | --- | --- |
-| `ideuh.session:<racine>` | `src/lib/project.ts` | Session d'un projet : onglets, conversations, terminaux, dossiers dépliés, fichiers récents, pages web | JSON `{tabs: [{id, kind, path, conv?, rev?, task?, wt?, oldPath?}], activeTab, claudeTabs: [], activeClaude, terminals: n, expanded: [], recentFiles: [], webPages: [{id, url, title?, placement}]}` |
+| `ideuh.session:<racine>` | `src/lib/project.ts` | Session d'un projet : onglets, conversations, terminaux, dossiers dépliés, fichiers récents, pages web | JSON `{tabs: [{id, kind, path, conv?, rev?, task?, wt?, oldPath?}], activeTab, claudeTabs: [], activeClaude, terminals: n, expanded: [], recentFiles: [], webPages: [{id, url, title?, placement}]}` ; la version native ajoute `centerTab` |
 | `ideuh.run:<racine>` | `src/lib/run.ts` | Configuration d'exécution sélectionnée | identifiant (texte) |
 | `ideuh.activeRepo:<racine>` | `src/lib/tasks.ts` | Dépôt du panneau Git | identifiant du dépôt (texte, vide pour la racine) |
 | `ideuh.commit:<racine du dépôt>` | `src/lib/git.ts` | Brouillon de commit (racine Git affichée : dépôt ou worktree) | JSON `{message, excluded: {chemin: true}}` |

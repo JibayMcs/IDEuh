@@ -512,8 +512,37 @@ fn the_tab_names_the_file_and_the_row_follows_the_tab(cx: &mut TestAppContext) {
     show(&main, cx);
     cx.run_until_parked();
     git(&root, &["merge", "--abort"]);
-    wait(cx, "fusion abandonnée", |cx| {
-        operation(&opened, cx).is_none()
+    wait(cx, "onglet fermé", |cx| {
+        tabs.read_with(cx, |t, _| t.active_page().is_none())
     });
-    assert_eq!(title(cx), t("native.git.operation.none"));
+}
+
+/// Opération finie ou abandonnée : l'onglet se ferme, sauf tant qu'un texte n'est pas enregistré ;
+/// il porte alors le nom du fichier.
+#[gpui::test]
+fn the_tab_closes_once_the_operation_is_over(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| merge_of(root, &["main.rs"]));
+    let main = root.join("main.rs");
+    let editor = opened.editor(cx);
+    let workspace = opened.git.read_with(cx, |g, _| g.workspace().clone());
+    let tabs =
+        cx.update(|window, cx| cx.new(|cx| CenterTabs::new(workspace, editor.clone(), window, cx)));
+    cx.update(|_, cx| super::open(&opened.git, &editor, Some(main.slash()), cx));
+    wait(cx, "fichier lu", |cx| {
+        editor.read_with(cx, |e, _| e.state(&main).is_some())
+    });
+    editor.update_in(cx, |e, window, cx| {
+        e.replace_text(&main, "résolu à moitié\n", window, cx);
+    });
+    cx.run_until_parked();
+    git(&root, &["merge", "--abort"]);
+    let title = |cx: &mut VisualTestContext| tabs.read_with(cx, |t, _| t.active_title());
+    wait(cx, "onglet renommé", |cx| {
+        title(cx).is_some_and(|title| title == "main.rs")
+    });
+    assert!(editor.read_with(cx, |e, _| e.is_dirty(&main)));
+
+    // Enregistré : plus rien à perdre, il se ferme.
+    editor.update_in(cx, |e, window, cx| e.save_path(&main, window, cx));
+    wait(cx, "onglet fermé", |cx| title(cx).is_none());
 }

@@ -80,7 +80,7 @@ fn percent(value: f32) -> SharedString {
 }
 
 /// Taille comme dans la version Tauri : une décimale à partir du Go, dans la forme de la langue.
-fn size(bytes: u64, lang: Lang) -> String {
+pub(crate) fn size(bytes: u64, lang: Lang) -> String {
     const UNITS: [&str; 4] = ["o", "Ko", "Mo", "Go"];
     let mut value = bytes as f64;
     let mut unit = 0;

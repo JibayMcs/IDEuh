@@ -145,10 +145,11 @@ impl GitOp {
             Self::DeleteTag { name } => named("git.tag.deleted", name),
             Self::PushTag { name } => named("git.tag.pushed", name),
             Self::Rebase => t(lang, "git.rebase.done", &[]),
-            Self::Continue { operation } => {
-                let op = capitalized(&operation_label(operation, lang));
-                t(lang, "git.continue.done", &[("op", op.into())])
+            // Une phrase par opération : le genre et l'article changent de l'une à l'autre.
+            Self::Continue { operation } if is_resumable(operation) => {
+                t(lang, &format!("git.continue.completed.{operation}"), &[])
             }
+            Self::Continue { operation } => t(lang, "git.continue.done", &[("op", capitalized(operation).into())]),
             Self::Abort => t(lang, "git.abort.done", &[]),
             Self::StashPush => t(lang, "git.stash.pushed", &[]),
             Self::StashApply => t(lang, "git.stash.applied", &[]),
@@ -383,8 +384,17 @@ mod tests {
         };
         assert_eq!(
             resumed.outcome(Fr, &RebaseOutcome::Done).unwrap(),
-            "La fusion : terminé."
+            "La fusion est terminée."
         );
+        for operation in RESUMABLE {
+            for lang in [Fr, En] {
+                let resumed = GitOp::Continue {
+                    operation: operation.into(),
+                };
+                let text = resumed.outcome(lang, &RebaseOutcome::Done).unwrap();
+                assert!(!text.starts_with("git.") && !text.contains(':'), "{text}");
+            }
+        }
 
         assert!(merge().conflicts(Fr, Some("merge")).unwrap().contains(&view));
         assert_eq!(merge().conflicts(Fr, None), None);

@@ -4,9 +4,11 @@
 //!
 //! Le nombre de terminaux est enregistré dans la session du projet, comme dans la version Tauri
 //! (`ideuh_core::local_store`) : à la réouverture, autant de shells reviennent. Un programme ne
-//! démarre qu'au premier affichage de son terminal.
+//! démarre qu'au premier affichage de son terminal. Les conversations et les sessions de tâches
+//! ouvertes le sont aussi ([`sessions`]), mais arrêtées : rien n'est relancé sans l'utilisateur.
 
 mod panel;
+mod sessions;
 pub(super) mod tabs;
 #[cfg(test)]
 mod tests;
@@ -24,6 +26,7 @@ use gpui_component::WindowExt;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::notification::Notification;
 use ideuh_core::core::{CoreEvent, executor};
+use ideuh_core::local_store::OpenConversations;
 use ideuh_core::run::RunConfig;
 use ideuh_core::settings::Settings;
 use ideuh_core::tasks::{Autonomy, TaskInfo};
@@ -31,6 +34,7 @@ use ideuh_core::{guard, local_store};
 
 use super::i18n::{t, t_with};
 use crate::app::commands::OpenFile;
+use crate::app::saver::Saver;
 use crate::app::terminals::{SessionShown, TerminalCommand, TerminalRequest};
 use crate::app::{self, Status, Workspace};
 use crate::terminal::hosted::{self, Launch};
@@ -132,9 +136,16 @@ pub struct TerminalsPanel {
     /// Lecture du nombre de terminaux à rouvrir ; rien n'est enregistré avant.
     restoring: Option<Task<()>>,
     restored: bool,
+    /// Un onglet a été demandé ou choisi : les sessions d'avant ne changent plus celui affiché.
+    chosen: bool,
     /// Dernier nombre enregistré, et enregistrement en cours.
     saved: u32,
     saving: Option<Task<()>>,
+    /// Dernière session montrée.
+    last_session: Option<String>,
+    /// Dernières sessions enregistrées ; `None` tant que celles d'avant ne sont pas lues.
+    saved_sessions: Option<OpenConversations>,
+    sessions_saver: Option<Saver<OpenConversations>>,
     last_bell: Option<Instant>,
 }
 
@@ -191,8 +202,12 @@ impl TerminalsPanel {
             renaming: None,
             restoring: None,
             restored: false,
+            chosen: false,
             saved: 0,
             saving: None,
+            last_session: None,
+            saved_sessions: None,
+            sessions_saver: None,
             last_bell: None,
         };
         this.restore(window, cx);
@@ -222,7 +237,10 @@ impl TerminalsPanel {
         let Some(root) = self.root(cx) else { return };
         let core = self.workspace.read(cx).core().clone();
         let asked = root.clone();
-        let reading = executor::spawn_blocking(move || local_store::terminals(&core, &asked));
+        let (count_core, count_root) = (core.clone(), asked.clone());
+        let reading =
+            executor::spawn_blocking(move || local_store::terminals(&count_core, &count_root));
+        let sessions = executor::spawn(sessions::earlier(core, asked));
         self.restoring = Some(cx.spawn_in(window, async move |this, cx| {
             let count = match reading.await {
                 Ok(Ok(count)) => count,
@@ -233,7 +251,6 @@ impl TerminalsPanel {
                 Err(_) => None,
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.restoring = None;
                 this.restored = true;
                 this.saved = count.unwrap_or(0);
                 // Un terminal demandé entre-temps reste affiché, après les autres.
@@ -250,12 +267,19 @@ impl TerminalsPanel {
                 };
                 this.changed(cx);
             });
+            // Lire les conversations peut être long : les shells n'attendent pas.
+            if let Ok(Some(earlier)) = sessions.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.restore_sessions(earlier, window, cx);
+                });
+            }
         }));
     }
 
     /// Les onglets ont changé : redessine, et enregistre leur nombre s'il est nouveau.
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        self.save_sessions();
         if self.saving.is_some() || !self.restored || count(&self.tabs) == self.saved {
             return;
         }
@@ -442,6 +466,23 @@ impl TerminalsPanel {
     #[cfg(all(test, unix))]
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
+    }
+
+    /// Sessions ouvertes : identifiant, nom de l'onglet, et si leur programme est arrêté.
+    #[cfg(all(test, unix))]
+    pub fn sessions(&self, cx: &App) -> Vec<(String, String, bool)> {
+        let tabs = self.tabs.iter().enumerate();
+        tabs.filter_map(|(index, tab)| {
+            let stopped = tab.view.read(cx).is_stopped();
+            Some((tab.session.clone()?, self.label(index).to_string(), stopped))
+        })
+        .collect()
+    }
+
+    /// Session de l'onglet affiché.
+    #[cfg(all(test, unix))]
+    pub fn active_session(&self) -> Option<&str> {
+        self.tabs.get(self.active)?.session.as_deref()
     }
 
     #[cfg(all(test, unix))]
@@ -633,6 +674,7 @@ impl TerminalsPanel {
             return;
         };
         tab.bell = false;
+        self.chosen = true;
         if self.active != index {
             self.drop_search(cx);
             self.active = index;
@@ -642,11 +684,12 @@ impl TerminalsPanel {
             self.focus_active(window, cx);
         }
         self.announce(cx);
+        self.save_sessions();
         cx.notify();
     }
 
     /// Dit au projet quelle session est affichée ; un simple shell ne change pas la dernière.
-    fn announce(&self, cx: &mut Context<Self>) {
+    fn announce(&mut self, cx: &mut Context<Self>) {
         let shown = self.tabs.get(self.active).and_then(|tab| {
             Some(SessionShown {
                 session: tab.session.clone()?,
@@ -654,6 +697,7 @@ impl TerminalsPanel {
             })
         });
         if let Some(shown) = shown {
+            self.last_session = Some(shown.session.clone());
             self.workspace.update(cx, |_, cx| cx.emit(shown));
         }
     }
@@ -713,6 +757,7 @@ impl TerminalsPanel {
         let moved = self.tabs.remove(from);
         self.tabs.insert(to, moved);
         self.active = self.position(active).unwrap_or(0);
+        self.save_sessions();
         cx.notify();
     }
 

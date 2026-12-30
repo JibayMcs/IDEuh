@@ -1,4 +1,4 @@
-//! Projet d'un onglet : le bandeau du bail, et son dock à trois volets (fichiers et
+//! Projet d'un onglet : le bandeau du bail, et son dock à trois volets (fichiers, recherche, Git et
 //! tâches à gauche,
 //! conversations à droite, terminaux en bas) autour de l'éditeur et des
 //! graphes ouverts. Chaque onglet a son dock :
@@ -10,6 +10,8 @@ mod identity;
 pub mod layout;
 mod panels;
 mod recents;
+#[cfg(all(test, unix))]
+mod takeover_tests;
 #[cfg(test)]
 mod tests;
 
@@ -29,11 +31,13 @@ use super::graph::tabs::CenterTabs;
 use super::i18n::t_with;
 use super::icons::IconName;
 use super::orchestrate::OrchestrateView;
+use super::problems::ProblemsView;
 use super::refactor::RefactorView;
+use super::search::SearchView;
 use super::status::mcp::McpView;
 use super::tasks::TasksView;
 use super::terminal::TerminalsPanel;
-use crate::app::Workspace;
+use crate::app::{Status, Workspace};
 use crate::editor::EditorView;
 
 pub use arrangement::View;
@@ -47,6 +51,8 @@ pub struct WorkspaceView {
     explorer: Entity<ExplorerView>,
     editor: Entity<EditorView>,
     center: Entity<CenterTabs>,
+    search: Entity<SearchView>,
+    problems: Entity<ProblemsView>,
     changes: Entity<ChangesView>,
     tasks: Entity<TasksView>,
     terminals: Entity<TerminalsPanel>,
@@ -70,6 +76,8 @@ impl WorkspaceView {
             explorer,
             editor,
             center,
+            search,
+            problems,
             changes,
             tasks,
             conversations,
@@ -99,6 +107,8 @@ impl WorkspaceView {
             explorer,
             editor,
             center,
+            search,
+            problems,
             changes,
             tasks,
             terminals,
@@ -167,6 +177,52 @@ impl WorkspaceView {
 
     pub fn workspace(&self) -> &Entity<Workspace> {
         &self.workspace
+    }
+
+    /// La recherche du projet : saisie et résultats y restent quand une autre vue est affichée.
+    #[cfg(test)]
+    pub fn search(&self) -> &Entity<SearchView> {
+        &self.search
+    }
+
+    /// Affiche la recherche et y place le curseur. La sélection de l'éditeur, sur une ligne, devient
+    /// la recherche. Sans effet tant que le projet n'est pas ouvert.
+    pub fn search_files(&self, window: &mut Window, cx: &mut App) {
+        let state = self.editor.read(cx).active_state();
+        let selection = state.map(|state| state.read(cx).selected_value().to_string());
+        if self.focus_search(window, cx)
+            && let Some(text) = selection.filter(|text| !text.is_empty() && !text.contains('\n'))
+        {
+            self.search
+                .update(cx, |search, cx| search.set_query(text, window, cx));
+        }
+    }
+
+    /// Affiche la recherche telle qu'on l'a laissée, ou replie sa zone si elle est à l'écran.
+    pub fn toggle_search(&self, window: &mut Window, cx: &mut App) {
+        if self.layout.read(cx).arrangement().is_shown(View::Search) {
+            self.layout
+                .update(cx, |layout, cx| layout.toggle(View::Search, window, cx));
+        } else {
+            self.focus_search(window, cx);
+        }
+    }
+
+    fn focus_search(&self, window: &mut Window, cx: &mut App) -> bool {
+        if *self.workspace.read(cx).status() != Status::Ready {
+            return false;
+        }
+        self.show(View::Search, window, cx);
+        self.search
+            .update(cx, |search, cx| search.focus_query(window, cx));
+        true
+    }
+
+    /// Montre les erreurs et les avertissements comptés par la barre d'état, même filtrés.
+    pub fn show_problems(&self, window: &mut Window, cx: &mut App) {
+        self.show(View::Problems, window, cx);
+        self.problems
+            .update(cx, |problems, cx| problems.show_counted(cx));
     }
 
     /// Met un panneau à l'écran, où qu'il soit rangé.

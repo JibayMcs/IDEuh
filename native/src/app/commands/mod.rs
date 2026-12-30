@@ -181,6 +181,7 @@ pub static COMMANDS: &[Command] = commands![
     "view.problems", "palette.cmd.showView" {view: "common.views.problems"}, View, ToggleView(Panel::Problems), true, [];
     "view.debug", "palette.cmd.showView" {view: "common.views.debug"}, View, ToggleView(Panel::Debug), true, [];
     "view.files.hide", "palette.cmd.hideView" {view: "common.views.files"}, View, HideView(Panel::Files), true, [];
+    "view.search.hide", "palette.cmd.hideView" {view: "common.views.search"}, View, HideView(Panel::Search), true, [];
     "view.changes.hide", "palette.cmd.hideView" {view: "common.views.changes"}, View, HideView(Panel::Changes), true, [];
     "view.history.hide", "palette.cmd.hideView" {view: "common.views.history"}, View, HideView(Panel::History), true, [];
     "view.tasks.hide", "palette.cmd.hideView" {view: "common.views.tasks"}, View, HideView(Panel::Tasks), true, [];
@@ -202,6 +203,7 @@ pub static COMMANDS: &[Command] = commands![
     "theme.toggle", "native.frame.toggleTheme", View, ToggleTheme, true, [];
     "app.home", "native.frame.home", View, ShowHome, true, [];
     "app.help", "native.frame.help", View, ShowHelp, true, [];
+    "app.checkUpdate", "native.update.check", View, CheckUpdate, true, [];
     "analysis.start", "native.lsp.start", Analysis, StartAnalysis, false, [];
     "analysis.sleepAll", "palette.cmd.sleepAll", Analysis, SleepServers, true, [];
     "analysis.onDemand", "palette.cmd.analysisMode" {mode: "palette.analysisMode.on-demand"}, Analysis, SetAnalysisMode(AnalysisMode::OnDemand), true, [];

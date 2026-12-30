@@ -88,10 +88,11 @@ note les appels à `Host` et `Views` et les événements émis.
 - Réglages : `settings.toml` est régénéré à chaque écriture ; les clés inconnues sont reprises de
   l'ancien fichier (`render_keeping`).
 - Mises à jour : `updater.rs` cherche, télécharge et vérifie la signature. Son état (`UpdateState`)
-  reste hors de `Core`, confié à Tauri ; l'installation est faite par le plugin dans
-  `src-tauri/src/commands/updater.rs`. La version, les points d'accès et la clé publique
-  (`UpdateConfig`) sont fournis par l'interface (`core.set_update_config`) ; la version native n'en
-  donne pas.
+  reste hors de `Core`, confié à l'interface, qui fournit aussi la version, les points d'accès et la
+  clé publique (`UpdateConfig`, `core.set_update_config`). `updater::install` remplace l'AppImage ou
+  prépare l'installateur Windows, et rend un `Restart` à lancer à la sortie ; seule la version native
+  s'en sert (`native/src/app/updates.rs`), Tauri installe par son plugin
+  (`src-tauri/src/commands/updater.rs`).
 - Refactorings : `refactor/` planifie (`Plan`) et applique en entier ou pas du tout
   (`refactor::apply`, `refactor::undo`) ; l'interface fournit ses documents ouverts (`Buffers`).
 - Les pages web natives sont des vues de Tauri (`src-tauri/src/browser.rs`) : le cœur n'en voit que

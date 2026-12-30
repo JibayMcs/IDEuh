@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::Core;
@@ -32,10 +32,14 @@ pub async fn save(core: &Core, entries: BTreeMap<String, String>) -> Result<()> 
     blocking(move || write(&base.join(FILE), entries)).await
 }
 
-/// Écriture atomique : fichier temporaire du même dossier, puis renommage.
 fn write(path: &Path, mut entries: BTreeMap<String, String>) -> Result<()> {
     entries.retain(|key, _| key.starts_with(PREFIX));
-    let content = serde_json::to_string_pretty(&entries).map_err(|e| Error::msg(e.to_string()))?;
+    write_atomic(path, &entries)
+}
+
+/// Écriture atomique : fichier temporaire du même dossier, puis renommage.
+fn write_atomic(path: &Path, entries: &impl Serialize) -> Result<()> {
+    let content = serde_json::to_string_pretty(entries).map_err(|e| Error::msg(e.to_string()))?;
     if std::fs::read_to_string(path).is_ok_and(|c| c == content) {
         return Ok(());
     }
@@ -56,17 +60,53 @@ fn write(path: &Path, mut entries: BTreeMap<String, String>) -> Result<()> {
     Ok(result?)
 }
 
-/// Change une ou plusieurs clés du fichier sans toucher aux autres. Un fichier illisible n'est pas
-/// écrasé.
-fn change(path: &Path, edit: impl FnOnce(&mut BTreeMap<String, String>) -> Result<()>) -> Result<()> {
+/// Contenu du fichier en cours de modification. Une valeur qui n'est pas une chaîne n'a pas été
+/// écrite par l'interface : elle n'est pas lue, mais reste dans le fichier.
+struct Entries(BTreeMap<String, Value>);
+
+impl Entries {
+    fn insert(&mut self, key: String, value: String) {
+        self.0.insert(key, value.into());
+    }
+}
+
+/// Change une ou plusieurs clés du fichier sans toucher aux autres. Un fichier illisible (tronqué)
+/// n'est pas écrasé : il est mis de côté sous un nom à part, et un autre commence.
+fn change(path: &Path, edit: impl FnOnce(&mut Entries) -> Result<()>) -> Result<()> {
     let _alone = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries: BTreeMap<String, String> = match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| Error::msg(format!("{} : {e}", path.display())))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+    let mut unreadable = false;
+    let mut entries = match std::fs::read(path) {
+        Ok(bytes) => Entries(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            unreadable = true;
+            BTreeMap::new()
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Entries(BTreeMap::new()),
         Err(e) => return Err(e.into()),
     };
     edit(&mut entries)?;
-    write(path, entries)
+    if unreadable {
+        set_aside(path)?;
+    }
+    write_atomic(path, &entries.0)
+}
+
+/// Copie un fichier illisible à côté de lui, sans remplacer une copie précédente.
+fn set_aside(path: &Path) -> Result<()> {
+    let mut n = 1;
+    let kept = loop {
+        let name = path.with_extension(format!("illisible-{n}.json"));
+        if !name.exists() {
+            break name;
+        }
+        n += 1;
+    };
+    std::fs::copy(path, &kept)?;
+    eprintln!(
+        "[ideuh] {} est illisible : gardé dans {}",
+        path.display(),
+        kept.display()
+    );
+    Ok(())
 }
 
 /// Réécrit les points d'arrêt d'un projet dans le fichier, sans toucher aux autres clés. Même
@@ -235,11 +275,7 @@ pub fn editor_tabs(core: &Core, root: &str) -> Result<EditorTabs> {
     };
     let active = session.active_tab;
     let tabs: Vec<SessionTab> = session.tabs.into_iter().filter(|t| t.kind == FILE_TAB).collect();
-    let own: Vec<PathBuf> = Path::new(root).canonical().into_iter().collect();
-    let alive = |file: &str| {
-        let path = crate::guard::check(core, file).or_else(|_| crate::guard::authorize(Path::new(file), &own));
-        path.is_ok_and(|path| path.exists())
-    };
+    let alive = alive(core, root);
     let mut found = EditorTabs::default();
     for tab in tabs.into_iter().filter(|tab| alive(&tab.path)) {
         if active.as_ref() == Some(&tab.id) {
@@ -250,6 +286,15 @@ pub fn editor_tabs(core: &Core, root: &str) -> Result<EditorTabs> {
         }
     }
     Ok(found)
+}
+
+/// Dit si un fichier du projet existe encore, que le projet soit déjà ouvert dans un onglet ou non.
+fn alive(core: &Core, root: &str) -> impl Fn(&str) -> bool {
+    let own: Vec<PathBuf> = Path::new(root).canonical().into_iter().collect();
+    move |file| {
+        let path = crate::guard::check(core, file).or_else(|_| crate::guard::authorize(Path::new(file), &own));
+        path.is_ok_and(|path| path.exists())
+    }
 }
 
 /// Enregistre les onglets de fichiers dans la session d'un projet. Les onglets d'une autre sorte
@@ -266,24 +311,20 @@ fn set_editor_tabs(path: &Path, root: &str, tabs: &EditorTabs) -> Result<()> {
     }
     let mut seen = HashSet::new();
     change_session(path, root, |session| {
-        let known = match session.remove("tabs") {
-            Some(Value::Array(known)) => known,
-            _ => Vec::new(),
-        };
-        let mut files = tabs
+        let files = tabs
             .files
             .iter()
             .filter(|file| seen.insert(file.as_str()))
             .map(|file| serde_json::json!({ "id": id(file), "kind": FILE_TAB, "path": file }));
-        // Chaque place d'un fichier reçoit le suivant ; les places en trop disparaissent.
-        let mut list: Vec<Value> = known
-            .into_iter()
-            .filter_map(|tab| match tab["kind"] == FILE_TAB {
-                true => files.next(),
-                false => Some(tab),
-            })
-            .collect();
-        list.extend(files);
+        let list = replace_tabs(session, |kind| kind == FILE_TAB, files);
+        // Repris de la version Tauri, qui n'a qu'un onglet actif : le graphe ou le diff affiché le
+        // reste, alors que l'éditeur va noter son fichier à sa place.
+        if !session.contains_key(CENTER_TAB)
+            && let Some(active) = session.get("activeTab").cloned()
+            && list.iter().any(|t| is_center(t["kind"].as_str()) && t["id"] == active)
+        {
+            session.insert(CENTER_TAB.into(), active);
+        }
         let active = match &tabs.active {
             Some(file) => Some(id(file)),
             // Pas de fichier affiché : l'onglet actif d'une autre sorte le reste.
@@ -295,6 +336,168 @@ fn set_editor_tabs(path: &Path, root: &str, tabs: &EditorTabs) -> Result<()> {
         };
         session.insert("tabs".into(), Value::Array(list));
         session.insert("activeTab".into(), active.into());
+    })
+}
+
+/// Remplace les onglets d'une sorte dans une session. Chaque place d'un onglet remplacé reçoit le
+/// suivant, les places en trop disparaissent ; les autres onglets gardent la leur.
+fn replace_tabs(
+    session: &mut Map<String, Value>,
+    replaced: impl Fn(&str) -> bool,
+    mut tabs: impl Iterator<Item = Value>,
+) -> Vec<Value> {
+    let known = match session.remove("tabs") {
+        Some(Value::Array(known)) => known,
+        _ => Vec::new(),
+    };
+    let mut list: Vec<Value> = known
+        .into_iter()
+        .filter_map(|tab| match tab["kind"].as_str().is_some_and(&replaced) {
+            true => tabs.next(),
+            false => Some(tab),
+        })
+        .collect();
+    list.extend(tabs);
+    list
+}
+
+/// Graphe ou page affichés par la version native à la place de l'éditeur ; `null` : l'éditeur. Son
+/// absence dit que la session vient de la version Tauri, où `activeTab` vaut pour tous les onglets.
+const CENTER_TAB: &str = "centerTab";
+
+/// Sortes d'onglets affichées à la place de l'éditeur. `history` n'existe que dans la version
+/// native. Les pages web (`web`) n'y ont pas d'équivalent : elles restent dans la session.
+fn is_center(kind: Option<&str>) -> bool {
+    matches!(
+        kind,
+        Some("graph" | "diff" | "review" | "commit" | "task" | "merge" | "history")
+    )
+}
+
+/// Onglets affichés à la place de l'éditeur : graphes, diffs, résolution de conflits, historique.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CenterTabs {
+    pub tabs: Vec<SessionTab>,
+    /// Identifiant de l'onglet affiché ; `None` si c'est l'éditeur.
+    pub active: Option<String>,
+}
+
+/// Onglets du centre de la session d'un projet, sans ceux des fichiers disparus. Un commit garde les
+/// siens, et c'est à l'appelant de vérifier que les graphes existent encore.
+pub fn center_tabs(core: &Core, root: &str) -> Result<CenterTabs> {
+    let Some(session) = session(core, root)? else {
+        return Ok(CenterTabs::default());
+    };
+    let alive = alive(core, root);
+    let mut seen = HashSet::new();
+    let tabs: Vec<SessionTab> = session
+        .tabs
+        .into_iter()
+        .filter(|tab| is_center(Some(&tab.kind)))
+        .filter(|tab| matches!(tab.kind.as_str(), "graph" | "commit" | "history") || alive(&tab.path))
+        .filter(|tab| seen.insert(tab.id.clone()))
+        .collect();
+    let active = match session.center_tab {
+        Some(center) => center,
+        None => session.active_tab,
+    };
+    let active = active.filter(|active| tabs.iter().any(|tab| tab.id == *active));
+    Ok(CenterTabs { tabs, active })
+}
+
+/// Enregistre les onglets du centre dans la session d'un projet. Ceux des fichiers, des pages web et
+/// des sortes inconnues gardent leur place, comme le reste de la session.
+pub fn save_center_tabs(core: &Core, root: &str, center: &CenterTabs) -> Result<()> {
+    let tabs: Vec<Value> = center
+        .tabs
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<std::result::Result<_, _>>()?;
+    change_session(&core.paths.data_dir()?.join(FILE), root, |session| {
+        let list = replace_tabs(session, |kind| is_center(Some(kind)), tabs.into_iter());
+        // L'onglet actif de la version Tauri a disparu avec le sien.
+        let active = session.get("activeTab");
+        if active.is_some_and(|active| !list.iter().any(|tab| tab["id"] == *active)) {
+            session.insert("activeTab".into(), Value::Null);
+        }
+        session.insert("tabs".into(), Value::Array(list));
+        session.insert(CENTER_TAB.into(), center.active.clone().into());
+    })
+}
+
+fn session(core: &Core, root: &str) -> Result<Option<Session>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    Ok(store.and_then(|mut store| store.sessions.remove(root)))
+}
+
+/// Conversations et sessions de tâches ouvertes dans un projet, dans l'ordre de leurs onglets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenConversations {
+    pub ids: Vec<String>,
+    pub active: Option<String>,
+}
+
+/// Conversations ouvertes de la session d'un projet. C'est à l'appelant de vérifier qu'elles
+/// existent encore.
+pub fn open_conversations(core: &Core, root: &str) -> Result<OpenConversations> {
+    let session = session(core, root)?.unwrap_or_default();
+    let mut seen = HashSet::new();
+    let mut ids = session.claude_tabs;
+    ids.retain(|id| seen.insert(id.clone()));
+    let active = session.active_claude.filter(|active| ids.contains(active));
+    Ok(OpenConversations { ids, active })
+}
+
+/// Enregistre les conversations ouvertes (`claudeTabs`, `activeClaude`) dans la session d'un projet,
+/// le reste gardé tel quel.
+pub fn save_open_conversations(core: &Core, root: &str, open: &OpenConversations) -> Result<()> {
+    change_session(&core.paths.data_dir()?.join(FILE), root, |session| {
+        session.insert("claudeTabs".into(), open.ids.clone().into());
+        session.insert("activeClaude".into(), open.active.clone().into());
+    })
+}
+
+/// Dossiers dépliés de l'explorateur, chemins complets, racine comprise.
+pub fn expanded(core: &Core, root: &str) -> Result<Vec<String>> {
+    Ok(session(core, root)?.map(|session| session.expanded).unwrap_or_default())
+}
+
+/// Enregistre les dossiers dépliés dans la session d'un projet, le reste gardé tel quel.
+pub fn save_expanded(core: &Core, root: &str, dirs: &[String]) -> Result<()> {
+    change_session(&core.paths.data_dir()?.join(FILE), root, |session| {
+        session.insert("expanded".into(), dirs.into());
+    })
+}
+
+/// Disposition des panneaux de la version Tauri, telle quelle ; `None` si elle est absente ou
+/// illisible. La version native enregistre la sienne dans `layout.json` ([`crate::layout`]).
+pub fn tauri_layout(path: &Path) -> Result<Option<Value>> {
+    let entries = read_entries(path)?.unwrap_or_default();
+    let layout = entries.get(&format!("{PREFIX}layout"));
+    Ok(layout.and_then(|text| json(text)).filter(Value::is_object))
+}
+
+/// Présentation des graphes de la version Tauri. La version native enregistre la sienne dans un
+/// fichier par graphe.
+pub fn graph_view(core: &Core) -> Result<Option<GraphView>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    Ok(store.and_then(|store| store.graph_view))
+}
+
+/// Autonomie de la dernière tâche créée ; `None` si aucune ne l'a été.
+pub fn task_autonomy(core: &Core) -> Result<Option<Autonomy>> {
+    let store = read(&core.paths.data_dir()?.join(FILE))?;
+    Ok(store.and_then(|store| store.task_autonomy))
+}
+
+/// Enregistre l'autonomie choisie pour une tâche (`ideuh.taskAutonomy`), sans toucher aux autres
+/// clés.
+pub fn save_task_autonomy(core: &Core, autonomy: Autonomy) -> Result<()> {
+    let value = serde_json::to_value(autonomy)?;
+    let word = value.as_str().unwrap_or_default().to_string();
+    change(&core.paths.data_dir()?.join(FILE), |entries| {
+        entries.insert(format!("{PREFIX}taskAutonomy"), word);
+        Ok(())
     })
 }
 
@@ -310,8 +513,9 @@ fn change_session(path: &Path, root: &str, edit: impl FnOnce(&mut Map<String, Va
     let invalid = |e: serde_json::Error| Error::msg(format!("session de {root} : {e}"));
     change(path, |entries| {
         let key = format!("{PREFIX}session:{root}");
-        let mut session: Map<String, Value> = match entries.get(&key) {
-            Some(text) => serde_json::from_str(text).map_err(invalid)?,
+        let mut session: Map<String, Value> = match entries.0.get(&key) {
+            Some(Value::String(text)) => serde_json::from_str(text).map_err(invalid)?,
+            Some(_) => return Err(Error::msg(format!("session de {root} : valeur inattendue"))),
             // Session complète : l'interface lit tous ses champs.
             None => match serde_json::to_value(Session::default()).map_err(invalid)? {
                 Value::Object(fields) => fields,
@@ -353,29 +557,72 @@ pub struct LocalStore {
     pub unknown: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Session {
-    pub tabs: Vec<SessionTab>,
-    pub active_tab: Option<String>,
-    pub claude_tabs: Vec<String>,
-    pub active_claude: Option<String>,
-    pub terminals: u32,
-    pub expanded: Vec<String>,
-    pub recent_files: Vec<String>,
-    pub web_pages: Vec<WebPage>,
+// Un champ, un élément de liste ou une entrée de type faux est ignoré : le reste est lu.
+
+fn field<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(from: D) -> std::result::Result<T, D::Error> {
+    let value = Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// Champ dont l'absence compte : présent, il vaut toujours `Some`.
+fn present<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Option<Option<String>>, D::Error> {
+    field(from).map(Some)
+}
+
+fn list<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> std::result::Result<Vec<T>, D::Error> {
+    let values: Vec<Value> = field(from)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
+}
+
+fn map<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> std::result::Result<BTreeMap<String, T>, D::Error> {
+    let values: Map<String, Value> = field(from)?;
+    let read = |(key, value)| Some((key, serde_json::from_value(value).ok()?));
+    Ok(values.into_iter().filter_map(read).collect())
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Session {
+    #[serde(deserialize_with = "list")]
+    pub tabs: Vec<SessionTab>,
+    #[serde(deserialize_with = "field")]
+    pub active_tab: Option<String>,
+    #[serde(deserialize_with = "list")]
+    pub claude_tabs: Vec<String>,
+    #[serde(deserialize_with = "field")]
+    pub active_claude: Option<String>,
+    #[serde(deserialize_with = "field")]
+    pub terminals: u32,
+    #[serde(deserialize_with = "list")]
+    pub expanded: Vec<String>,
+    #[serde(deserialize_with = "list")]
+    pub recent_files: Vec<String>,
+    #[serde(deserialize_with = "list")]
+    pub web_pages: Vec<WebPage>,
+    /// Écrit par la version native seulement ; `None` : absent, `Some(None)` : l'éditeur.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "present")]
+    pub center_tab: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SessionTab {
     pub id: String,
     pub kind: String,
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "field")]
     pub conv: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "field")]
     pub rev: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "field")]
     pub task: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "field")]
     pub wt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "field")]
     pub old_path: Option<String>,
 }
 
@@ -400,18 +647,31 @@ pub struct CommitDraft {
 #[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Layout {
+    #[serde(deserialize_with = "field")]
     pub left: Option<f64>,
+    #[serde(deserialize_with = "field")]
     pub right: Option<f64>,
+    #[serde(deserialize_with = "field")]
     pub bottom: Option<f64>,
+    #[serde(deserialize_with = "field")]
     pub show_left: Option<bool>,
+    #[serde(deserialize_with = "field")]
     pub show_right: Option<bool>,
+    #[serde(deserialize_with = "field")]
     pub show_bottom: Option<bool>,
+    #[serde(deserialize_with = "field")]
     pub show_center: Option<bool>,
+    #[serde(deserialize_with = "map")]
     pub zones: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "map")]
     pub hidden: BTreeMap<String, bool>,
+    #[serde(deserialize_with = "map")]
     pub collapsed: BTreeMap<String, bool>,
+    #[serde(deserialize_with = "map")]
     pub weights: BTreeMap<String, f64>,
+    #[serde(deserialize_with = "field")]
     pub conversations_height: Option<f64>,
+    #[serde(deserialize_with = "field")]
     pub conversations_open: Option<bool>,
 }
 
@@ -442,17 +702,24 @@ pub enum MarkdownMode {
 #[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct GraphView {
+    #[serde(deserialize_with = "map")]
     pub cards: BTreeMap<String, CardView>,
+    #[serde(deserialize_with = "map")]
     pub sections: BTreeMap<String, bool>,
+    #[serde(deserialize_with = "map")]
     pub panels: BTreeMap<String, PanelSize>,
+    #[serde(deserialize_with = "map")]
     pub graphs: BTreeMap<String, GraphState>,
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct CardView {
+    #[serde(deserialize_with = "field")]
     pub w: Option<f64>,
+    #[serde(deserialize_with = "field")]
     pub h: Option<f64>,
+    #[serde(deserialize_with = "field")]
     pub open: Option<bool>,
 }
 
@@ -466,10 +733,14 @@ pub struct PanelSize {
 #[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct GraphState {
+    #[serde(deserialize_with = "field")]
     pub view: Option<Viewport>,
     /// Objectif et fusion déplacés ou redimensionnés à la main.
+    #[serde(deserialize_with = "map")]
     pub endpoints: BTreeMap<String, Endpoint>,
+    #[serde(deserialize_with = "field")]
     pub output: Option<bool>,
+    #[serde(deserialize_with = "field")]
     pub look: Option<GraphLook>,
 }
 
@@ -484,9 +755,13 @@ pub struct Viewport {
 #[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Endpoint {
+    #[serde(deserialize_with = "field")]
     pub x: Option<f64>,
+    #[serde(deserialize_with = "field")]
     pub y: Option<f64>,
+    #[serde(deserialize_with = "field")]
     pub w: Option<f64>,
+    #[serde(deserialize_with = "field")]
     pub h: Option<f64>,
 }
 
@@ -494,24 +769,38 @@ pub struct Endpoint {
 #[serde(default)]
 pub struct GraphLook {
     /// `lr` ou `tb`.
+    #[serde(deserialize_with = "field")]
     pub dir: Option<String>,
     /// `curve` ou `step`.
+    #[serde(deserialize_with = "field")]
     pub edges: Option<String>,
     /// `normal` ou `wide`.
+    #[serde(deserialize_with = "field")]
     pub spacing: Option<String>,
+    #[serde(deserialize_with = "field")]
     pub files: Option<bool>,
 }
 
 /// Lit le fichier ; `None` s'il n'existe pas encore.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn read(path: &Path) -> Result<Option<LocalStore>> {
+    Ok(read_entries(path)?.map(parse))
+}
+
+/// Entrées du fichier ; une valeur qui n'est pas une chaîne est ignorée.
+fn read_entries(path: &Path) -> Result<Option<BTreeMap<String, String>>> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let entries = serde_json::from_str(&text).map_err(|e| Error::msg(format!("{} : {e}", path.display())))?;
-    Ok(Some(parse(entries)))
+    let entries: BTreeMap<String, Value> =
+        serde_json::from_str(&text).map_err(|e| Error::msg(format!("{} : {e}", path.display())))?;
+    let text = |(key, value)| match value {
+        Value::String(value) => Some((key, value)),
+        _ => None,
+    };
+    Ok(Some(entries.into_iter().filter_map(text).collect()))
 }
 
 fn parse(entries: BTreeMap<String, String>) -> LocalStore {
@@ -885,5 +1174,222 @@ mod tests {
             entries(&[("ideuh.lang", "en")])
         );
         assert_eq!(files, 1);
+    }
+
+    /// Session d'un projet telle que `src/lib/project.ts` l'écrit.
+    fn tauri_session(root: &str) -> String {
+        serde_json::json!({
+            "tabs": [
+                { "id": format!("file:{root}/a.rs"), "kind": "file", "path": format!("{root}/a.rs") },
+                { "id": "graph:3", "kind": "graph", "path": "3" },
+                { "id": format!("diff:{root}/a.rs"), "kind": "diff", "path": format!("{root}/a.rs") },
+                { "id": format!("review:c1:{root}/a.rs"), "kind": "review", "path": format!("{root}/a.rs"), "conv": "c1" },
+                { "id": format!("commit:abc:{root}/parti.rs"), "kind": "commit", "path": format!("{root}/parti.rs"), "rev": "abc", "oldPath": format!("{root}/avant.rs") },
+                { "id": format!("diff:{root}/parti.rs"), "kind": "diff", "path": format!("{root}/parti.rs") },
+                { "id": "web:w1", "kind": "web", "path": "w1" },
+                { "id": "futur:1", "kind": "futur", "path": "?" },
+            ],
+            "activeTab": "graph:3",
+            "claudeTabs": ["c1", "c2"],
+            "activeClaude": "c2",
+            "terminals": 2,
+            "expanded": [root, format!("{root}/src")],
+            "recentFiles": [format!("{root}/a.rs")],
+            "webPages": [{ "id": "w1", "url": "https://exemple.fr/", "title": "Exemple", "placement": "tab" }],
+        })
+        .to_string()
+    }
+
+    /// Projet avec `a.rs`, et un cœur dont le dossier de données est à part.
+    fn project() -> (PathBuf, Core, String, PathBuf) {
+        let base = temp_dir();
+        std::fs::create_dir_all(base.join("projet/src")).unwrap();
+        let base = base.canonical().unwrap();
+        let root = base.join("projet");
+        std::fs::write(root.join("a.rs"), "").unwrap();
+        let (core, _) = crate::core::testing::core_in(&base);
+        let file = core.paths.data_dir().unwrap().join(FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        (base.clone(), core, root.to_string_lossy().into_owned(), file)
+    }
+
+    fn ids(center: &CenterTabs) -> Vec<&str> {
+        center.tabs.iter().map(|tab| tab.id.as_str()).collect()
+    }
+
+    fn raw(file: &Path) -> BTreeMap<String, Value> {
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_tauri_store_is_taken_over_key_by_key() {
+        let (base, core, root, file) = project();
+        let layout = r#"{"left":300,"zones":{"left":["files"]},"hidden":{}}"#;
+        let view = r#"{"cards":{"/p#3#a":{"w":300,"open":true}},"sections":{"panel:expanded":true},"panels":{"expanded":{"w":700,"h":600}},"graphs":{}}"#;
+        let all = entries(&[
+            (&format!("ideuh.session:{root}"), &tauri_session(&root)),
+            ("ideuh.layout", layout),
+            ("ideuh.recentCommands", r#"["Affichage: Fichiers"]"#),
+            ("ideuh.graphView", view),
+            ("ideuh.markdownMode", "preview"),
+            ("ideuh.changesFilter", "on"),
+            ("ideuh.plannerModel", "opus"),
+            ("ideuh.taskAutonomy", "edits"),
+            ("ideuh.plugin.demo", "pas du JSON"),
+        ]);
+        write(&file, all).unwrap();
+
+        let files = editor_tabs(&core, &root).unwrap();
+        let center = center_tabs(&core, &root).unwrap();
+        let open = open_conversations(&core, &root).unwrap();
+        let dirs = expanded(&core, &root).unwrap();
+        let recent = recent_files(&core, &root).unwrap();
+        let count = terminals(&core, &root).unwrap();
+        let globals = (
+            recent_commands(&core).unwrap(),
+            markdown_mode(&core).unwrap(),
+            changes_filter(&core).unwrap(),
+            planner_model(&core).unwrap(),
+            task_autonomy(&core).unwrap(),
+        );
+        let graphs = graph_view(&core).unwrap().unwrap();
+        let panels = tauri_layout(&file).unwrap().unwrap();
+        crate::test_util::remove_dir(&base);
+
+        let a = format!("{root}/a.rs");
+        assert_eq!((files.files, files.active), (vec![a.clone()], None));
+        // Le diff d'un fichier disparu est ignoré, pas celui d'un commit.
+        let kept = [
+            "graph:3".to_string(),
+            format!("diff:{a}"),
+            format!("review:c1:{a}"),
+            format!("commit:abc:{root}/parti.rs"),
+        ];
+        assert_eq!(ids(&center), kept);
+        assert_eq!(center.active.as_deref(), Some("graph:3"));
+        assert_eq!(
+            (open.ids, open.active),
+            (vec!["c1".into(), "c2".into()], Some("c2".into()))
+        );
+        assert_eq!(dirs, [root.clone(), format!("{root}/src")]);
+        assert_eq!((recent, count), (vec![a], Some(2)));
+        assert_eq!(
+            globals,
+            (
+                vec!["Affichage: Fichiers".to_string()],
+                Some(MarkdownMode::Preview),
+                Some(true),
+                Some("opus".to_string()),
+                Some(Autonomy::Edits)
+            )
+        );
+        assert_eq!(graphs.cards["/p#3#a"].open, Some(true));
+        assert_eq!(graphs.panels["expanded"].w, 700.);
+        assert_eq!(panels["zones"]["left"][0], "files");
+    }
+
+    /// Chaque enregistrement natif remplace sa donnée, et garde les onglets et les champs que la
+    /// version native ne montre pas.
+    #[test]
+    fn native_changes_keep_what_only_tauri_shows() {
+        let (base, core, root, file) = project();
+        let key = format!("ideuh.session:{root}");
+        write(
+            &file,
+            entries(&[(&key, &tauri_session(&root)), ("ideuh.plugin.demo", "[1]")]),
+        )
+        .unwrap();
+        let a = format!("{root}/a.rs");
+        // L'éditeur note son fichier avant que le centre n'ait lu ses onglets : le graphe affiché
+        // par la version Tauri n'est pas oublié.
+        let tabs = EditorTabs {
+            files: vec![a.clone()],
+            active: Some(a.clone()),
+        };
+        save_editor_tabs(&core, &root, &tabs).unwrap();
+        let mut center = center_tabs(&core, &root).unwrap();
+        assert_eq!(center.active.as_deref(), Some("graph:3"));
+
+        center.tabs.truncate(1);
+        center.active = None;
+        save_center_tabs(&core, &root, &center).unwrap();
+        let open = OpenConversations {
+            ids: vec!["c9".into()],
+            active: None,
+        };
+        save_open_conversations(&core, &root, &open).unwrap();
+        save_expanded(&core, &root, std::slice::from_ref(&root)).unwrap();
+        save_task_autonomy(&core, Autonomy::Bypass).unwrap();
+
+        let entries = raw(&file);
+        let found = (
+            center_tabs(&core, &root).unwrap(),
+            open_conversations(&core, &root).unwrap(),
+            expanded(&core, &root).unwrap(),
+            editor_tabs(&core, &root).unwrap(),
+        );
+        crate::test_util::remove_dir(&base);
+        assert_eq!(found, (center, open, vec![root.clone()], tabs));
+        assert_eq!(entries["ideuh.taskAutonomy"], "bypass");
+        assert_eq!(entries["ideuh.plugin.demo"], "[1]");
+        let session: Value = serde_json::from_str(entries[&key].as_str().unwrap()).unwrap();
+        let kinds: Vec<_> = session["tabs"].as_array().unwrap().iter().map(|t| &t["kind"]).collect();
+        assert_eq!(kinds, ["file", "graph", "web", "futur"]);
+        assert_eq!(session["webPages"][0]["title"], "Exemple");
+        assert_eq!(session["terminals"], 2);
+    }
+
+    /// Un champ ou un élément de type faux n'empêche pas de lire les autres, et reste au fichier.
+    #[test]
+    fn a_wrong_value_only_costs_itself() {
+        let (base, core, root, file) = project();
+        let session = r#"{"tabs":[3,{"id":"graph:1","kind":"graph","path":"1","conv":7}],"activeTab":"graph:1","claudeTabs":["c",null],"terminals":"deux","expanded":{},"webPages":null}"#;
+        let key = format!("ideuh.session:{root}");
+        let content = serde_json::json!({
+            &key: session,
+            "ideuh.markdownMode": 4,
+            "ideuh.taskAutonomy": "jamais",
+            "ideuh.graphView": r#"{"cards":[],"graphs":{"/p#1":{"view":"loin","look":{"dir":"tb","files":2}},"/p#2":0}}"#,
+            "ideuh.nouveau": { "a": 1 },
+        });
+        std::fs::write(&file, content.to_string()).unwrap();
+        let center = center_tabs(&core, &root).unwrap();
+        let open = open_conversations(&core, &root).unwrap();
+        let graphs = graph_view(&core).unwrap().unwrap().graphs;
+        assert_eq!((ids(&center), open.ids), (vec!["graph:1"], vec!["c".to_string()]));
+        assert_eq!(terminals(&core, &root).unwrap(), Some(0));
+        assert!(expanded(&core, &root).unwrap().is_empty());
+        assert_eq!(graphs["/p#1"].look.as_ref().unwrap().dir.as_deref(), Some("tb"));
+        assert!(graphs["/p#1"].view.is_none() && !graphs.contains_key("/p#2"));
+        assert_eq!(
+            (markdown_mode(&core).unwrap(), task_autonomy(&core).unwrap()),
+            (None, None)
+        );
+
+        save_terminals(&core, &root, 1).unwrap();
+        let after = raw(&file);
+        crate::test_util::remove_dir(&base);
+        assert_eq!(after["ideuh.markdownMode"], 4);
+        assert_eq!(after["ideuh.nouveau"]["a"], 1);
+        let kept: Value = serde_json::from_str(after[&key].as_str().unwrap()).unwrap();
+        assert_eq!((&kept["tabs"][0], &kept["terminals"]), (&3.into(), &1.into()));
+    }
+
+    /// Fichier tronqué : rien à reprendre, et la première écriture le garde à côté.
+    #[test]
+    fn a_truncated_file_is_kept_aside() {
+        let (base, core, root, file) = project();
+        assert_eq!(open_conversations(&core, &root).unwrap(), OpenConversations::default());
+        assert_eq!(tauri_layout(&file).unwrap(), None);
+        let cut = r#"{"ideuh.lang": "fr", "ideuh.sess"#;
+        std::fs::write(&file, cut).unwrap();
+        assert!(center_tabs(&core, &root).is_err());
+        save_terminals(&core, &root, 2).unwrap();
+        save_terminals(&core, &root, 3).unwrap();
+        let count = terminals(&core, &root).unwrap();
+        let aside = std::fs::read_to_string(file.with_extension("illisible-1.json")).unwrap();
+        let files = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
+        crate::test_util::remove_dir(&base);
+        assert_eq!((count, aside.as_str(), files), (Some(3), cut, 2));
     }
 }

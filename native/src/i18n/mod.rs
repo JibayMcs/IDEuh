@@ -45,6 +45,8 @@ pub fn set_language(language: Language) {
     let locale = sys_locale::get_locale().unwrap_or_default();
     let lang = Lang::from_setting(language, &locale);
     current::set(lang == Lang::Fr);
+    // Erreurs écrites par le cœur (base trop récente).
+    ideuh_core::i18n::set_ui_lang(lang);
     // Textes des composants de gpui-component.
     gpui_component::set_locale(lang.code());
 }
@@ -81,6 +83,15 @@ pub fn t_count(key: &str, count: i64, values: &[(&str, &str)]) -> SharedString {
     translate(key, &params)
 }
 
+/// Taille en octets ([`ideuh_core::disk::human`]), avec le séparateur décimal de la langue.
+pub fn byte_size(bytes: u64) -> String {
+    let text = ideuh_core::disk::human(bytes);
+    match lang() {
+        Lang::Fr => text.replace('.', ","),
+        Lang::En => text,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +104,15 @@ mod tests {
         assert_eq!(t("cle.inconnue"), "cle.inconnue");
         set_language(Language::Fr);
         assert_eq!(t("common.views.changes"), "Modifications");
+    }
+
+    #[test]
+    fn sizes_use_the_decimal_mark_of_the_language() {
+        set_language(Language::Fr);
+        assert_eq!(byte_size(584 * 1024), "584,0 Kio");
+        assert_eq!(byte_size(12), "12 o");
+        set_language(Language::En);
+        assert_eq!(byte_size(584 * 1024), "584.0 Kio");
     }
 
     #[test]

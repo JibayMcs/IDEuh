@@ -35,6 +35,15 @@ pub struct RenamePage {
 
 impl EventEmitter<RenamePage> for Workspace {}
 
+/// La page n'a plus lieu d'être : son onglet se ferme, sans rien demander. À n'émettre que si rien
+/// n'y est à perdre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosePage {
+    pub key: String,
+}
+
+impl EventEmitter<ClosePage> for Workspace {}
+
 /// Clé de la page désormais affichée au centre ; `None` : un fichier ou un graphe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageShown(pub Option<String>);

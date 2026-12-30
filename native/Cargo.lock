@@ -3338,11 +3338,12 @@ dependencies = [
 
 [[package]]
 name = "ideuh-native"
-version = "0.1.0"
+version = "0.4.37"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
  "chrono",
+ "embed-resource",
  "gpui",
  "gpui-base",
  "gpui-component",

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
 use gpui_component::Root;
-use gpui_component::dock::DockPlacement;
+use gpui_component::dock::{DockPlacement, InsertTarget, PaneRef};
 use ideuh_core::core::AppPaths;
 use ideuh_core::platform::Canonicalize;
 use ideuh_core::settings::{Settings, SettingsState};
@@ -33,7 +33,7 @@ fn unknown_holders_are_not_shown() {
     assert_eq!(who(&holder(0, "")), "");
 }
 
-fn wait<T>(
+pub(super) fn wait<T>(
     cx: &mut VisualTestContext,
     what: &str,
     mut check: impl FnMut(&mut VisualTestContext) -> Option<T>,
@@ -53,15 +53,22 @@ fn wait<T>(
     }
 }
 
-struct Bench {
-    state: Entity<AppState>,
-    main: Entity<MainWindow>,
+pub(super) struct Bench {
+    pub state: Entity<AppState>,
+    pub main: Entity<MainWindow>,
 }
 
 /// Fenêtre dont tous les fichiers sont sous `base`.
 fn window<'a>(base: &Path, cx: &'a mut TestAppContext) -> (Bench, &'a mut VisualTestContext) {
+    window_with(base, Settings::default(), cx)
+}
+
+pub(super) fn window_with<'a>(
+    base: &Path,
+    mut settings: Settings,
+    cx: &'a mut TestAppContext,
+) -> (Bench, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
-    let mut settings = Settings::default();
     settings.analysis.index = false;
     if cfg!(unix) {
         settings.terminal.shell = "/bin/sh".into();
@@ -92,7 +99,7 @@ fn window<'a>(base: &Path, cx: &'a mut TestAppContext) -> (Bench, &'a mut Visual
 
 impl Bench {
     /// Ouvre un projet vide et rend sa vue.
-    fn open(&self, root: &Path, cx: &mut VisualTestContext) -> Entity<WorkspaceView> {
+    pub fn open(&self, root: &Path, cx: &mut VisualTestContext) -> Entity<WorkspaceView> {
         std::fs::create_dir_all(root).unwrap();
         std::fs::write(root.join("a.txt"), "a\n").unwrap();
         let root = root.canonical().unwrap();
@@ -107,7 +114,7 @@ impl Bench {
     }
 }
 
-fn arrangement(view: &Entity<WorkspaceView>, cx: &mut VisualTestContext) -> Arrangement {
+pub(super) fn arrangement(view: &Entity<WorkspaceView>, cx: &mut VisualTestContext) -> Arrangement {
     view.read_with(cx, |view, cx| view.layout().read(cx).arrangement().clone())
 }
 
@@ -174,6 +181,7 @@ fn the_activity_bar_reaches_every_view_in_one_click(cx: &mut TestAppContext) {
     let (bench, cx) = window(base.path(), cx);
     let view = bench.open(&base.path().join("projet"), cx);
     for (button, shown) in [
+        ("activite-search.files", View::Search),
         ("activite-view.changes", View::Changes),
         ("activite-view.history", View::History),
         ("activite-view.tasks", View::Tasks),
@@ -188,14 +196,6 @@ fn the_activity_bar_reaches_every_view_in_one_click(cx: &mut TestAppContext) {
     let folded = arrangement(&view, cx);
     assert!(!folded.left.open && !folded.is_hidden(View::Files));
 
-    let tools = bench.main.read_with(cx, |main, _| main.tools());
-    let searching =
-        |cx: &mut VisualTestContext| tools.read_with(cx, |t, cx| t.search_panel(cx).is_some());
-    click("activite-search.files", cx);
-    assert!(searching(cx));
-    click("activite-search.files", cx);
-    assert!(!searching(cx));
-
     // Une vue du bas glissée sur un côté n'y a pas d'onglet : elle a son bouton.
     assert!(cx.debug_bounds("activite-view.terminal").is_none());
     edit(&view, cx, |layout, window, cx| {
@@ -203,6 +203,124 @@ fn the_activity_bar_reaches_every_view_in_one_click(cx: &mut TestAppContext) {
     });
     click("activite-view.terminal", cx);
     assert!(arrangement(&view, cx).is_shown(View::Terminal));
+}
+
+#[gpui::test]
+fn one_left_view_and_one_active_icon_at_a_time(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let view = bench.open(&base.path().join("projet"), cx);
+    let icons = [
+        (
+            View::Files,
+            "activite-view.files",
+            "activite-active-view.files",
+        ),
+        (
+            View::Search,
+            "activite-search.files",
+            "activite-active-search.files",
+        ),
+        (
+            View::Changes,
+            "activite-view.changes",
+            "activite-active-view.changes",
+        ),
+        (
+            View::History,
+            "activite-view.history",
+            "activite-active-view.history",
+        ),
+        (
+            View::Tasks,
+            "activite-view.tasks",
+            "activite-active-view.tasks",
+        ),
+    ];
+    let active = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let mut found = Vec::new();
+        for (view, _, mark) in icons {
+            if cx.debug_bounds(mark).is_some() {
+                found.push(view);
+            }
+        }
+        found
+    };
+    let shown = |cx: &mut VisualTestContext| {
+        let arrangement = arrangement(&view, cx);
+        let left = arrangement.views(DockPlacement::Left).into_iter();
+        left.filter(|view| arrangement.is_shown(*view))
+            .collect::<Vec<_>>()
+    };
+    let center = |cx: &mut VisualTestContext| cx.debug_bounds("centre-agrandir").unwrap().right();
+    assert_eq!(active(cx), [View::Files]);
+    let edge = center(cx);
+    for (wanted, button, _) in icons.into_iter().rev() {
+        click(button, cx);
+        assert_eq!(active(cx), [wanted]);
+        assert_eq!(shown(cx), [wanted]);
+        // Aucune colonne ne s'ajoute à côté du volet.
+        assert_eq!(center(cx), edge);
+    }
+    // Par le raccourci aussi, deux fois de suite.
+    for _ in 0..2 {
+        cx.simulate_keystrokes("ctrl-shift-f");
+        assert_eq!(active(cx), [View::Search]);
+        assert_eq!(shown(cx), [View::Search]);
+    }
+    // Un second clic replie le volet, comme pour les autres vues.
+    click("activite-search.files", cx);
+    assert!(active(cx).is_empty() && !arrangement(&view, cx).left.open);
+}
+
+/// Glisser la vue affichée ailleurs en découvre une autre, que personne n'a demandée.
+#[gpui::test]
+fn dragging_a_view_away_does_not_choose_its_neighbour(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let view = bench.open(&base.path().join("projet"), cx);
+    let (dock, layout) = view.read_with(cx, |v, _| (v.dock().clone(), v.layout().clone()));
+    edit(&view, cx, |layout, window, cx| {
+        layout.show(View::Changes, window, cx)
+    });
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let _events = cx.update(|_, cx| {
+        let chosen = chosen.clone();
+        cx.subscribe(&layout, move |_, event: &layout::Chosen, _| {
+            chosen.borrow_mut().push(event.0)
+        })
+    });
+    let panel = |view: &Entity<WorkspaceView>, cx: &App| view.read(cx).changes().entity_id().into();
+    let first_group = |placement, cx: &App| {
+        let dock = dock.read(cx);
+        let tree = dock.layout(placement).unwrap();
+        let mut nodes = tree.node_ids().into_iter();
+        nodes.find(|node| matches!(tree.find_node(*node).unwrap().kind(), PaneRef::Tabs { .. }))
+    };
+    cx.update(|window, cx| {
+        let target = InsertTarget::Tabs {
+            node: first_group(DockPlacement::Bottom, cx).unwrap(),
+            ix: None,
+            activate: true,
+        };
+        let moved = panel(&view, cx);
+        dock.update(cx, |dock, cx| dock.move_panel(moved, target, window, cx));
+    });
+    cx.run_until_parked();
+    let after = arrangement(&view, cx);
+    assert_eq!(after.place(View::Changes), Some(DockPlacement::Bottom));
+    assert!(after.is_shown(View::History), "le voisin prend la place");
+    assert!(chosen.borrow().is_empty(), "{:?}", chosen.borrow());
+
+    // Un onglet choisi dans son groupe, lui, est bien demandé.
+    cx.update(|window, cx| {
+        let tasks = view.read(cx).tasks().entity_id().into();
+        dock.update(cx, |dock, cx| dock.select_panel(tasks, window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(*chosen.borrow(), [View::Tasks]);
 }
 
 #[gpui::test]

@@ -29,13 +29,14 @@ use gpui_component::{ActiveTheme, Colorize, Icon, Sizable};
 use ideuh_core::core::{CoreEvent, ProjectEvent, executor};
 use ideuh_core::git::{self, ChangeKind};
 use ideuh_core::platform::Slash;
-use ideuh_core::{fs, repos};
+use ideuh_core::{fs, local_store, repos};
 
 use self::drag::{DraggedEntry, Ghost, Hover, highlight};
 use self::tree::{Reads, Row, Tree, is_under};
 use super::i18n::t;
 use super::icons::IconName;
 use super::refactor::Renamed;
+use crate::app::saver::Saver;
 use crate::app::{Status, Workspace};
 use crate::editor::EditorView;
 use crate::theme::{self, Palette};
@@ -126,7 +127,10 @@ pub struct ExplorerView {
     hover: Hover,
     /// Dossier survolé par un glisser, qui va se déplier.
     opening: Option<Task<()>>,
-    _subscriptions: [Subscription; 5],
+    /// Derniers dossiers dépliés enregistrés ; `None` tant que ceux de la session ne sont pas lus.
+    saved: Option<Vec<String>>,
+    saver: Option<Saver<Vec<String>>>,
+    _subscriptions: [Subscription; 6],
 }
 
 impl ExplorerView {
@@ -169,6 +173,7 @@ impl ExplorerView {
                     InputEvent::Change | InputEvent::Focus => {}
                 }
             }),
+            cx.observe_self(Self::save_expanded),
         ];
         let mut this = Self {
             workspace,
@@ -183,6 +188,8 @@ impl ExplorerView {
             moving_cut: Vec::new(),
             hover: Hover::default(),
             opening: None,
+            saved: None,
+            saver: None,
             _subscriptions: subscriptions,
         };
         this.follow_project(cx);
@@ -206,11 +213,67 @@ impl ExplorerView {
         if self.tree.as_ref().is_some_and(|tree| tree.root() == root) {
             return;
         }
+        self.restore_expanded(root.clone(), cx);
         let (tree, reads) = Tree::new(root);
         self.tree = Some(tree);
         self.read(reads, cx);
         self.refresh_git(cx);
         cx.notify();
+    }
+
+    /// Redéplie les dossiers de la dernière session qui existent encore.
+    fn restore_expanded(&mut self, root: String, cx: &mut Context<Self>) {
+        let core = self.workspace.read(cx).core().clone();
+        let (keeper, project) = (core.clone(), root.clone());
+        self.saved = None;
+        self.saver = Some(Saver::new(
+            "dossiers dépliés",
+            move |dirs: Vec<String>| local_store::save_expanded(&keeper, &project, &dirs),
+        ));
+        let asked = root.clone();
+        let reading = executor::spawn_blocking(move || {
+            let mut dirs = local_store::expanded(&core, &asked)?;
+            dirs.retain(|dir| is_under(dir, &asked) && Path::new(dir).is_dir());
+            Ok::<_, ideuh_core::error::Error>(dirs)
+        });
+        cx.spawn(async move |this, cx| {
+            let dirs = match reading.await {
+                Ok(Ok(dirs)) => dirs,
+                Ok(Err(e)) => {
+                    eprintln!("[ideuh] dossiers dépliés non retrouvés : {e}");
+                    Vec::new()
+                }
+                Err(_) => return,
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(tree) = this.tree.as_mut().filter(|tree| tree.root() == root) else {
+                    return;
+                };
+                // Dépliés entre-temps : ils sont à enregistrer.
+                let already = tree.expanded().len() > 1;
+                let reads = tree.restore(dirs);
+                this.saved = Some(match already {
+                    true => Vec::new(),
+                    false => tree.expanded(),
+                });
+                this.read(reads, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Enregistre les dossiers dépliés s'ils ont changé depuis la dernière fois.
+    fn save_expanded(&mut self, _: &mut Context<Self>) {
+        let (Some(tree), Some(saved), Some(saver)) = (&self.tree, &mut self.saved, &self.saver)
+        else {
+            return;
+        };
+        let expanded = tree.expanded();
+        if *saved != expanded {
+            saved.clone_from(&expanded);
+            saver.save(expanded);
+        }
     }
 
     fn read(&mut self, dirs: Reads, cx: &mut Context<Self>) {

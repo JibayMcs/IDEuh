@@ -13,6 +13,7 @@
 //! suppression dans worktree.rs, vérification dans verify.rs, session Claude dans session.rs.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use git2::{BranchType, Delta, DiffOptions, Oid, Repository};
 use rusqlite::{Connection, OptionalExtension};
@@ -445,11 +446,63 @@ const BACKUPS_KEPT: usize = 2;
 /// Début du nom des sauvegardes, suivi de la version du schéma sauvegardé.
 const BACKUP_PREFIX: &str = "ideuh.db.bak-v";
 
+/// Attente du verrou d'écriture par une commande de l'interface ou un outil MCP.
+pub(crate) const BUSY_WAIT: Duration = Duration::from_secs(5);
+
+/// Attente du même verrou par un fil de fond de l'orchestrateur ([`patient`]).
+///
+/// En WAL avec `synchronous = FULL`, une écriture tient le verrou pendant ses `fsync` : disque
+/// saturé (plusieurs compilations), chacun prend des secondes. SQLite attend par sondage, sans file :
+/// avec quelques connexions en concurrence, l'une d'elles dépasse [`BUSY_WAIT`] alors qu'aucune n'est
+/// bloquée. Personne n'attend devant un fil de fond : il patiente, sans que ce soit sans limite.
+pub(crate) const BACKGROUND_BUSY_WAIT: Duration = Duration::from_secs(120);
+
+thread_local! {
+    static WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(BUSY_WAIT) };
+}
+
+/// Tant que ce garde vit, les connexions ouvertes par ce fil ([`open_db`]) attendent le verrou
+/// d'écriture jusqu'à [`BACKGROUND_BUSY_WAIT`]. SQLite attend avant d'exécuter l'instruction : rien
+/// n'est rejoué, une opération non idempotente ne se fait donc jamais deux fois. Réservé aux fils de
+/// fond, jamais une commande de l'interface.
+#[must_use]
+pub(crate) fn patient() -> Patient {
+    Patient(WAIT.replace(BACKGROUND_BUSY_WAIT), std::marker::PhantomData)
+}
+
+/// Garde de [`patient`], propre à son fil (ni `Send` ni `Sync`).
+pub(crate) struct Patient(Duration, std::marker::PhantomData<*const ()>);
+
+impl Drop for Patient {
+    fn drop(&mut self) {
+        WAIT.set(self.0);
+    }
+}
+
+/// Exécute `f` dans une transaction qui prend le verrou d'écriture dès le début : tout est écrit ou
+/// rien, avec un seul `fsync` de validation. Dans une transaction déjà ouverte par l'appelant, `f`
+/// en fait simplement partie.
+pub(crate) fn atomic<T>(db: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    if !db.is_autocommit() {
+        return f(db);
+    }
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate).map_err(sql)?;
+    let value = f(&tx)?;
+    tx.commit().map_err(sql)?;
+    Ok(value)
+}
+
 pub(crate) fn open_db(root: &Path) -> Result<Connection> {
     let dir = ensure_state_dir(root)?;
     let path = dir.join("ideuh.db");
     let mut db = Connection::open(&path).map_err(sql)?;
-    db.execute_batch("PRAGMA busy_timeout = 5000;").map_err(sql)?;
+    db.busy_timeout(WAIT.get()).map_err(sql)?;
+    // Une connexion est ouverte par opération : sans ceci, la fermeture de la dernière recopie le
+    // journal WAL dans la base et le supprime, `fsync` compris, sous un verrou exclusif qui arrête
+    // aussi les lectures. Le journal reste sur le disque, aussi sûr, et se vide au fil des écritures
+    // (point de contrôle automatique, qui ne retient pas les autres).
+    db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(sql)?;
     // Refus avant toute écriture, changement de journal compris : une base d'un schéma plus
     // récent reste telle quelle.
     let version = schema_version(&db)?;
@@ -485,13 +538,10 @@ fn schema_version(db: &Connection) -> Result<usize> {
         .query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0))
         .map_err(sql)?;
     if version > MIGRATIONS.len() {
-        // L'interface reconnaît « version plus récente d'IDEuh » pour traduire le message
-        // (`reportError`, src/lib/store.ts).
-        return Err(Error::msg(format!(
-            "base créée par une version plus récente d'IDEuh, mettez IDEuh à jour \
-             (schéma {version}, schéma connu {})",
-            MIGRATIONS.len()
-        )));
+        return Err(Error::NewerDatabase {
+            version,
+            known: MIGRATIONS.len(),
+        });
     }
     Ok(version)
 }
@@ -1012,6 +1062,7 @@ mod tests {
 #[cfg(test)]
 mod db_tests {
     use super::*;
+    use crate::i18n::{Lang, catalog};
 
     fn project() -> PathBuf {
         let root = std::env::temp_dir().join(format!("ideuh-db-{}", uuid::Uuid::new_v4()));
@@ -1058,15 +1109,91 @@ mod db_tests {
             .execute_batch(&format!("CREATE TABLE futur (id); PRAGMA user_version = {newer}"))
             .unwrap();
         let before = std::fs::read(&path).unwrap();
-        for error in [open_db(&root).unwrap_err(), list(&root).unwrap_err()] {
-            let text = error.to_string();
+        let errors = [open_db(&root).unwrap_err(), list(&root).unwrap_err()];
+        for error in &errors {
             assert!(
-                text.contains("version plus récente d'IDEuh, mettez IDEuh à jour"),
-                "{text}"
+                matches!(error, Error::NewerDatabase { version, .. } if *version == newer),
+                "{error:?}"
             );
+        }
+        // Seul test qui déclare une langue d'interface : elle est commune au processus. Sans elle,
+        // le texte que la version Tauri reconnaît ; avec elle, `app.newerDatabase`.
+        let [error, _] = errors;
+        assert!(
+            error
+                .to_string()
+                .contains("version plus récente d'IDEuh, mettez IDEuh à jour")
+        );
+        for lang in [Lang::En, Lang::Fr] {
+            crate::i18n::set_ui_lang(lang);
+            let expected = catalog().translate(lang, "app.newerDatabase", &[]);
+            assert_ne!(expected, "app.newerDatabase");
+            assert_eq!(error.to_string(), expected);
         }
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(backups(&root).is_empty());
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn only_a_patient_thread_waits_longer() {
+        let root = project();
+        let wait = || -> u128 {
+            open_db(&root)
+                .unwrap()
+                .query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))
+                .unwrap() as u128
+        };
+        assert_eq!(wait(), BUSY_WAIT.as_millis());
+        {
+            let _patient = patient();
+            assert_eq!(wait(), BACKGROUND_BUSY_WAIT.as_millis());
+            // Les autres fils gardent leur délai.
+            std::thread::scope(|s| assert_eq!(s.spawn(wait).join().unwrap(), BUSY_WAIT.as_millis()));
+        }
+        assert_eq!(wait(), BUSY_WAIT.as_millis());
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Fermer la dernière connexion ne recopie pas le journal (verrou exclusif) et ne perd rien.
+    #[test]
+    fn closing_the_last_connection_keeps_the_journal() {
+        let root = project();
+        let db = open_db(&root).unwrap();
+        db.execute_batch("CREATE TABLE essai (a); INSERT INTO essai VALUES (7);")
+            .unwrap();
+        drop(db);
+        let wal = std::fs::metadata(root.join(STATE_DIR).join("ideuh.db-wal")).unwrap();
+        assert!(wal.len() > 0);
+        let value: i64 = open_db(&root)
+            .unwrap()
+            .query_row("SELECT a FROM essai", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(value, 7);
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn an_atomic_write_is_all_or_nothing_and_joins_the_callers_transaction() {
+        let root = project();
+        let db = open_db(&root).unwrap();
+        db.execute_batch("CREATE TABLE essai (a)").unwrap();
+        let count = || -> i64 { db.query_row("SELECT count(*) FROM essai", [], |r| r.get(0)).unwrap() };
+        let insert = |db: &Connection| db.execute("INSERT INTO essai VALUES (1)", []).map_err(sql);
+        let failed = atomic(&db, |db| {
+            insert(db)?;
+            Err::<(), _>(Error::msg("refusé"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(count(), 0);
+        atomic(&db, insert).unwrap();
+        assert_eq!(count(), 1);
+        // Transaction de l'appelant : c'est lui qui valide ou annule.
+        db.execute_batch("BEGIN").unwrap();
+        atomic(&db, insert).unwrap();
+        db.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(count(), 1);
+        drop(db);
         crate::test_util::remove_dir(root);
     }
 

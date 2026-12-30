@@ -49,19 +49,21 @@ Différences avec Linux (tout est isolé dans `crates/ideuh-core/src/platform.rs
 ## Publier une version
 
 ```bash
-npm run release 0.2.0     # version mise à jour partout, commit « Version 0.2.0 » et tag v0.2.0
-git push --follow-tags    # la CI construit l'AppImage et l'installateur Windows, et les publie dans les Releases
+scripts/release.sh 1.0.0  # version mise à jour partout, commit « Version 1.0.0 » et tag v1.0.0
+git push --follow-tags    # la CI construit, signe et publie la version native dans les Releases
 ```
 
-La CI de release (`.github/workflows/release.yml`) construit sur Ubuntu 22.04 : l'AppImage dépend d'une glibc ancienne et tourne aussi sur les distributions récentes. Elle refuse un tag qui ne correspond pas à la version de l'application, et publie `IDEuh-<version>-x86_64.AppImage` avec `SHA256SUMS`, notes générées depuis les commits. En parallèle, un job Windows construit l'installateur `IDEuh-<version>-x64-setup.exe` (NSIS, par utilisateur), ajouté à la même release avec son empreinte dans `SHA256SUMS`. Lancée à la main depuis l'onglet Actions, elle construit seulement l'AppImage et l'installateur (artefacts du run), sans rien publier.
+Le script (bash, sans node) refuse un arbre modifié, un tag existant ou une version d'un autre format que `X.Y.Z` ou `X.Y.Z-beta.N`. Il change la version des deux applications, `native/Cargo.toml` et `native/Cargo.lock` compris. Il lui faut cargo et les dépendances déjà en cache (`--offline`).
+
+La CI de release (`.github/workflows/release.yml`) publie la **version native** : `IDEuh-<version>-x86_64.AppImage` (construite sur Ubuntu 22.04, pour sa glibc ancienne), l'installateur `IDEuh-<version>-x64-setup.exe` (NSIS, par utilisateur), leurs signatures `.sig` et `SHA256SUMS`, avec des notes tirées des commits. La release reste un brouillon, que le serveur de mises à jour ignore, jusqu'à ce que ces cinq fichiers y soient. Elle refuse un tag qui ne correspond pas à la version, et ne modifie jamais une release déjà publiée. Une bêta est publiée en préversion : le serveur ne la propose pas tant que `INCLUDE_PRERELEASES` vaut `false`. Lancée à la main depuis l'onglet Actions, elle construit et signe sans rien publier (artefacts du run).
 
 ### Mises à jour automatiques
 
 Le dépôt étant privé, les releases sont servies par `https://ideuh.jibaymcs.fr` (dépôt `service-developpement/ideuh-backend`, hébergé sur Dokploy), qui exige une clé d'accès. IDEuh cherche une nouvelle version au démarrage puis toutes les six heures (`crates/ideuh-core/src/updater.rs`) ; la version courante s'affiche dans la barre de titre, devient « Mise à jour X.Y.Z » quand il y en a une, et l'installation (téléchargement, vérification de la signature, remplacement de l'AppImage, redémarrage) se fait à la demande.
 
-- **Signature** : la CI signe l'AppImage et publie `IDEuh-<version>-x86_64.AppImage.sig` ; une release sans signature n'est pas proposée. Clé publique dans `tauri.conf.json` (`plugins.updater.pubkey`), clé privée et mot de passe dans les secrets du dépôt (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`), sauvegardés dans `~/.tauri/ideuh-updater.*` : sans eux, plus aucune mise à jour ne peut être signée.
-- **Clé d'accès** : secret `IDEUH_UPDATE_KEY`, compilé dans l'application par la CI ; un build local n'en a pas et ne cherche pas de mise à jour.
-- **Build local de l'AppImage** : `createUpdaterArtifacts` exige la clé de signature ; `TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/ideuh-updater.key)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat ~/.tauri/ideuh-updater.password)" npm run tauri build -- --bundles appimage`.
+- **Signature** : la CI signe l'AppImage et l'installateur avec `scripts/sign-release.sh` (binaire officiel `minisign`, épinglé par empreinte), au format de `tauri signer sign`, que vérifient les versions 0.4.x (plugin de Tauri) comme la version native ; la signature porte la version. Une release sans signature n'est pas proposée. Clé publique dans `tauri.conf.json` (`plugins.updater.pubkey`), clé privée et mot de passe dans les secrets du dépôt (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`), sauvegardés dans `~/.tauri/ideuh-updater.*` : sans eux, plus aucune mise à jour ne peut être signée.
+- **Clé d'accès** : secret `IDEUH_UPDATE_KEY`, compilé dans l'application par la CI (un tag sans lui échoue) ; un build local n'en a pas et ne cherche pas de mise à jour.
+- **Build local de l'AppImage Tauri** : `createUpdaterArtifacts` exige la clé de signature ; `TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/ideuh-updater.key)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat ~/.tauri/ideuh-updater.password)" npm run tauri build -- --bundles appimage`. Celui de la version native ne signe rien (voir `native/README.md`).
 
 ## Vérifications
 
