@@ -89,6 +89,8 @@ fn library_path_fix(value: &str, inside: impl Fn(&str) -> bool) -> Option<Option
 }
 
 /// Environnement des enfants d'une AppImage : (variable, nouvelle valeur ou retrait).
+/// Un autre montage d'AppImage compte comme le sien : après la mise à jour depuis la version Tauri,
+/// qui relance sans nettoyer son environnement, les variables visent encore l'ancien montage.
 /// Sans `APPDIR`, seul `LD_LIBRARY_PATH` est nettoyé : `ideuh --mcp` reçoit les bibliothèques de
 /// l'AppImage (voir `mcp::conversation_server`), que ses enfants ne doivent pas hériter.
 fn appimage_fixes(env: &[(String, String)]) -> Vec<(String, Option<String>)> {
@@ -101,7 +103,7 @@ fn appimage_fixes(env: &[(String, String)]) -> Vec<(String, Option<String>)> {
             .collect();
     };
     let inside = |e: &str| e == appdir || e.starts_with(&format!("{appdir}/"));
-    let library_inside = |e: &str| inside(e) || in_appimage_mount(e);
+    let in_appimage = |e: &str| inside(e) || in_appimage_mount(e);
     let mut fixes: Vec<(String, Option<String>)> = APPIMAGE_ONLY.iter().map(|v| (v.to_string(), None)).collect();
     let saved = SAVED_LIBRARY_PATH.iter().find_map(|v| get(v));
     for (var, value) in env {
@@ -110,23 +112,23 @@ fn appimage_fixes(env: &[(String, String)]) -> Vec<(String, Option<String>)> {
             continue;
         }
         if var == "LD_LIBRARY_PATH" {
-            fixes.extend(library_path_fix(value, library_inside).map(|v| (var.to_string(), v)));
+            fixes.extend(library_path_fix(value, in_appimage).map(|v| (var.to_string(), v)));
         } else if APPIMAGE_OVERRIDES.contains(&var) || var == "GST_PLUGIN_SCANNER_1_0" {
-            if value.split(':').any(inside) {
+            if value.split(':').any(in_appimage) {
                 fixes.push((var.to_string(), None));
             }
         } else if APPIMAGE_PATHS.contains(&var) || var.starts_with("PYTHON") || var.starts_with("PERL") {
-            // Une variable qui ne mène pas dans l'AppImage est celle de l'utilisateur.
-            if !value.split(':').any(inside) {
+            // Une variable qui ne mène dans aucune AppImage est celle de l'utilisateur.
+            if !value.split(':').any(in_appimage) {
                 continue;
             }
-            let kept: Vec<&str> = value.split(':').filter(|e| !e.is_empty() && !inside(e)).collect();
+            let kept: Vec<&str> = value.split(':').filter(|e| !e.is_empty() && !in_appimage(e)).collect();
             fixes.push((var.to_string(), (!kept.is_empty()).then(|| kept.join(":"))));
         }
     }
     if let Some(saved) = saved {
         let saved =
-            library_path_fix(saved, library_inside).unwrap_or_else(|| (!saved.is_empty()).then(|| saved.to_string()));
+            library_path_fix(saved, in_appimage).unwrap_or_else(|| (!saved.is_empty()).then(|| saved.to_string()));
         fixes.push(("LD_LIBRARY_PATH".into(), saved));
         fixes.extend(SAVED_LIBRARY_PATH.iter().map(|v| (v.to_string(), None)));
     }
@@ -888,6 +890,41 @@ mod tests {
             ("LD_LIBRARY_PATH", "/opt/ideuh/usr/lib:APP/usr/lib:/opt/ideuh-libs"),
         ]));
         assert!(fixes.contains(&("LD_LIBRARY_PATH".to_string(), Some("/opt/ideuh-libs".to_string()))));
+    }
+
+    /// Mise à jour depuis la version Tauri : `APPDIR` est le nouveau montage, les variables de
+    /// l'ancien AppRun visent toujours l'ancien.
+    #[test]
+    fn appimage_env_of_a_previous_mount_is_removed() {
+        let env = vars(&[
+            ("APPDIR", "/tmp/.mount_neuf"),
+            ("PYTHONHOME", "/tmp/.mount_ancien/usr/"),
+            (
+                "PATH",
+                "/tmp/.mount_ancien/usr/bin/:/home/u/.cargo/bin:/tmp/.mount_ancien/bin/:/usr/bin",
+            ),
+            (
+                "XDG_DATA_DIRS",
+                "/tmp/.mount_ancien/usr/share/:/usr/share:/home/u/share",
+            ),
+            ("GTK_PATH", "/tmp/.mount_ancien//usr/lib/gtk-3.0:/usr/lib64/gtk-3.0"),
+            (
+                "GST_PLUGIN_SCANNER_1_0",
+                "/tmp/.mount_ancien/usr/lib/gst-plugin-scanner",
+            ),
+            ("PERLLIB", "/tmp/.mount_ancien/usr/share/perl5/:"),
+            ("PYTHONSTARTUP", "/home/u/.pythonrc"),
+            ("GTK_IM_MODULE_FILE", "/home/u/immodules.cache"),
+        ]);
+        let fixes = appimage_fixes(&env);
+        let get = |k: &str| fixes.iter().find(|(v, _)| v == k).map(|(_, v)| v.clone());
+        for var in ["PYTHONHOME", "GTK_PATH", "GST_PLUGIN_SCANNER_1_0", "PERLLIB"] {
+            assert_eq!(get(var), Some(None), "{var}");
+        }
+        assert_eq!(get("PATH"), Some(Some("/home/u/.cargo/bin:/usr/bin".into())));
+        assert_eq!(get("XDG_DATA_DIRS"), Some(Some("/usr/share:/home/u/share".into())));
+        assert_eq!(get("PYTHONSTARTUP"), None, "celle de l'utilisateur");
+        assert_eq!(get("GTK_IM_MODULE_FILE"), None, "celle de l'utilisateur");
     }
 
     #[test]
