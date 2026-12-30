@@ -546,6 +546,34 @@ fn tabs_answer_to_the_keyboard(cx: &mut TestAppContext) {
     assert_ne!(before, after);
 }
 
+/// Un clic sur un onglet du bas mène à sa vue, même s'il est déjà actif : la frappe y va.
+#[gpui::test]
+fn a_bottom_tab_gives_the_focus_to_its_view(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let view = bench.open(&base.path().join("projet"), cx);
+    let terminals = view.read_with(cx, |view, _| view.terminals().clone());
+    let in_terminal = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            gpui::Focusable::focus_handle(terminals.read(cx), cx).contains_focused(window, cx)
+        })
+    };
+    // Repliée, déjà actif, puis au retour d'un autre onglet, lui aussi cliqué deux fois.
+    click("onglet-du-bas-0", cx);
+    assert!(arrangement(&view, cx).is_shown(View::Terminal));
+    assert!(in_terminal(cx), "zone dépliée");
+    click("onglet-du-bas-0", cx);
+    assert!(in_terminal(cx), "onglet déjà actif");
+    let tab_focus = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
+    click("onglet-du-bas-1", cx);
+    assert!(!in_terminal(cx));
+    let problems = tab_focus(cx);
+    click("onglet-du-bas-1", cx);
+    assert_eq!(tab_focus(cx), problems);
+    click("onglet-du-bas-0", cx);
+    assert!(in_terminal(cx), "autre onglet");
+}
+
 /// Dans une petite fenêtre, les barres du bas suivent la disposition compacte.
 #[gpui::test]
 fn bars_follow_the_size_of_the_window(cx: &mut TestAppContext) {

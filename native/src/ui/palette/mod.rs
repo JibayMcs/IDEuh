@@ -50,12 +50,12 @@ pub struct Entry {
 
 impl Entry {
     /// `title` : celui du moment (voir [`offer`]).
-    pub fn new(command: &'static Command, title: SharedString, shortcut: Option<&String>) -> Self {
+    pub fn new(command: &'static Command, title: SharedString, shortcut: Option<String>) -> Self {
         Self {
             command,
             category: t(command.category.key()),
             title,
-            shortcut: shortcut.map(|s| s.clone().into()),
+            shortcut: shortcut.map(Into::into),
         }
     }
 

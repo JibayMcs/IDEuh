@@ -455,6 +455,8 @@
   },
   "frame": {
     "shift": "Shift",
+    "enter": "Enter",
+    "resetMessage": "Positions, sizes and hidden panels will return to the default layout. The bottom panel will fold, and so will the right one if the project has no conversation.",
     "commands": "Commands",
     "toggleTheme": "Switch between light and dark theme",
     "home": "Show the home page",

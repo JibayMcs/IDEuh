@@ -352,10 +352,15 @@ impl Group {
                             .child(title_of(&panel, window, cx)),
                     )
                     .on_click({
-                        let group = group.clone();
-                        move |_, window, cx| match view.filter(|_| folded) {
-                            Some(view) => run(view.command(), window, cx),
-                            None => group.select_tab(index, window, cx),
+                        let (group, panel) = (group.clone(), panel.clone());
+                        move |_, window, cx| {
+                            match view.filter(|_| folded) {
+                                Some(view) => run(view.command(), window, cx),
+                                None => group.select_tab(index, window, cx),
+                            }
+                            // L'onglet a pris le focus à l'appui, et un onglet déjà actif ne le
+                            // rend pas : ce qu'on tape ensuite va à la vue affichée.
+                            panel.focus_handle(cx).focus(window, cx);
                         }
                     });
                 droppable(draggable(tab, group, index, cx), group, Some(index))

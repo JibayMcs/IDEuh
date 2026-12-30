@@ -13,8 +13,8 @@ use ideuh_core::local_store;
 
 use super::super::commands::{
     CloseTab, FileSymbols, NewConversation, NewTerminal, OpenUrl, Orchestrate, QuickOpen,
-    RenameSymbol, SearchFiles, SearchSymbols, SendActiveFile, ShowHelp, ShowPalette, ToggleBypass,
-    UndoRefactor, keymap,
+    RenameSymbol, SearchFiles, SearchSymbols, SendActiveFile, Shortcuts, ShowHelp, ShowPalette,
+    ToggleBypass, UndoRefactor,
 };
 use super::super::help;
 use super::super::search::{SearchEvent, SearchView};
@@ -136,7 +136,7 @@ impl Tools {
     ) {
         // Disponibilité lue depuis le focus courant, avant que la palette ne le prenne.
         self.close(window, cx);
-        let map = keymap(cx);
+        let shortcuts = Shortcuts::now(cx);
         let project = project.map(|project| project.read(cx));
         let entries = COMMANDS
             .iter()
@@ -144,7 +144,7 @@ impl Tools {
             .filter(|command| window.is_action_available(command.action().as_ref(), cx))
             .filter_map(|command| {
                 let title = offer(command, project, cx)?;
-                Some(Entry::new(command, title, map.combos(command.id).first()))
+                Some(Entry::new(command, title, shortcuts.keys(command.id)))
             })
             .collect();
         let recent = self.recent_commands.clone();
