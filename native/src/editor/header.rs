@@ -41,6 +41,7 @@ impl EditorView {
     pub(super) fn file_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let path = self.path()?.to_path_buf();
         let switch = self.mode_switch(cx);
+        let source = self.source_button(cx);
         let changes = self.has_diff(&path, cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -119,6 +120,7 @@ impl EditorView {
                 .border_color(border)
                 .child(place)
                 .children(changes)
+                .children(source)
                 .when_some(switch, |header, switch| header.child(switch))
                 .into_any_element(),
         )

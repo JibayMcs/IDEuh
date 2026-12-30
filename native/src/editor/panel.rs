@@ -1,5 +1,6 @@
 //! Dessin de l'éditeur : barre des onglets, bandeau de conflit, aller à la ligne, texte et sa
-//! colonne d'annotations, barre d'état. L'en-tête du fichier est dans `header.rs`.
+//! colonne d'annotations. L'en-tête du fichier est dans `header.rs`, la position du curseur dans la barre
+//! d'état de la fenêtre (`ui::statusbar`).
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -587,51 +588,47 @@ impl EditorView {
         });
     }
 
-    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let choice = self.source_choice().map(|source| {
-            let label = match source {
-                true => "native.media.showPreview",
-                false => "native.media.showSource",
-            };
+    /// Montre la source d'un fichier qui a un aperçu, ou l'inverse ; posé dans son en-tête.
+    pub(super) fn source_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let source = self.source_choice()?;
+        let label = match source {
+            true => "native.media.showPreview",
+            false => "native.media.showSource",
+        };
+        Some(
             Button::new("source-ou-apercu")
+                .debug_selector(|| "source-ou-apercu".into())
                 .ghost()
-                .xsmall()
+                .small()
                 .label(t(label))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_source(!source, window, cx);
-                }))
-        });
-        // Un aperçu n'a ni curseur ni fins de ligne.
-        let text = self
-            .active_state()
-            .filter(|_| self.active_media().is_none());
-        let mut parts: Vec<String> = Vec::new();
-        if let (Some(tab), Some(state)) = (self.tabs.active(), text) {
-            let cursor = state.read(cx).cursor_position();
-            let line = (cursor.line + 1).to_string();
-            let column = (cursor.character + 1).to_string();
-            let position = [("line", line.as_str()), ("column", column.as_str())];
-            parts.push(t_with("native.editor.position", &position).into());
-            let language = lsp::language_of(&tab.path).map_or(tab.data.language, |l| l.name);
-            parts.push(language.to_string());
-            if tab.data.large {
-                parts.push(t("native.editor.largeFile").into());
-            }
-            let crlf = self.docs.is_crlf(&tab.path.slash());
-            parts.push(if crlf { "CRLF" } else { "LF" }.to_string());
+                })),
+        )
+    }
+
+    /// Pour la barre d'état : la position du curseur, puis le langage et les fins de ligne. Rien
+    /// devant un aperçu, qui n'a ni l'un ni l'autre.
+    pub fn caret(&self, cx: &App) -> Option<(SharedString, SharedString)> {
+        if self.active_media().is_some() {
+            return None;
         }
-        h_flex()
-            .flex_none()
-            .justify_end()
-            .gap_4()
-            .px_2()
-            .py_0p5()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .children(choice)
-            .children(parts.into_iter().map(|part| div().flex_none().child(part)))
+        let (tab, state) = (self.tabs.active()?, self.active_state()?);
+        let cursor = state.read(cx).cursor_position();
+        let line = (cursor.line + 1).to_string();
+        let column = (cursor.character + 1).to_string();
+        let position = [("line", line.as_str()), ("column", column.as_str())];
+        let language = lsp::language_of(&tab.path).map_or(tab.data.language, |l| l.name);
+        let mut file = language.to_string();
+        if tab.data.large {
+            file = format!("{file} · {}", t("native.editor.largeFile"));
+        }
+        let ends = match self.docs.is_crlf(&tab.path.slash()) {
+            true => "CRLF",
+            false => "LF",
+        };
+        let file = format!("{file} · {ends}").into();
+        Some((t_with("native.editor.position", &position), file))
     }
 }
 
@@ -847,8 +844,5 @@ impl Render for EditorView {
             .children(self.notice_banner(cx))
             .children(self.line_bar(cx))
             .child(div().flex_1().min_h_0().child(self.body(window, cx)))
-            .when(self.tabs.iter().len() > 0, |view| {
-                view.child(self.status_bar(cx))
-            })
     }
 }

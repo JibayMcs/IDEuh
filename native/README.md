@@ -165,8 +165,11 @@ MCP) et les quotas communs (`ui::conversations::usage`), qui ont leurs propres m
 réglages ne gardent que les quotas et la machine. Une mesure manquante s'écrit, elle ne vaut jamais
 zéro ; sans serveur prêt, les compteurs montrent un tiret. Le coût suit `appearance.show_costs`, la
 machine `appearance.show_system`. Quand la place manque, `fit` envoie la machine, le coût puis MCP
-dans le menu de débordement, et retire enfin les jauges des quotas, jamais leur pourcentage. Un
-élément dont le détail est ouvert reste dans la barre : c'est lui qui le porte.
+dans le menu de débordement, et retire enfin les jauges des quotas, jamais leur pourcentage, puis le
+langage du fichier. La branche et le serveur se tronquent. Un assistant qui n'est pas installé n'est que
+dans le détail des quotas. C'est la seule barre d'état : l'éditeur n'en a pas, il donne la position du
+curseur par `EditorView::caret`. Un clic sur un compteur affiche sa vue (`WorkspaceView::show`), sans
+jamais la replier. Un élément dont le détail est ouvert reste dans la barre : c'est lui qui le porte.
 
 ## Ajouter
 

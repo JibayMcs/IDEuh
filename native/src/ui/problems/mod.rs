@@ -406,6 +406,17 @@ impl ProblemsView {
         cx.notify();
     }
 
+    /// Montre ce que compte la barre d'état : aucune erreur ni aucun avertissement n'est filtré.
+    pub fn show_counted(&mut self, cx: &mut Context<Self>) {
+        self.filter(
+            |filters| {
+                filters.errors = true;
+                filters.warnings = true;
+            },
+            cx,
+        );
+    }
+
     fn filter(&mut self, change: impl FnOnce(&mut Filters), cx: &mut Context<Self>) {
         change(&mut self.filters);
         self.shown = None;

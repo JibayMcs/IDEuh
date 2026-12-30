@@ -42,7 +42,7 @@ pub fn value(meter: &Meter) -> SharedString {
 
 /// Une infobulle qui dit tout sans ouvrir le détail.
 pub fn hint(meters: &Meters) -> SharedString {
-    let lines = meters.list().iter().map(|meter| {
+    let lines = meters.installed().map(|meter| {
         let quota = t_with("native.conversations.usage", &[("name", &meter.name)]);
         let state = match meter.reading() {
             Reading::Used(limit) => used(limit),
@@ -54,7 +54,11 @@ pub fn hint(meters: &Meters) -> SharedString {
         )
         .to_string()
     });
-    lines.collect::<Vec<_>>().join("\n").into()
+    let lines: Vec<_> = lines.collect();
+    match lines.is_empty() {
+        true => t("native.status.quotas"),
+        false => lines.join("\n").into(),
+    }
 }
 
 fn used(limit: &UsageLimit) -> SharedString {
@@ -62,12 +66,11 @@ fn used(limit: &UsageLimit) -> SharedString {
     t_with("native.status.quotaUsed", &[("percent", &percent)])
 }
 
-/// Nom, jauge et pourcentage de chaque assistant.
+/// Nom, jauge et pourcentage de chaque assistant installé ; sans aucun, de quoi ouvrir le détail.
 pub fn summary(meters: &Meters, gauges: bool, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let items: Vec<_> = meters
-        .list()
-        .iter()
+        .installed()
         .map(|meter| {
             let item = h_flex()
                 .flex_none()
@@ -90,7 +93,8 @@ pub fn summary(meters: &Meters, gauges: bool, cx: &App) -> impl IntoElement + us
             })
         })
         .collect();
-    h_flex().gap_3().text_sm().children(items)
+    let none = items.is_empty().then(|| t("native.status.quotas"));
+    h_flex().gap_3().text_sm().children(items).children(none)
 }
 
 /// Une limite : ce qui est utilisé, sa jauge, et quand elle repart de zéro.
@@ -126,6 +130,7 @@ fn assistant(meter: &Meter, cx: &App) -> gpui::Div {
         .map(|(index, limit)| limit_row(meter, index, limit, cx))
         .collect();
     let missing = match meter.reading() {
+        _ if !meter.installed => Some(t("native.status.quotaNotInstalled")),
         Reading::Pending => Some(t("native.status.quotaPending")),
         Reading::Missing if meter.error().is_none() => Some(t("native.status.quotaEmpty")),
         _ => None,

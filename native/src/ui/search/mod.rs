@@ -1,6 +1,7 @@
 //! Recherche dans les fichiers du projet (Ctrl+Maj+F) : texte ou expression régulière, par
 //! `ideuh_core::search`, résultats cliquables, et remplacement avec aperçu de chaque occurrence.
-//! Une vue par onglet : la saisie et les résultats restent quand on la masque.
+//! Une vue par projet, dans son dock : la saisie et les résultats restent quand une autre prend sa
+//! place.
 
 mod excluded;
 #[cfg(test)]
@@ -12,12 +13,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FontWeight, HighlightStyle, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    StrikethroughStyle, Styled, StyledText, Subscription, Task, Window, div,
-    prelude::FluentBuilder, px, uniform_list,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, Subscription, Task, Window,
+    div, prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use ideuh_core::core::executor;
@@ -34,10 +36,6 @@ use crate::editor::EditorView;
 
 /// Attente après une frappe, comme la version Tauri.
 const DEBOUNCE: Duration = Duration::from_millis(250);
-
-pub enum SearchEvent {
-    Close,
-}
 
 #[derive(Clone, Copy)]
 enum Row {
@@ -86,12 +84,58 @@ pub struct SearchView {
     /// Fichiers dont les occurrences sont repliées.
     folded: HashSet<String>,
     rows: Vec<Row>,
+    focus: FocusHandle,
+    /// Élément d'où l'on est venu, à qui Échap rend le focus.
+    previous: Option<FocusHandle>,
     /// Recherche en cours : une nouvelle la remplace.
     pending: Option<Task<()>>,
     _inputs: [Subscription; 4],
 }
 
-impl EventEmitter<SearchEvent> for SearchView {}
+impl EventEmitter<PanelEvent> for SearchView {}
+
+/// Le champ de recherche : montrer la vue, c'est vouloir y écrire.
+impl Focusable for SearchView {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.query.focus_handle(cx)
+    }
+}
+
+impl BasePanel for SearchView {
+    /// Nom enregistré dans une disposition : à ne plus changer.
+    fn panel_name(&self) -> &'static str {
+        "ideuh.search"
+    }
+
+    fn closable(&self, _: &App) -> bool {
+        false
+    }
+}
+
+impl Panel for SearchView {
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        t("common.views.search")
+    }
+
+    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
+        let rerun = Button::new("relancer")
+            .icon(IconName::RefreshCw)
+            .tooltip(t("search.rerun"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.notice = None;
+                this.run(Duration::ZERO, cx);
+            }));
+        let fold = Button::new("replier-resultats")
+            .icon(IconName::ListChevronsDownUp)
+            .tooltip(t("search.toggleFold"))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_fold(cx)));
+        Some(vec![rerun, fold])
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+}
 
 impl SearchView {
     pub fn new(
@@ -143,13 +187,27 @@ impl SearchView {
             searching: false,
             folded: HashSet::new(),
             rows: Vec::new(),
+            focus: cx.focus_handle(),
+            previous: None,
             pending: None,
             _inputs: [a, b, c, d],
         }
     }
 
+    /// Place le curseur dans la recherche.
     pub fn focus_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.contains_focused(window, cx) {
+            self.previous = window.focused(cx);
+        }
         self.query.update(cx, |query, cx| query.focus(window, cx));
+    }
+
+    /// Rend le focus d'où l'on vient, sinon à l'éditeur. La vue reste, comme les autres.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.previous.take();
+        previous
+            .unwrap_or_else(|| self.editor.focus_handle(cx))
+            .focus(window, cx);
     }
 
     pub fn set_query(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -690,6 +748,7 @@ fn highlight(found: &SearchMatch) -> Range<usize> {
 impl Render for SearchView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let flags = h_flex()
+            .flex_none()
             .child(self.flag_button(
                 Flag::Case,
                 IconName::CaseSensitive,
@@ -706,7 +765,7 @@ impl Render for SearchView {
             ))
             .child(self.flag_button(Flag::Regex, IconName::Regex, "search.regex", self.regex, cx));
         let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = theme.muted_foreground;
         let summary = self.summary();
         let total = self.result.as_ref().map_or(0, |r| r.total);
         let confirmation = self.confirming.then(|| self.confirmation(cx));
@@ -717,26 +776,6 @@ impl Render for SearchView {
                 .icon(icon)
                 .tooltip(t(tooltip))
         };
-        let tools = h_flex()
-            .child(
-                tool("relancer", IconName::RefreshCw, "search.rerun").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.notice = None;
-                        this.run(Duration::ZERO, cx);
-                    },
-                )),
-            )
-            .child(
-                tool("replier", IconName::ListChevronsDownUp, "search.toggleFold")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_fold(cx))),
-            )
-            .child(
-                Button::new("fermer-recherche")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::X)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Close))),
-            );
         let chevron = match self.replace_open {
             true => IconName::ChevronDown,
             false => IconName::ChevronRight,
@@ -755,12 +794,11 @@ impl Render for SearchView {
         });
         v_flex()
             .size_full()
-            .border_r_1()
-            .border_color(border)
+            .track_focus(&self.focus)
             .text_sm()
-            .capture_action(cx.listener(|_, _: &Escape, _, cx| {
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 cx.stop_propagation();
-                cx.emit(SearchEvent::Close);
+                this.leave(window, cx);
             }))
             .child(
                 v_flex()
@@ -768,22 +806,22 @@ impl Render for SearchView {
                     .gap_1()
                     .child(
                         h_flex()
-                            .justify_between()
-                            .child(t("prefs.keys.cmd.search.files"))
-                            .child(tools),
-                    )
-                    .child(
-                        h_flex().gap_1().child(open_replace).child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&self.query).suffix(flags)),
-                        ),
+                            .gap_1()
+                            .child(open_replace)
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.query))),
                     )
                     .children(replace_row)
+                    // Hors du champ : dans un volet étroit, il ne resterait pas de quoi écrire.
+                    .child(
+                        h_flex()
+                            .items_start()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().text_color(muted).child(summary))
+                            .child(flags),
+                    )
                     .child(Input::new(&self.include))
                     .child(Input::new(&self.exclude))
-                    .child(div().text_color(muted).child(summary))
                     .children(self.notice.clone().map(|notice| div().child(notice)))
                     .children(confirmation),
             )

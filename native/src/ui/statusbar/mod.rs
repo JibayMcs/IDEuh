@@ -1,5 +1,6 @@
 //! Barre d'état, en bas de la fenêtre : à gauche le projet à l'écran (branche, problèmes, serveur
-//! de langage), à droite les quotas, le coût, les serveurs MCP et la machine. Chaque élément ouvre
+//! de langage), à droite le curseur du fichier affiché, les quotas, le coût, les serveurs MCP et la
+//! machine. Chaque élément ouvre
 //! son détail. Elle ne mesure rien : elle montre ce que les autres vues savent déjà, et se redessine
 //! quand elles changent.
 
@@ -67,9 +68,17 @@ fn rule(cx: &App) -> impl IntoElement + use<> {
     div().flex_none().w(px(1.)).h(px(12.)).bg(border)
 }
 
+/// Ce dont dépend un dessin de la barre, lu une seule fois pour tous ses éléments.
+struct Known<'a> {
+    project: &'a WorkspaceView,
+    entity: &'a Entity<WorkspaceView>,
+    shortcuts: &'a Shortcuts,
+    health: Health,
+}
+
 /// Branche du dépôt affiché ; absente sans dépôt.
-fn branch(project: &WorkspaceView, cx: &App) -> Option<(SharedString, Button)> {
-    let git = project.changes().read(cx).git().read(cx);
+fn branch(known: &Known, cx: &App) -> Option<(SharedString, Button)> {
+    let git = known.project.changes().read(cx).git().read(cx);
     git.dir()?;
     let status = git.status();
     let name = status.branch.clone()?;
@@ -77,26 +86,33 @@ fn branch(project: &WorkspaceView, cx: &App) -> Option<(SharedString, Button)> {
         true => "native.status.detached",
         false => "native.status.branch",
     };
-    let hint = Shortcuts::now(cx).hint(t_with(key, &[("name", &name)]), "git.branches");
+    let hint = t_with(key, &[("name", &name)]);
     let name = SharedString::from(name);
     let content = h_flex()
+        .min_w_0()
         .gap_1p5()
         .text_sm()
-        .child(Icon::new(IconName::GitBranch).xsmall())
-        .child(div().max_w(gpui::rems(16.)).truncate().child(name.clone()));
+        .child(Icon::new(IconName::GitBranch).xsmall().flex_none())
+        .child(
+            div()
+                .min_w_0()
+                .max_w(gpui::rems(16.))
+                .truncate()
+                .child(name.clone()),
+        );
     let button = button("etat-branche")
-        .tooltip(hint)
+        .flex_shrink_1()
+        .min_w_0()
+        .tooltip(known.shortcuts.hint(hint, "git.branches"))
         .child(content)
         .on_click(|_, window, cx| run("git.branches", window, cx));
     Some((name, button))
 }
 
 /// Erreurs et avertissements. Sans serveur prêt, un tiret à la place de zéro : rien n'a été vérifié.
-fn problems(project: &WorkspaceView, cx: &App) -> impl IntoElement + use<> {
-    let editor = project.editor();
-    let lsp = editor.read(cx).lsp();
-    let counts = lsp.read(cx).counts();
-    let ready = matches!(lsp::project_health(lsp, editor, cx), Health::Ready(_));
+fn problems(known: &Known, cx: &App) -> impl IntoElement + use<> {
+    let counts = known.project.editor().read(cx).lsp().read(cx).counts();
+    let ready = matches!(known.health, Health::Ready(_));
     let theme = roles(cx);
     let count = |icon: IconName, tone: &'static str, count: usize| {
         let tone = match count {
@@ -113,10 +129,7 @@ fn problems(project: &WorkspaceView, cx: &App) -> impl IntoElement + use<> {
             .child(text)
     };
     let hint = match counts.errors + counts.warnings {
-        0 if !ready => {
-            let health = lsp::project_health(lsp, editor, cx);
-            super::problems::describe(&health, cx).2
-        }
+        0 if !ready => super::problems::describe(&known.health, cx).2,
         _ => t_with(
             "native.status.problems",
             &[
@@ -125,7 +138,6 @@ fn problems(project: &WorkspaceView, cx: &App) -> impl IntoElement + use<> {
             ],
         ),
     };
-    let command = View::Problems.command();
     let content = h_flex()
         .gap_2()
         .text_sm()
@@ -135,10 +147,52 @@ fn problems(project: &WorkspaceView, cx: &App) -> impl IntoElement + use<> {
             theme.attention,
             counts.warnings,
         ));
+    let project = known.entity.clone();
     button("etat-problemes")
-        .tooltip(Shortcuts::now(cx).hint(hint, command))
+        .tooltip(known.shortcuts.hint(hint, View::Problems.command()))
         .child(content)
-        .on_click(move |_, window, cx| run(command, window, cx))
+        .on_click(move |_, window, cx| {
+            project.update(cx, |project, cx| project.show_problems(window, cx))
+        })
+}
+
+/// Montre les tâches, où chaque graphe dit son coût. Jamais une bascule : la vue peut déjà y être.
+fn show_costs(project: &Entity<WorkspaceView>, window: &mut Window, cx: &mut App) {
+    project.update(cx, |project, cx| project.show(View::Tasks, window, cx));
+}
+
+/// Position du curseur, puis langage et fins de ligne, si le fichier est à l'écran.
+fn caret(project: &WorkspaceView, cx: &App) -> Option<(SharedString, SharedString)> {
+    let center = project.center().read(cx);
+    // Un graphe ou une page à la place du fichier, ou le centre masqué.
+    let covered = center.active().is_some() || center.active_page().is_some();
+    let shown = project
+        .layout()
+        .read(cx)
+        .arrangement()
+        .is_shown(View::Editor);
+    (shown && !covered).then(|| project.editor().read(cx).caret(cx))?
+}
+
+fn caret_button(
+    known: &Known,
+    (position, file): (SharedString, SharedString),
+    whole: bool,
+) -> Button {
+    let hint = known
+        .shortcuts
+        .hint(t("native.editor.goToLine"), "editor.goToLine");
+    let text = match whole {
+        true => format!("{position} · {file}").into(),
+        false => position,
+    };
+    let editor = known.project.editor().clone();
+    button("etat-position")
+        .tooltip(SharedString::from(format!("{file}\n{hint}")))
+        .child(div().text_sm().child(text))
+        .on_click(move |_, window, cx| {
+            editor.update(cx, |editor, cx| editor.ask_line(window, cx));
+        })
 }
 
 impl StatusBar {
@@ -249,6 +303,7 @@ impl StatusBar {
         &self,
         branch: Option<&SharedString>,
         cost: Option<&SharedString>,
+        caret: Option<&(SharedString, SharedString)>,
         window: &Window,
         cx: &App,
     ) -> Vec<Part> {
@@ -256,33 +311,37 @@ impl StatusBar {
         // Largeur moyenne d'un caractère du texte de la barre, et marges d'un élément.
         let text = |chars: usize| chars as f32 * rem * 0.875 * 0.55;
         let edge = rem * 1.5;
-        let meters = self.meters.read(cx).list();
-        let quotas = meters.iter().map(|meter| {
+        let meters = self.meters.read(cx);
+        let quotas = meters.installed().map(|meter| {
             text(meter.name.chars().count() + quotas::value(meter).chars().count()) + rem * 1.5
         });
         let mut fixed = quotas.sum::<f32>() + edge + 24.;
         let mut parts = Vec::new();
-        if let Some((system, _)) = &self.system
-            && !system.read(cx).is_open()
-        {
-            parts.push((Part::System, rem * 21.));
+        // Ouvert, un élément n'est plus à céder, mais il prend toujours sa place.
+        let mut give = |part: Part, width: f32, open: bool| match open {
+            true => fixed += width,
+            false => parts.push((part, width)),
+        };
+        if let Some((system, _)) = &self.system {
+            give(Part::System, rem * 21., system.read(cx).is_open());
         }
         if let Some(cost) = cost {
-            parts.push((Part::Cost, text(cost.chars().count()) + rem + edge));
+            give(Part::Cost, text(cost.chars().count()) + rem + edge, false);
         }
         if let Some(followed) = &self.followed {
             let project = followed.project.read(cx);
             let branch = branch.map_or(0, |name| name.chars().count().min(32));
-            // Branche, compteurs et serveur : ils se tronquent s'il le faut encore.
+            give(Part::Mcp, rem * 6. + edge, project.mcp().read(cx).is_open());
+            // Branche, compteurs et serveur : la branche et le serveur se tronquent s'il manque
+            // encore de la place, les compteurs jamais.
             fixed += text(branch) + rem * 7. + text(18) + 3. * edge;
-            if !project.mcp().read(cx).is_open() {
-                parts.push((Part::Mcp, rem * 6. + edge));
-            }
         }
-        parts.push((
-            Part::Gauges,
-            meters.len() as f32 * rem * (quotas::GAUGE + 0.5),
-        ));
+        let gauges = meters.installed().count() as f32 * rem * (quotas::GAUGE + 0.5);
+        parts.push((Part::Gauges, gauges));
+        if let Some((position, file)) = caret {
+            fixed += text(position.chars().count()) + edge;
+            parts.push((Part::File, text(file.chars().count() + 3)));
+        }
         let widths = Widths {
             room: window.viewport_size().width.as_f32(),
             fixed,
@@ -296,8 +355,8 @@ impl StatusBar {
         let system = self.system.as_ref().map(|(system, _)| system.clone());
         let system = system.filter(|_| hidden.contains(&Part::System));
         let cost = cost.filter(|_| hidden.contains(&Part::Cost));
-        let project = self.followed.as_ref().map(|f| f.project.clone());
-        let project = project.filter(|_| hidden.contains(&Part::Mcp));
+        let tasks = self.followed.as_ref().map(|f| f.project.clone());
+        let project = tasks.clone().filter(|_| hidden.contains(&Part::Mcp));
         if system.is_none() && cost.is_none() && project.is_none() {
             return None;
         }
@@ -305,11 +364,12 @@ impl StatusBar {
             .icon(IconName::Ellipsis)
             .tooltip(t("native.status.more"))
             .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, cx| {
-                let cost = cost.clone().map(|cost| {
+                let tasks = tasks.clone();
+                let cost = cost.clone().zip(tasks).map(|(cost, project)| {
                     let label = t_with("native.status.costShort", &[("cost", &cost)]);
                     PopupMenuItem::new(label)
                         .icon(IconName::CircleDollarSign)
-                        .on_click(|_, window, cx| run(View::Tasks.command(), window, cx))
+                        .on_click(move |_, window, cx| show_costs(&project, window, cx))
                 });
                 // Le menu se ferme d'abord : le détail s'ouvre ensuite, à la place de son élément.
                 let mcp = project.as_ref().map(|project| {
@@ -341,35 +401,54 @@ impl StatusBar {
 impl Render for StatusBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cost = self.cost(cx);
-        let project = self.followed.as_ref().map(|f| f.project.read(cx));
-        let (name, branch) = project.and_then(|project| branch(project, cx)).unzip();
-        let hidden = self.given_up(name.as_ref(), cost.as_ref(), window, cx);
+        let shortcuts = Shortcuts::now(cx);
+        let known = self.followed.as_ref().map(|followed| {
+            let project = followed.project.read(cx);
+            let editor = project.editor();
+            Known {
+                project,
+                entity: &followed.project,
+                shortcuts: &shortcuts,
+                health: lsp::project_health(editor.read(cx).lsp(), editor, cx),
+            }
+        });
+        let known = known.as_ref();
+        let (name, branch) = known.and_then(|known| branch(known, cx)).unzip();
+        let caret = known.and_then(|known| caret(known.project, cx));
+        let hidden = self.given_up(name.as_ref(), cost.as_ref(), caret.as_ref(), window, cx);
         let shown = |part: Part| !hidden.contains(&part);
+        let caret_item = known
+            .zip(caret)
+            .map(|(known, caret)| caret_button(known, caret, shown(Part::File)).into_any_element());
 
         let mut left: Vec<AnyElement> = branch.into_iter().map(|b| b.into_any_element()).collect();
         let mut right = Vec::new();
-        if let Some(project) = project {
-            let editor = project.editor();
-            left.push(problems(project, cx).into_any_element());
-            left.push(lsp::badge(editor.read(cx).lsp(), editor, cx).into_any_element());
+        if let Some(known) = known {
+            let editor = known.project.editor();
+            left.push(problems(known, cx).into_any_element());
+            let lsp = editor.read(cx).lsp();
+            let server = lsp::badge(&known.health, lsp, editor, cx);
+            // Le menu enveloppe le bouton d'un élément qui, seul, garderait toute sa largeur.
+            let server = div().flex_shrink_1().min_w_0().child(server);
+            left.push(server.into_any_element());
             if let Some(cost) = cost.clone().filter(|_| shown(Part::Cost)) {
                 let hint = t_with("native.status.cost", &[("cost", &cost)]);
-                let command = View::Tasks.command();
                 let content = h_flex()
                     .gap_1()
                     .text_sm()
                     .child(Icon::new(IconName::CircleDollarSign).xsmall())
                     .child(cost);
+                let project = known.entity.clone();
                 right.push(
                     button("etat-cout")
-                        .tooltip(Shortcuts::now(cx).hint(hint, command))
+                        .tooltip(shortcuts.hint(hint, View::Tasks.command()))
                         .child(content)
-                        .on_click(move |_, window, cx| run(command, window, cx))
+                        .on_click(move |_, window, cx| show_costs(&project, window, cx))
                         .into_any_element(),
                 );
             }
             if shown(Part::Mcp) {
-                right.push(project.mcp().clone().into_any_element());
+                right.push(known.project.mcp().clone().into_any_element());
             }
         }
         if let Some((system, _)) = self.system.as_ref().filter(|_| shown(Part::System)) {
@@ -379,6 +458,10 @@ impl Render for StatusBar {
         // Aucun assistant du registre n'a de quota : rien à en dire.
         if !self.meters.read(cx).list().is_empty() {
             right.insert(0, self.quotas(shown(Part::Gauges), window, cx));
+        }
+        // Devant les quotas, comme dans la maquette.
+        if let Some(caret) = caret_item {
+            right.insert(0, caret);
         }
 
         let ruled = |items: Vec<AnyElement>, cx: &App| {

@@ -27,6 +27,8 @@ const AFTER_STOP: Duration = Duration::from_secs(3);
 pub struct Meter {
     pub id: AssistantId,
     pub name: SharedString,
+    /// Son outil est sur la machine ; supposé tel avant la première mesure.
+    pub installed: bool,
     usage: Option<Usage>,
     error: Option<SharedString>,
     loading: bool,
@@ -128,6 +130,7 @@ impl Meters {
                 Some(Meter {
                     id: AssistantId::parse(&assistant.id)?,
                     name: assistant.name.into(),
+                    installed: true,
                     usage: None,
                     error: None,
                     loading: false,
@@ -147,6 +150,11 @@ impl Meters {
 
     pub fn list(&self) -> &[Meter] {
         &self.meters
+    }
+
+    /// Ceux dont l'outil est sur la machine : les autres n'ont rien à dire hors du détail.
+    pub fn installed(&self) -> impl Iterator<Item = &Meter> {
+        self.meters.iter().filter(|meter| meter.installed)
     }
 
     pub fn unmetered(&self) -> &[SharedString] {
@@ -173,17 +181,37 @@ impl Meters {
             }
             meter.loading = true;
             let (core, id) = (self.core.clone(), meter.id);
-            let reading = executor::spawn(async move { assistants::usage(&core, id).await });
+            let reading = executor::spawn(async move {
+                let installed = assistants::installed(&core, id).await;
+                (installed, assistants::usage(&core, id).await)
+            });
             cx.spawn(async move |this, cx| {
-                let result = match reading.await {
-                    Ok(result) => result.map_err(|e| e.to_string()),
-                    Err(e) => Err(e.to_string()),
+                let (installed, result) = match reading.await {
+                    Ok((installed, result)) => (installed.ok(), result.map_err(|e| e.to_string())),
+                    Err(e) => (None, Err(e.to_string())),
                 };
-                let _ = this.update(cx, |this, cx| this.measured(id, result, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(installed) = installed {
+                        this.set_installed(id, installed, cx);
+                    }
+                    this.measured(id, result, cx);
+                });
             })
             .detach();
         }
         cx.notify();
+    }
+
+    pub(in crate::ui) fn set_installed(
+        &mut self,
+        id: AssistantId,
+        installed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(meter) = self.meters.iter_mut().find(|meter| meter.id == id) {
+            meter.installed = installed;
+            cx.notify();
+        }
     }
 
     pub(in crate::ui) fn measured(
