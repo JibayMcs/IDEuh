@@ -10,6 +10,8 @@ mod identity;
 pub mod layout;
 mod panels;
 mod recents;
+#[cfg(all(test, unix))]
+mod takeover_tests;
 #[cfg(test)]
 mod tests;
 

@@ -1,6 +1,6 @@
 //! Présentation d'un graphe, gardée d'une session à l'autre : caméra, disposition, tailles et
-//! dépliage des cartes. Un fichier par graphe, dans la configuration de l'application (la version
-//! Tauri les garde dans `ideuh.graphView`, hors d'atteinte d'ici).
+//! dépliage des cartes. Un fichier par graphe, dans la configuration de l'application. Tant qu'un
+//! graphe n'a pas le sien, sa présentation dans la version Tauri (`ideuh.graphView`) est reprise.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use ideuh_core::error::Result;
 use ideuh_core::fs;
 use ideuh_core::graph_model::layout::{Dir, EdgeStyle, Spacing};
+use ideuh_core::local_store::GraphView as Former;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -117,6 +118,64 @@ impl PanelPrefs {
     }
 }
 
+/// Présentation d'un graphe dans la version Tauri ; `None` si elle n'en a rien gardé.
+pub fn former_view(former: &Former, root: &str, graph: i64, created_at: i64) -> Option<SavedView> {
+    let key = format!("{root}#{graph}");
+    let nodes = format!("{key}#");
+    let mut cards: BTreeMap<String, CardView> = former
+        .cards
+        .iter()
+        .filter_map(|(id, card)| {
+            let card = CardView {
+                w: card.w,
+                h: card.h,
+                open: card.open.unwrap_or(false),
+                ..CardView::default()
+            };
+            Some((id.strip_prefix(&nodes)?.to_string(), card))
+        })
+        .collect();
+    let state = former.graphs.get(&key);
+    for (id, place) in state.iter().flat_map(|state| &state.endpoints) {
+        let card = cards.entry(id.clone()).or_default();
+        (card.x, card.y) = (place.x, place.y);
+        card.w = place.w.or(card.w);
+        card.h = place.h.or(card.h);
+    }
+    if state.is_none() && cards.is_empty() {
+        return None;
+    }
+    let camera = state.and_then(|state| state.view.as_ref());
+    let look = state.and_then(|state| state.look.as_ref());
+    let is = |value: Option<&String>, word: &str| value.is_some_and(|value| value == word);
+    Some(SavedView {
+        created_at,
+        // Un zoom nul ne vient pas de l'interface.
+        camera: camera.filter(|at| at.z > 0.).map(|at| Camera {
+            x: at.x,
+            y: at.y,
+            zoom: at.z,
+        }),
+        size: None,
+        look: look.map_or_else(Look::default, |look| Look {
+            vertical: is(look.dir.as_ref(), "tb"),
+            step: is(look.edges.as_ref(), "step"),
+            wide: is(look.spacing.as_ref(), "wide"),
+            files: look.files.unwrap_or(true),
+        }),
+        cards,
+    })
+}
+
+/// Taille du panneau du nœud dans la version Tauri, qui en a une par mode : celle du mode en cours.
+pub fn former_panel(former: &Former) -> Option<PanelPrefs> {
+    let expanded = former.sections.get("panel:expanded") == Some(&true);
+    let mode = if expanded { "expanded" } else { "compact" };
+    let size = former.panels.get(mode)?;
+    let usable = size.w > 0. && size.h > 0.;
+    usable.then(|| PanelPrefs::default().resized(size.w as f32, size.h as f32))
+}
+
 /// Dossier des vues, dans la configuration de l'application.
 fn dir(config: &Path) -> PathBuf {
     config.join("graph-views")
@@ -153,6 +212,41 @@ pub fn write<T: Serialize>(file: &Path, value: &T) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Au format de `src/lib/nodeView.ts`.
+    #[test]
+    fn the_view_of_the_tauri_version_is_converted() {
+        let former: Former = serde_json::from_str(
+            r#"{"cards":{"/p#3#a":{"w":320,"h":120,"open":true},"/p#31#a":{"open":true},"/q#3#b":{}},
+                "sections":{"panel:expanded":true},
+                "panels":{"compact":{"w":400,"h":300},"expanded":{"w":700,"h":9000}},
+                "graphs":{"/p#3":{"view":{"x":10,"y":-4,"z":0.5},"endpoints":{"__merge":{"x":900,"y":40}},
+                "output":true,"look":{"dir":"tb","edges":"step","spacing":"wide","files":false}}}}"#,
+        )
+        .unwrap();
+        let view = former_view(&former, "/p", 3, 7).unwrap();
+        let camera = Camera {
+            x: 10.,
+            y: -4.,
+            zoom: 0.5,
+        };
+        assert_eq!((view.created_at, view.camera), (7, Some(camera)));
+        let look = Look {
+            vertical: true,
+            step: true,
+            wide: true,
+            files: false,
+        };
+        assert_eq!(view.look, look);
+        assert_eq!(view.cards.keys().collect::<Vec<_>>(), ["__merge", "a"]);
+        assert_eq!(view.cards["a"].w, Some(320.));
+        assert!(view.cards["a"].open);
+        assert_eq!(view.cards["__merge"].x, Some(900.));
+        assert_eq!(former_view(&former, "/p", 4, 7), None);
+        let panel = former_panel(&former).unwrap();
+        assert_eq!((panel.w, panel.h, panel.floating), (700., 1400., false));
+        assert_eq!(former_panel(&Former::default()), None);
+    }
 
     #[test]
     fn a_view_is_written_and_read_back() {

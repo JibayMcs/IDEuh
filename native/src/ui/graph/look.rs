@@ -14,6 +14,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use ideuh_core::core::Core;
+use ideuh_core::local_store;
 
 use super::GraphView;
 use super::links::Writer;
@@ -34,6 +35,10 @@ const SAVE_DELAY: Duration = Duration::from_millis(400);
 pub struct Kept {
     view: PathBuf,
     panel: PathBuf,
+    /// D'où vient la présentation de la version Tauri, pour un graphe qui n'a pas encore la sienne.
+    core: Core,
+    root: String,
+    graph: i64,
 }
 
 /// Ce qui a été relu.
@@ -51,15 +56,37 @@ impl Kept {
         Some(Self {
             view: view::view_file(config, root, graph),
             panel: view::panel_file(config),
+            core: core.clone(),
+            root: root.to_string(),
+            graph,
         })
     }
 
-    /// Bloquant.
-    pub fn read(self) -> Read {
+    /// `created_at` : date de création du graphe. Bloquant.
+    pub fn read(self, created_at: i64) -> Read {
+        let (own_view, own_panel) = (self.view.exists(), self.panel.exists());
+        // Ce que la version native a enregistré l'emporte toujours, même devenu illisible.
+        let former = match own_view && own_panel {
+            true => None,
+            false => local_store::graph_view(&self.core).unwrap_or_else(|e| {
+                eprintln!("[ideuh] ancienne présentation des graphes non lue : {e}");
+                None
+            }),
+        };
+        let former = former.as_ref();
         Read {
-            view: view::read(&self.view),
+            view: match own_view {
+                true => view::read(&self.view),
+                false => {
+                    former.and_then(|f| view::former_view(f, &self.root, self.graph, created_at))
+                }
+            },
             file: self.view,
-            panel: view::read(&self.panel).unwrap_or_default(),
+            panel: match own_panel {
+                true => view::read(&self.panel),
+                false => former.and_then(view::former_panel),
+            }
+            .unwrap_or_default(),
             panel_file: self.panel,
         }
     }

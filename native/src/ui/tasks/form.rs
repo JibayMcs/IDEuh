@@ -14,6 +14,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use ideuh_core::assistants::{self, AssistantId, AssistantInfo};
 use ideuh_core::core::executor;
+use ideuh_core::local_store;
 use ideuh_core::platform::Slash;
 use ideuh_core::repos::{self, RepoRef};
 use ideuh_core::tasks::{Autonomy, Created, NewTask, task_create};
@@ -39,6 +40,8 @@ pub struct Form {
     executor: AssistantId,
     model: Option<String>,
     autonomy: Autonomy,
+    /// Choisie dans ce formulaire : la dernière, lue après coup, ne la remplace pas.
+    chosen: bool,
     repos: Vec<RepoRef>,
     repo: String,
     creating: bool,
@@ -73,6 +76,7 @@ impl Form {
             executor: settings.assistants.tasks,
             model: None,
             autonomy: settings.tasks.autonomy,
+            chosen: false,
             repos: Vec::new(),
             repo: String::new(),
             creating: false,
@@ -80,11 +84,17 @@ impl Form {
             _events: events,
         };
         this.find_repos(cx);
+        this.recall_autonomy(cx);
         this
     }
 
     pub fn focus_title(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.title.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn autonomy(&self) -> Autonomy {
+        self.autonomy
     }
 
     /// Dépôts du projet : le choix n'est montré que s'il y en a plusieurs.
@@ -101,6 +111,33 @@ impl Form {
                 }
                 this.repos = found;
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reprend l'autonomie de la dernière tâche créée ; à défaut, celle des réglages reste.
+    fn recall_autonomy(&self, cx: &mut Context<Self>) {
+        let core = self.workspace.read(cx).core().clone();
+        let reading = executor::spawn_blocking(move || {
+            local_store::task_autonomy(&core).unwrap_or_else(|e| {
+                eprintln!("[ideuh] dernière autonomie non lue : {e}");
+                None
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(last)) = reading.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if !this.chosen {
+                    this.autonomy = match last {
+                        local_store::Autonomy::Auto => Autonomy::Auto,
+                        local_store::Autonomy::Edits => Autonomy::Edits,
+                        local_store::Autonomy::Bypass => Autonomy::Bypass,
+                    };
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -137,6 +174,17 @@ impl Form {
         self.creating = true;
         self.error = None;
         cx.notify();
+        let last = match self.autonomy {
+            Autonomy::Auto => local_store::Autonomy::Auto,
+            Autonomy::Edits => local_store::Autonomy::Edits,
+            Autonomy::Bypass => local_store::Autonomy::Bypass,
+        };
+        let keeper = core.clone();
+        executor::spawn_blocking(move || {
+            if let Err(e) = local_store::save_task_autonomy(&keeper, last) {
+                eprintln!("[ideuh] autonomie non enregistrée : {e}");
+            }
+        });
         let creating = executor::spawn(async move { task_create(&core, &root, task).await });
         cx.spawn(async move |this, cx| {
             let result = flatten(creating.await);
@@ -266,7 +314,10 @@ impl Render for Form {
                         autonomy(self.autonomy),
                         AUTONOMIES.map(|a| (autonomy(a), a)).into(),
                         view,
-                        |form, autonomy| form.autonomy = autonomy,
+                        |form, autonomy| {
+                            form.autonomy = autonomy;
+                            form.chosen = true;
+                        },
                     )),
             )
             .children(

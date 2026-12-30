@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use gpui::Context;
-use ideuh_core::core::executor;
-use ideuh_core::layout;
+use ideuh_core::core::{Core, executor};
+use ideuh_core::{layout, local_store};
 use serde_json::{Map, Value};
 
 use super::{AppState, CommandFailed};
@@ -49,25 +49,46 @@ impl Pending {
 
 impl LayoutFile {
     /// Le fichier de l'utilisateur, lu avant que la fenêtre n'existe.
-    pub(super) fn of_user() -> Self {
+    pub(super) fn of_user(core: &Core) -> Self {
         // Jamais depuis un test : il réécrirait la disposition de l'utilisateur.
         if cfg!(test) {
             return Self::default();
         }
-        layout::path().map(Self::read).unwrap_or_default()
+        layout::path()
+            .map(|path| Self::read(path, core))
+            .unwrap_or_default()
     }
 
-    fn read(path: PathBuf) -> Self {
+    fn read(path: PathBuf, core: &Core) -> Self {
         let content = layout::load(&path).unwrap_or_else(|e| {
             eprintln!("[ideuh] disposition non lue : {e}");
             None
         });
+        // Une version Tauri d'avant `layout.json` n'a la sienne que dans son localStorage.
+        let chosen = |layout: &Value| {
+            [layout::NATIVE, "zones"]
+                .iter()
+                .any(|k| layout.get(k).is_some())
+        };
+        let content = match content {
+            Some(layout) if chosen(&layout) => Some(layout),
+            other => former(core).or(other),
+        };
         Self {
             path: Some(path),
             content,
             ..Self::default()
         }
     }
+}
+
+/// Disposition gardée par la version Tauri dans son localStorage.
+fn former(core: &Core) -> Option<Value> {
+    let file = core.paths.data_dir().ok()?.join(local_store::FILE);
+    local_store::tauri_layout(&file).unwrap_or_else(|e| {
+        eprintln!("[ideuh] ancienne disposition non lue : {e}");
+        None
+    })
 }
 
 impl AppState {
@@ -128,6 +149,6 @@ impl AppState {
     /// Autre fichier que celui de l'utilisateur, pour les tests.
     #[cfg(test)]
     pub(crate) fn set_layout_file(&mut self, file: PathBuf) {
-        self.layout = LayoutFile::read(file);
+        self.layout = LayoutFile::read(file, self.core());
     }
 }

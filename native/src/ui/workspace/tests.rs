@@ -33,7 +33,7 @@ fn unknown_holders_are_not_shown() {
     assert_eq!(who(&holder(0, "")), "");
 }
 
-fn wait<T>(
+pub(super) fn wait<T>(
     cx: &mut VisualTestContext,
     what: &str,
     mut check: impl FnMut(&mut VisualTestContext) -> Option<T>,
@@ -53,15 +53,22 @@ fn wait<T>(
     }
 }
 
-struct Bench {
-    state: Entity<AppState>,
-    main: Entity<MainWindow>,
+pub(super) struct Bench {
+    pub state: Entity<AppState>,
+    pub main: Entity<MainWindow>,
 }
 
 /// Fenêtre dont tous les fichiers sont sous `base`.
 fn window<'a>(base: &Path, cx: &'a mut TestAppContext) -> (Bench, &'a mut VisualTestContext) {
+    window_with(base, Settings::default(), cx)
+}
+
+pub(super) fn window_with<'a>(
+    base: &Path,
+    mut settings: Settings,
+    cx: &'a mut TestAppContext,
+) -> (Bench, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
-    let mut settings = Settings::default();
     settings.analysis.index = false;
     if cfg!(unix) {
         settings.terminal.shell = "/bin/sh".into();
@@ -92,7 +99,7 @@ fn window<'a>(base: &Path, cx: &'a mut TestAppContext) -> (Bench, &'a mut Visual
 
 impl Bench {
     /// Ouvre un projet vide et rend sa vue.
-    fn open(&self, root: &Path, cx: &mut VisualTestContext) -> Entity<WorkspaceView> {
+    pub fn open(&self, root: &Path, cx: &mut VisualTestContext) -> Entity<WorkspaceView> {
         std::fs::create_dir_all(root).unwrap();
         std::fs::write(root.join("a.txt"), "a\n").unwrap();
         let root = root.canonical().unwrap();
@@ -107,7 +114,7 @@ impl Bench {
     }
 }
 
-fn arrangement(view: &Entity<WorkspaceView>, cx: &mut VisualTestContext) -> Arrangement {
+pub(super) fn arrangement(view: &Entity<WorkspaceView>, cx: &mut VisualTestContext) -> Arrangement {
     view.read_with(cx, |view, cx| view.layout().read(cx).arrangement().clone())
 }
 

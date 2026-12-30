@@ -261,6 +261,11 @@ impl DiffPage {
         self.show_source(source, cx);
     }
 
+    /// Ce que la page compare.
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
     fn show_source(&mut self, source: Source, cx: &mut Context<Self>) {
         if self.source != source {
             self.conversation = conversation_of(&source).or(self.conversation.take());
