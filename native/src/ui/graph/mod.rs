@@ -587,9 +587,9 @@ impl GraphView {
         }
         let kind = t(&format!("orchestrator.kind.{}", kind_key(node.kind)));
         CardText {
-            kind: capitalized(&kind),
+            kind: state_style::capitalized(&kind),
             id: node.id.clone().into(),
-            state: capitalized(&state_style::node_of(node.kind, node.state).label()),
+            state: state_style::node_of(node.kind, node.state).label(),
             title: one_line(&node.title),
             detail: excerpt(&detail, 2000),
             foot: one_line(&foot),
@@ -821,18 +821,6 @@ impl GraphView {
             let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
         });
     }
-}
-
-/// La première lettre en capitale : ces mots sont aussi employés au milieu d'une phrase.
-fn capitalized(text: &str) -> SharedString {
-    let mut letters = text.chars();
-    let first = letters.next().map(char::to_uppercase);
-    first
-        .into_iter()
-        .flatten()
-        .chain(letters)
-        .collect::<String>()
-        .into()
 }
 
 /// Une ligne, sans retour ni blancs répétés.

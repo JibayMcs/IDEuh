@@ -6,13 +6,15 @@
     "clean": "Clean up",
     "clean_size": "Clean up ({size})",
     "measuring": "Measuring",
+    "activity": "Last activity: {when}",
     "no_recent": "No recent project.",
     "refresh": "Measure again",
     "sort_date": "Last opened",
-    "sort_weight": "Weight",
+    "sort_weight": "Size",
     "warning": "Cleanup unavailable: {reason}",
     "sort": "Sort projects",
-    "summary": "{count} project(s) · {size}",
+    "summary_one": "{count} project · {size}",
+    "summary_other": "{count} projects · {size}",
     "summary_recoverable": "{size} recoverable",
     "note": "All bars share the same scale. Cleanup lists what will be deleted before asking for confirmation."
   },
@@ -229,8 +231,15 @@
     "opening": "Opening the project"
   },
   "settings": {
+    "group": {
+      "permissions": "Permissions",
+      "notifications": "Notifications",
+      "interface": "Interface",
+      "statusBar": "Status bar"
+    },
     "open": "Settings",
     "close": "Close (Esc)",
+    "back": "Back",
     "number": "Whole number between {min} and {max}",
     "noFile": "No configuration folder: the settings cannot be saved.",
     "claudePlugin": "Claude extension",
@@ -252,7 +261,8 @@
     "orphan": "Orphan worktree",
     "partial": "{name}: {size} freed. Kept items:\n{kept}",
     "stale_build": "Stale build folder",
-    "summary": "{count} item(s) will be permanently deleted, freeing {size}.",
+    "summary_one": "{count} item will be permanently deleted, freeing {size}.",
+    "summary_other": "{count} items will be permanently deleted, freeing {size}.",
     "title": "Clean up {name}"
   },
   "close": {

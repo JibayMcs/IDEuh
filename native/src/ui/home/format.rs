@@ -1,10 +1,10 @@
 //! Textes d'une ligne de l'accueil : chemin raccourci et date du dernier usage.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
+use chrono::DateTime;
 use gpui::SharedString;
+use ideuh_core::i18n::dates::relative_time;
 
-use super::super::i18n::{t, t_with};
+use super::super::i18n::{lang, t_with};
 
 /// Dossiers gardés à la fin d'un chemin raccourci.
 const KEPT: usize = 2;
@@ -36,26 +36,22 @@ pub fn short_path(path: &str, home: Option<&str>) -> String {
     format!("{}/…/{}", parts[0], parts[parts.len() - KEPT..].join("/"))
 }
 
-pub fn now() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |d| d.as_secs() as i64)
-}
-
-/// Ancienneté d'un instant (secondes Unix).
-pub fn ago(at: i64, now: i64) -> SharedString {
-    let count = |key: &str, n: i64| t_with(key, &[("n", &n.to_string())]);
-    match now.saturating_sub(at) {
-        ..60 => t("common.time.justNow"),
-        s @ 60..3_600 => count("common.time.minutesAgo", s / 60),
-        s @ 3_600..86_400 => count("common.time.hoursAgo", s / 3_600),
-        86_400..172_800 => t("common.time.yesterday"),
-        s => count("common.time.daysAgo", s / 86_400),
-    }
+/// Dernière activité dans les fichiers du projet (secondes Unix). Ce n'est pas sa dernière
+/// ouverture : le texte le dit.
+pub fn last_activity(at: i64) -> SharedString {
+    let when = DateTime::from_timestamp(at, 0).map(|at| relative_time(at, lang()));
+    t_with(
+        "native.home.activity",
+        &[("when", &when.unwrap_or_default())],
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use ideuh_core::settings::Language;
+
     use super::*;
+    use crate::ui::i18n::set_language;
 
     #[test]
     fn paths_are_shortened() {
@@ -78,12 +74,15 @@ mod tests {
     }
 
     #[test]
-    fn ages_change_unit() {
-        let text = |seconds: i64| ago(1_000_000 - seconds, 1_000_000);
-        assert_eq!(text(-5), t("common.time.justNow"));
-        assert_eq!(text(120), t_with("common.time.minutesAgo", &[("n", "2")]));
-        assert_eq!(text(7_200), t_with("common.time.hoursAgo", &[("n", "2")]));
-        assert_eq!(text(90_000), t("common.time.yesterday"));
-        assert_eq!(text(260_000), t_with("common.time.daysAgo", &[("n", "3")]));
+    fn dates_are_relative_then_written() {
+        let ago = |seconds: i64| last_activity(chrono::Utc::now().timestamp() - seconds);
+        set_language(Language::Fr);
+        assert_eq!(ago(120), "Activité : il y a 2 min");
+        assert_eq!(ago(90_000), "Activité : hier");
+        // Au-delà d'une semaine, la date et non un nombre de jours (midi : même jour partout).
+        let noon = 1_765_540_800;
+        assert_eq!(last_activity(noon), "Activité : 12 déc. 2025");
+        set_language(Language::En);
+        assert_eq!(last_activity(noon), "Last activity: Dec 12, 2025");
     }
 }
