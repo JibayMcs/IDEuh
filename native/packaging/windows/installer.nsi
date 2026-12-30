@@ -375,7 +375,13 @@ FunctionEnd
 ; Remplace l'exécutable installé par la copie complète. L'ancien est mis de côté jusqu'à la réussite,
 ; puis supprimé ; en cas d'échec, il reprend sa place. Aucun fichier temporaire ne reste.
 Function ReplaceMainBinary
-  Delete "$INSTDIR\${MAINBINARY}.old"
+  ; Coupée entre les deux `Rename`, une installation précédente n'a laissé que `.old` : il reprend
+  ; d'abord sa place. `.old` n'est supprimé que si l'exécutable est là.
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARY}"
+    Delete "$INSTDIR\${MAINBINARY}.old"
+  ${ElseIf} ${FileExists} "$INSTDIR\${MAINBINARY}.old"
+    Rename "$INSTDIR\${MAINBINARY}.old" "$INSTDIR\${MAINBINARY}"
+  ${EndIf}
   ClearErrors
   ${If} ${FileExists} "$INSTDIR\${MAINBINARY}"
     Rename "$INSTDIR\${MAINBINARY}" "$INSTDIR\${MAINBINARY}.old"
@@ -395,6 +401,7 @@ Function ReplaceMainBinary
     Call CopyFailed
   ${EndIf}
 
+  ; Le nouvel exécutable est en place.
   Delete "$INSTDIR\${MAINBINARY}.old"
 FunctionEnd
 

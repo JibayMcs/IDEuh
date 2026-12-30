@@ -106,6 +106,11 @@ pub fn same_version(a: &str, b: &str) -> bool {
     matches!((version(a), version(b)), (Some(a), Some(b)) if a == b)
 }
 
+/// Vrai si `a` est strictement plus récente que `b`. Une version illisible ne l'est jamais.
+pub fn newer_version(a: &str, b: &str) -> bool {
+    matches!((version(a), version(b)), (Some(a), Some(b)) if a > b)
+}
+
 fn configured(core: &Core, key: Option<&str>) -> Result<Source> {
     source(core.update_config().ok_or_else(invalid_config)?, key)
 }

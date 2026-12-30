@@ -42,7 +42,7 @@ use crate::ui::commands::{
     StepOut, StepOver, StopDebug, StopRun, ToggleBreakpoint,
 };
 use crate::ui::graph::flatten;
-use crate::ui::i18n::{lang, t};
+use crate::ui::i18n::{lang, t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::terminal::TerminalsPanel;
 use breakpoints::Breakpoints;
@@ -99,6 +99,13 @@ impl Project {
         let hook = core
             .projects
             .before_close(owner, move || stop_now(&closing));
+        let debugged = session.clone();
+        core.projects.announce_before_close(hook, move || {
+            debugged.is_debugging().then(|| {
+                let name = debugged.with_state(|s| s.name.clone());
+                t_with("native.close.debugging", &[("name", &name)]).to_string()
+            })
+        });
         Self {
             core,
             hook,
