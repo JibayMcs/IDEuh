@@ -107,7 +107,13 @@ fn start(paths: AppPaths, instance: Option<&Instance>, next: NextLaunch, cx: &mu
     gpui_component::init(cx);
     crate::fonts::register(cx);
     // Nom des notifications, et identité de l'application dans la barre des tâches de Windows.
-    cx.set_app_identity(&format!("{APP_ID}.native"), "IDEuh");
+    // Sous Windows, l'identité des raccourcis de la version Tauri, que cette application remplace.
+    let identity = if cfg!(windows) {
+        APP_ID.to_string()
+    } else {
+        format!("{APP_ID}.native")
+    };
+    cx.set_app_identity(&identity, "IDEuh");
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
