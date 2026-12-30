@@ -90,7 +90,7 @@ macro_rules! commands {
 #[rustfmt::skip]
 pub static COMMANDS: &[Command] = commands![
     "view.files", "prefs.keys.cmd.view.files", View, ToggleFiles, true, ["Alt+1"];
-    "view.claude", "prefs.keys.cmd.view.claude", View, ToggleClaude, true, ["Alt+2"];
+    "view.claude", "native.frame.viewConversations", View, ToggleClaude, true, ["Alt+2"];
     "view.terminal", "prefs.keys.cmd.view.terminal", View, ToggleTerminal, true, ["Alt+3", "Alt+F12"];
     "claude.new", "prefs.keys.cmd.claude.new", Claude, NewConversation, true, ["Ctrl+Shift+N"];
     // Écoutée par l'éditeur, sur un texte affiché. La version Tauri la laisse à Monaco.
@@ -141,6 +141,9 @@ pub static COMMANDS: &[Command] = commands![
     "run.edit", "run.edit", Debug, EditRunConfigs, false, [];
     // Propre au natif, sans raccourci par défaut : la version Tauri n'en a pas.
     "tab.new", "native.tab.new", File, NewTab, false, [];
+    // Écoutées quand il y a plus d'un onglet de projet.
+    "tab.next", "native.tab.next", File, NextProject, true, ["Ctrl+PageDown"];
+    "tab.previous", "native.tab.previous", File, PreviousProject, true, ["Ctrl+PageUp"];
     // Passe par la fermeture protégée. Ctrl+Q seul appartient aux programmes des terminaux.
     "app.quit", "native.close.quit", File, Quit, true,
         [if cfg!(target_os = "macos") { "Meta+Q" } else { "Ctrl+Shift+Q" }];
@@ -172,7 +175,7 @@ pub static COMMANDS: &[Command] = commands![
     "view.changes.hide", "palette.cmd.hideView" {view: "common.views.changes"}, View, HideView(Panel::Changes), true, [];
     "view.history.hide", "palette.cmd.hideView" {view: "common.views.history"}, View, HideView(Panel::History), true, [];
     "view.tasks.hide", "palette.cmd.hideView" {view: "common.views.tasks"}, View, HideView(Panel::Tasks), true, [];
-    "view.claude.hide", "palette.cmd.hideView" {view: "common.views.claude"}, View, HideView(Panel::Claude), true, [];
+    "view.claude.hide", "palette.cmd.hideView" {view: "claude.conversations.title"}, View, HideView(Panel::Claude), true, [];
     "view.terminal.hide", "palette.cmd.hideView" {view: "common.views.terminal"}, View, HideView(Panel::Terminal), true, [];
     "view.problems.hide", "palette.cmd.hideView" {view: "common.views.problems"}, View, HideView(Panel::Problems), true, [];
     "view.debug.hide", "palette.cmd.hideView" {view: "common.views.debug"}, View, HideView(Panel::Debug), true, [];
@@ -181,6 +184,8 @@ pub static COMMANDS: &[Command] = commands![
     "layout.left", "palette.cmd.toggleLeft", View, ToggleLeft, true, [];
     "layout.bottom", "palette.cmd.toggleBottom", View, ToggleBottom, true, [];
     "layout.right", "palette.cmd.toggleRight", View, ToggleRight, true, [];
+    // Propre au natif : le centre n'a pas de barre du dock, donc pas son bouton.
+    "layout.zoomCenter", "native.frame.zoomCenter", View, ZoomCenter, true, [];
     "theme.dark", "palette.cmd.theme" {theme: "palette.theme.dark"}, View, SetTheme(Theme::Dark), true, [];
     "theme.light", "palette.cmd.theme" {theme: "palette.theme.light"}, View, SetTheme(Theme::Light), true, [];
     "theme.system", "palette.cmd.theme" {theme: "palette.theme.system"}, View, SetTheme(Theme::System), true, [];

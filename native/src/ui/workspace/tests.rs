@@ -331,8 +331,239 @@ fn layout_is_kept_across_projects_and_reset(cx: &mut TestAppContext) {
     assert_eq!(size, Some(gpui::px(311.)));
 
     edit(&second, cx, |layout, window, cx| layout.reset(window, cx));
-    assert_eq!(arrangement(&second, cx), Arrangement::default());
-    assert!(is_open(&second, DockPlacement::Bottom, cx));
+    // Comme à la première ouverture dans cette fenêtre, et non la disposition d'un écran large.
+    assert_eq!(arrangement(&second, cx), first_opening(cx));
+    assert!(!is_open(&second, DockPlacement::Bottom, cx));
+    // Les conversations du projet restent à l'écran, comme à son ouverture.
+    edit(&second, cx, |layout, window, cx| {
+        layout.found_sessions(window, cx);
+        layout.reset(window, cx)
+    });
+    assert!(arrangement(&second, cx).is_shown(View::Claude));
+}
+
+/// Le dernier fichier peut se fermer tout seul, supprimé du disque : ce qu'on tape ailleurs y reste.
+#[gpui::test]
+fn a_file_closing_by_itself_leaves_the_focus_alone(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("projet");
+    std::fs::create_dir_all(&root).unwrap();
+    // Un vrai graphe : le focus ne tient que sur un canevas dessiné.
+    let id = ui::graph::state_tests::planned(&root).graph.id;
+    let (bench, cx) = window(base.path(), cx);
+    let view = bench.open(&root, cx);
+    let file = root.canonical().unwrap().join("a.txt");
+    let (center, editor) = view.read_with(cx, |v, _| (v.center().clone(), v.editor().clone()));
+    edit(&view, cx, |layout, window, cx| {
+        layout.show(View::Claude, window, cx)
+    });
+    let elsewhere = view.read_with(cx, |view, cx| {
+        gpui::Focusable::focus_handle(view.conversations().read(cx), cx)
+    });
+    for inside in [false, true] {
+        center.update_in(cx, |c, window, cx| c.open(id, window, cx));
+        let read = center.read_with(cx, |center, _| center.active().cloned().unwrap());
+        wait(cx, "graphe lu", |cx| {
+            read.read_with(cx, |graph, _| graph.board().map(|_| ()))
+        });
+        editor.update_in(cx, |e, window, cx| e.request_open(file.clone(), window, cx));
+        wait(cx, "fichier ouvert", |cx| {
+            editor.read_with(cx, |e, _| e.has_files()).then_some(())
+        });
+        cx.update(|window, cx| match inside {
+            true => gpui::Focusable::focus_handle(editor.read(cx), cx).focus(window, cx),
+            false => elsewhere.focus(window, cx),
+        });
+        cx.run_until_parked();
+        editor.update_in(cx, |e, window, cx| e.close_all(window, cx));
+        cx.run_until_parked();
+        let graph = center.read_with(cx, |center, _| center.active().cloned());
+        let graph = graph.expect("le graphe prend la place");
+        let (kept, moved) = cx.update(|window, cx| {
+            let graph = gpui::Focusable::focus_handle(graph.read(cx), cx);
+            (elsewhere.is_focused(window), graph.is_focused(window))
+        });
+        assert_eq!((kept, moved), (!inside, inside));
+    }
+}
+
+#[gpui::test]
+fn the_last_graph_looked_at_takes_the_place_of_the_editor(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let root = base.path().join("projet");
+    let view = bench.open(&root, cx);
+    let file = root.canonical().unwrap().join("a.txt");
+    let (center, editor) = view.read_with(cx, |v, _| (v.center().clone(), v.editor().clone()));
+    // Le dernier consulté n'est ni le premier ni le dernier de la barre.
+    for id in [7, 8, 9, 8] {
+        center.update_in(cx, |c, window, cx| c.open(id, window, cx));
+    }
+    editor.update_in(cx, |e, window, cx| e.request_open(file, window, cx));
+    wait(cx, "fichier ouvert", |cx| {
+        editor.read_with(cx, |e, _| e.has_files()).then_some(())
+    });
+    editor.update_in(cx, |e, window, cx| e.close_all(window, cx));
+    cx.run_until_parked();
+    let graph = center.read_with(cx, |c, cx| c.active().map(|g| g.read(cx).id()));
+    assert_eq!(graph, Some(8));
+}
+
+#[gpui::test]
+fn folding_a_zoomed_zone_lifts_its_zoom(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let view = bench.open(&base.path().join("projet"), cx);
+    let dock = view.read_with(cx, |view, _| view.dock().clone());
+    let zoomed = |cx: &mut VisualTestContext| dock.read_with(cx, |dock, _| dock.is_zoomed());
+    let zoom_bottom = |cx: &mut VisualTestContext| {
+        edit(&view, cx, |layout, window, cx| {
+            layout.show(View::Terminal, window, cx)
+        });
+        cx.update(|window, cx| {
+            dock.update(cx, |dock, cx| {
+                let bottom = dock.layout(DockPlacement::Bottom).unwrap();
+                for node in bottom.node_ids() {
+                    dock.set_zoomed_in(node, window, cx);
+                }
+            })
+        });
+        cx.run_until_parked();
+        assert!(zoomed(cx));
+    };
+    let drawn = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("replier-layout.bottom").is_some()
+    };
+    edit(&view, cx, |layout, window, cx| {
+        layout.show(View::Terminal, window, cx)
+    });
+    assert!(drawn(cx));
+    // Agrandie, la vue n'a que le bouton qui la remet à sa place.
+    zoom_bottom(cx);
+    assert!(!drawn(cx));
+    // La commande reste possible au clavier : la zone se replie, et le projet revient.
+    cx.update(|window, cx| ui::commands::run("layout.bottom", window, cx));
+    cx.run_until_parked();
+    assert!(!zoomed(cx));
+    assert!(!is_open(&view, DockPlacement::Bottom, cx));
+    // Une autre zone, cachée par le zoom, est montrée et non repliée.
+    zoom_bottom(cx);
+    cx.update(|window, cx| ui::commands::run("layout.left", window, cx));
+    cx.run_until_parked();
+    assert!(!zoomed(cx) && is_open(&view, DockPlacement::Left, cx));
+}
+
+#[gpui::test]
+fn the_center_fills_the_project_and_comes_back(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let view = bench.open(&base.path().join("projet"), cx);
+    let dock = view.read_with(cx, |view, _| view.dock().clone());
+    let zoomed = |cx: &mut VisualTestContext| dock.read_with(cx, |dock, _| dock.is_zoomed());
+    let run = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| ui::commands::run("layout.zoomCenter", window, cx));
+        cx.run_until_parked();
+    };
+    for wanted in [true, false] {
+        click("centre-agrandir", cx);
+        assert_eq!(zoomed(cx), wanted, "bouton");
+    }
+    for wanted in [true, false] {
+        run(cx);
+        assert_eq!(zoomed(cx), wanted, "commande");
+    }
+    // Masqué, l'éditeur revient d'abord.
+    edit(&view, cx, |layout, window, cx| {
+        layout.toggle_hidden(View::Editor, window, cx)
+    });
+    run(cx);
+    assert!(zoomed(cx) && arrangement(&view, cx).is_shown(View::Editor));
+}
+
+/// Frappe complète : un onglet répond au relâchement de la touche.
+fn press_enter(cx: &mut VisualTestContext) {
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+}
+
+#[gpui::test]
+fn tabs_answer_to_the_keyboard(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let views = ["un", "deux", "trois"].map(|name| bench.open(&base.path().join(name), cx));
+    let active = |cx: &mut VisualTestContext| {
+        bench.state.read_with(cx, |state, _| {
+            let tabs = state.tabs();
+            tabs.tabs.iter().position(|tab| tab.label == tabs.active)
+        })
+    };
+    let count = bench.state.read_with(cx, |s, _| s.tabs().tabs.len());
+    let last = count - 1;
+    assert_eq!(active(cx), Some(last));
+    let reaches = |wanted: usize, cx: &mut VisualTestContext| {
+        wait(cx, "projet activé", |cx| {
+            (active(cx) == Some(wanted)).then_some(())
+        });
+    };
+    for (command, wanted) in [("tab.next", 0), ("tab.previous", last)] {
+        cx.update(|window, cx| ui::commands::run(command, window, cx));
+        reaches(wanted, cx);
+    }
+    // Une flèche déplace le focus, Entrée active.
+    click("onglet-projet-0", cx);
+    reaches(0, cx);
+    cx.simulate_keystrokes("right");
+    press_enter(cx);
+    reaches(1, cx);
+
+    // Volet du bas : même usage.
+    let view = &views[1];
+    click("onglet-du-bas-0", cx);
+    assert!(is_open(view, DockPlacement::Bottom, cx));
+    let bottom = [View::Terminal, View::Problems, View::Debug];
+    let seen = |cx: &mut VisualTestContext| {
+        let shown = arrangement(view, cx);
+        bottom.map(|view| shown.is_shown(view))
+    };
+    let before = seen(cx);
+    // Un clic donne le focus au contenu. Relâché ailleurs, il le laisse à l'onglet.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let tab = cx.debug_bounds("onglet-du-bas-0").unwrap().center();
+    let (left, none) = (gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(tab, left, none);
+    cx.simulate_mouse_up(gpui::point(tab.x, gpui::px(1.)), left, none);
+    cx.simulate_keystrokes("right");
+    press_enter(cx);
+    cx.run_until_parked();
+    let after = seen(cx);
+    assert!(after.contains(&true));
+    assert_ne!(before, after);
+}
+
+/// Dans une petite fenêtre, les barres du bas suivent la disposition compacte.
+#[gpui::test]
+fn bars_follow_the_size_of_the_window(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    bench.open(&base.path().join("projet"), cx);
+    let mut heights = Vec::new();
+    for (width, height) in [(1920., 1080.), (1000., 640.)] {
+        let size = gpui::size(gpui::px(width), gpui::px(height));
+        cx.simulate_resize(size);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bar = cx.debug_bounds("onglets-du-bas").expect("onglets du bas");
+        assert_eq!(bar.size.height, Frame::of(size).bottom);
+        assert_eq!(bar.bottom(), gpui::px(height), "zone repliée à sa hauteur");
+        heights.push(bar.size.height);
+    }
+    assert_ne!(heights[0], heights[1]);
 }
 
 #[gpui::test]
@@ -529,4 +760,76 @@ fn the_theme_button_changes_the_setting(cx: &mut TestAppContext) {
             .contains(expected)
             .then_some(())
     });
+}
+
+/// Un projet restauré n'est ouvert qu'à son premier affichage : sa décision se signale avant.
+#[gpui::test]
+fn a_restored_project_tells_its_pending_decision(cx: &mut TestAppContext) {
+    use ideuh_core::graph_model::edit::blank_node;
+    use ideuh_core::graph_model::tab_status::GraphTabState;
+    use ideuh_core::orchestrator::store::{create_graph, test_set_node};
+    use ideuh_core::orchestrator::{NodeKind, NodeState};
+    use ideuh_core::platform::Slash;
+    use ideuh_core::tasks::{self, Autonomy, NewTask};
+
+    let base = tempfile::tempdir().unwrap();
+    let roots = ["affiche", "restaure"].map(|name| {
+        let root = base.path().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        root.canonical().unwrap()
+    });
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&roots[1])
+            .status();
+        assert!(status.unwrap().success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-qm", "base", "--allow-empty"]);
+    let mut node = blank_node(NodeKind::Agent, "agent", "agent", None, "").task;
+    node.goal = "Faire".into();
+    let graph = create_graph(&roots[1], "Essai", "", &[node])
+        .unwrap()
+        .graph
+        .id;
+    let task = NewTask {
+        title: "Agent".into(),
+        prompt: String::new(),
+        base: None,
+        model: None,
+        autonomy: Autonomy::Auto,
+        executor: None,
+        repo: None,
+        paths: vec![],
+    };
+    let task = tasks::create(&roots[1], task).unwrap().task;
+    let blocked = NodeState::Blocked;
+    test_set_node(&roots[1], graph, "agent", blocked, Some(&task.id), None).unwrap();
+
+    let (bench, cx) = window(base.path(), cx);
+    let core = bench.state.read_with(cx, |state, _| state.core().clone());
+    let saved = core.paths.config_dir().unwrap().join("tabs.json");
+    std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    let names = roots.each_ref().map(|root| format!("{:?}", root.slash()));
+    let content = format!(r#"{{"roots":[{}],"active":0}}"#, names.join(","));
+    std::fs::write(&saved, content).unwrap();
+    tabs::restore(&core).unwrap();
+    let id = wait(cx, "onglets restaurés", |cx| {
+        bench.state.read_with(cx, |state, _| {
+            let tabs = &state.tabs().tabs;
+            let tab = tabs.iter().find(|t| t.root == Some(roots[1].slash()))?;
+            Some(tab.label.clone())
+        })
+    });
+    wait(cx, "décision signalée", |cx| {
+        let signal = bench.main.read_with(cx, |main, _| main.signal(&id));
+        (signal == Some(GraphTabState::Decision)).then_some(())
+    });
+    let opened = bench
+        .main
+        .read_with(cx, |main, _| main.project_view(&id).is_some());
+    assert!(!opened, "le projet n'a pas été ouvert pour autant");
 }

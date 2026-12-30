@@ -1,6 +1,7 @@
 //! Onglets de projet, dans la barre de titre : activer, fermer (croix ou clic du milieu),
-//! réordonner par glisser-déposer, et « + » pour un onglet sur l'accueil. Chacun signale l'activité
-//! de son projet, même quand un autre est à l'écran.
+//! réordonner par glisser-déposer, et « + » pour un onglet sur l'accueil. Au clavier, la tabulation y
+//! mène, les flèches passent de l'un à l'autre et Entrée active. Chacun signale l'activité de son
+//! projet, même quand un autre est à l'écran.
 
 pub mod activity;
 mod icons;
@@ -10,9 +11,11 @@ use std::path::Path;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    App, AppContext, BoxShadow, Context, Entity, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Window, div, point, px,
 };
+use gpui_base::{Tab, Tabs};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex};
@@ -35,6 +38,35 @@ fn title(root: Option<&str>) -> SharedString {
         Some(root) => project_name(Path::new(root)),
         None => t("native.home.tab"),
     }
+}
+
+/// Contour d'un onglet qui a le focus du clavier, dessiné dedans : rien ne bouge ni n'est coupé.
+pub fn focus_ring(style: StyleRefinement, color: Hsla) -> StyleRefinement {
+    style.shadow(vec![BoxShadow {
+        color,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: true,
+    }])
+}
+
+/// Onglet voisin de `active` parmi `count`, en boucle ; `None` s'il est seul.
+fn neighbour(count: usize, active: usize, forward: bool) -> Option<usize> {
+    let step = if forward { 1 } else { count.checked_sub(1)? };
+    (count > 1).then(|| (active + step) % count)
+}
+
+/// Active le projet suivant, ou le précédent, dans l'ordre des onglets.
+pub fn step(state: &Entity<AppState>, forward: bool, cx: &mut App) {
+    state.update(cx, |state, cx| {
+        let tabs = state.tabs();
+        let active = tabs.tabs.iter().position(|tab| tab.label == tabs.active);
+        let next = neighbour(tabs.tabs.len(), active.unwrap_or(0), forward);
+        if let Some(id) = next.map(|index| tabs.tabs[index].label.clone()) {
+            state.activate(id, cx);
+        }
+    });
 }
 
 /// Onglet en cours de déplacement ; son nom suit la souris.
@@ -107,8 +139,9 @@ pub fn project_tabs(
             from: index,
             name: name.clone(),
         };
-        h_flex()
-            .id(("onglet-projet", index))
+        Tab::new(("onglet-projet", index))
+            .selected(active)
+            .accessibility_label(hint.clone())
             .debug_selector(move || format!("onglet-projet-{index}"))
             .relative()
             .flex_none()
@@ -120,6 +153,7 @@ pub fn project_tabs(
             .text_sm()
             .cursor_pointer()
             .text_color(if active { text } else { soft })
+            .focus_visible(move |style| focus_ring(style, mark))
             .when(!active, |tab| tab.hover(move |style| style.bg(hover)))
             .when(active, |tab| {
                 let line = div().absolute().top_0().left_0().right_0();
@@ -166,8 +200,9 @@ pub fn project_tabs(
         .size_full()
         .min_w_0()
         .child(
-            h_flex()
-                .id("onglets-projets")
+            Tabs::new("onglets-projets")
+                .flex()
+                .items_center()
                 .min_w_0()
                 .h_full()
                 .overflow_x_scroll()
@@ -184,4 +219,18 @@ pub fn project_tabs(
                     .on_click(|_, window, cx| run("tab.new", window, cx)),
             ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projects_are_walked_in_a_loop() {
+        assert_eq!(neighbour(3, 0, true), Some(1));
+        assert_eq!(neighbour(3, 2, true), Some(0));
+        assert_eq!(neighbour(3, 0, false), Some(2));
+        assert_eq!(neighbour(1, 0, true), None);
+        assert_eq!(neighbour(0, 0, false), None);
+    }
 }

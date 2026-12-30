@@ -473,3 +473,73 @@ fn lists_resumes_renames_and_deletes(cx: &mut TestAppContext) {
     }
     AssistantRegistry::shared().declare(&[]);
 }
+
+/// Le menu choisit l'assistant de cette conversation seulement : la préférence, commune à tous les
+/// projets, ne bouge pas.
+#[gpui::test]
+fn choosing_an_assistant_once_is_not_a_preference(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("projet");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonical().unwrap();
+    declare_agent();
+    let mut settings = Settings::default();
+    settings.analysis.index = false;
+    let before = settings.assistants.conversations;
+    let agent = AssistantId::stored("agent-de-test").unwrap();
+    assert_ne!(before, agent);
+    let (core, requests) = app::core(AppPaths::under(base.path()), SettingsState::new(settings));
+    let file = base.path().join("settings.toml");
+    let state = cx.update(|cx| {
+        gpui_component::init(cx);
+        let state = AppState::start(core.clone(), requests, cx);
+        state.update(cx, |state, _| state.set_settings_file(file.clone()));
+        ui::init(&state, cx);
+        state
+    });
+    let id = tabs::open_folder(&core, Some(&root)).unwrap();
+    let start = Instant::now();
+    let workspace = loop {
+        cx.run_until_parked();
+        let workspace = state.read_with(cx, |s, _| s.workspace(&id).cloned());
+        if let Some(workspace) = workspace
+            && workspace.read_with(cx, |w, _| *w.status() == Status::Ready)
+        {
+            break workspace;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "projet ouvert");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let slot = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view({
+        let (workspace, slot) = (workspace.clone(), slot.clone());
+        move |window, cx| {
+            let view = cx.new(|cx| ConversationsView::new(workspace, window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        }
+    });
+    let view: Entity<ConversationsView> = slot.borrow_mut().take().unwrap();
+    let asked: Rc<RefCell<Vec<TerminalRequest>>> = Rc::default();
+    let _subscription = cx.update(|_, cx| {
+        let asked = asked.clone();
+        cx.subscribe(&workspace, move |_, request: &TerminalRequest, _| {
+            asked.borrow_mut().push(request.clone())
+        })
+    });
+    declare_agent();
+    view.update_in(cx, |v, window, cx| v.create(Some(agent), window, cx));
+    let preferred = || core.settings.get().assistants.conversations;
+    let request = wait(cx, "conversation lancée", |_| {
+        assert_eq!(preferred(), before, "la préférence a changé");
+        asked.borrow_mut().pop()
+    });
+    let TerminalRequest::Run(command) = request else {
+        panic!("{request:?}")
+    };
+    assert_eq!(command.program, "/bin/sh", "l'assistant choisi");
+    state.read_with(cx, |state, _| state.flush_settings());
+    assert_eq!(preferred(), before);
+    assert!(!file.exists(), "rien n'est écrit dans les réglages");
+}

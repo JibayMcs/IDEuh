@@ -4,6 +4,7 @@
 //!
 //! Une vue se déplace en glissant son titre ou son onglet, comme avant : seul le dessin change.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ use gpui::{
     IntoElement, ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement,
     Styled, WeakEntity, Window, div, px,
 };
+use gpui_base::{Tab, Tabs};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::dock::{
     BasePanelView, DockArea, DockAreaRenderer, DockContext, DockPlacement, DockSkin, DragPanel,
@@ -25,7 +27,8 @@ use crate::theme::{color, roles};
 use crate::ui::commands::{Shortcuts, run};
 use crate::ui::i18n::t;
 use crate::ui::icons::IconName;
-use crate::ui::style::{COMFORTABLE, SPACE_SM, SPACE_XS};
+use crate::ui::style::{COMFORTABLE, Frame, SPACE_SM, SPACE_XS};
+use crate::ui::tabs::focus_ring;
 
 /// Le dock d'un projet, ainsi habillé.
 pub fn dock_area(id: String, window: &mut Window, cx: &mut App) -> Entity<DockArea> {
@@ -36,6 +39,7 @@ pub fn dock_area(id: String, window: &mut Window, cx: &mut App) -> Entity<DockAr
         let chrome = Chrome {
             skin: own,
             area: cx.weak_entity(),
+            size: Cell::new(COMFORTABLE),
         };
         DockArea::new(id, Some(1), window, cx).with_renderer(Rc::new(chrome))
     });
@@ -49,10 +53,13 @@ pub fn dock_area(id: String, window: &mut Window, cx: &mut App) -> Entity<DockAr
 struct Chrome {
     skin: Rc<DockSkin>,
     area: WeakEntity<DockArea>,
+    /// Dimensions pour la fenêtre du dessin en cours : une zone repliée n'est pas mesurée avec elle.
+    size: Cell<Frame>,
 }
 
 impl DockAreaRenderer for Chrome {
     fn frame(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        self.size.set(Frame::of(window.viewport_size()));
         self.skin.frame(window, cx)
     }
 
@@ -72,7 +79,7 @@ impl DockAreaRenderer for Chrome {
 
     fn closed_dock_extent(&self, placement: DockPlacement) -> Pixels {
         match placement {
-            DockPlacement::Bottom => COMFORTABLE.bottom,
+            DockPlacement::Bottom => self.size.get().bottom,
             other => self.skin.closed_dock_extent(other),
         }
     }
@@ -149,12 +156,12 @@ impl Render for Dragged {
 }
 
 /// Rend `element` déplaçable, si le groupe le permet.
-fn draggable(
-    element: Stateful<Div>,
+fn draggable<E: StatefulInteractiveElement>(
+    element: E,
     group: &TabGroupContext,
     index: usize,
     cx: &App,
-) -> Stateful<Div> {
+) -> E {
     // Une zone repliée n'a pas de contenu : rien à y ranger.
     let movable = group.is_draggable() && !group.is_collapsed();
     let drag = movable.then(|| group.drag_panel(index, cx)).flatten();
@@ -170,11 +177,11 @@ fn draggable(
 }
 
 /// Une vue déposée sur `element` rejoint le groupe, avant l'onglet `index` s'il est donné.
-fn droppable(
-    element: Stateful<Div>,
+fn droppable<E: InteractiveElement>(
+    element: E,
     group: &TabGroupContext,
     index: Option<usize>,
-) -> Stateful<Div> {
+) -> E {
     if group.is_collapsed() || !group.is_droppable() {
         return element;
     }
@@ -209,15 +216,28 @@ fn zoom_button(group: &TabGroupContext, cx: &App) -> Option<Button> {
     )
 }
 
-/// Bouton qui replie ou déplie une zone, par la commande du registre.
-fn fold_button(icon: IconName, label: &str, command: &'static str, cx: &App) -> Button {
+/// Bouton qui replie ou déplie une zone, par la commande du registre. Pas dans une vue agrandie :
+/// elle se remet d'abord à sa place.
+fn fold_button(
+    group: &TabGroupContext,
+    icon: IconName,
+    label: &str,
+    command: &'static str,
+    cx: &App,
+) -> Option<Button> {
+    if group.is_zoomed() {
+        return None;
+    }
     let hint: SharedString = Shortcuts::now(cx).hint(t(label), command);
-    Button::new("replier")
-        .ghost()
-        .small()
-        .icon(icon)
-        .tooltip(hint)
-        .on_click(move |_, window, cx| run(command, window, cx))
+    Some(
+        Button::new("replier")
+            .debug_selector(move || format!("replier-{command}"))
+            .ghost()
+            .small()
+            .icon(icon)
+            .tooltip(hint)
+            .on_click(move |_, window, cx| run(command, window, cx)),
+    )
 }
 
 impl Group {
@@ -278,7 +298,7 @@ impl Group {
         let row = h_flex()
             .id("en-tete-de-vue")
             .flex_none()
-            .h(COMFORTABLE.tabs)
+            .h(Frame::of(window.viewport_size()).tabs)
             .pl_3()
             .pr(SPACE_SM)
             .gap(SPACE_XS)
@@ -289,7 +309,7 @@ impl Group {
             .children(suffix)
             .children(buttons.into_iter().flatten().map(|b| b.ghost().small()))
             .children(zoom_button(group, cx))
-            .child(fold_button(icon, label, command, cx));
+            .children(fold_button(group, icon, label, command, cx));
         droppable(row, group, None).into_any_element()
     }
 
@@ -306,8 +326,10 @@ impl Group {
                 let active = !folded && Some(panel.panel_id(cx)) == shown;
                 let theme = roles(cx);
                 let (text, hover) = (color(theme.text), color(theme.hover));
-                let tab = h_flex()
-                    .id(("onglet-du-bas", index))
+                let (base, mark) = (color(theme.base), color(theme.focus));
+                let tab = Tab::new(("onglet-du-bas", index))
+                    .debug_selector(move || format!("onglet-du-bas-{index}"))
+                    .selected(active)
                     .relative()
                     .h_full()
                     .min_w_0()
@@ -316,17 +338,11 @@ impl Group {
                     .cursor_pointer()
                     .text_color(color(theme.text_soft))
                     .hover(move |style| style.bg(hover))
+                    .focus_visible(move |style| focus_ring(style, mark))
+                    .when_some(view, |tab, view| tab.accessibility_label(view.label()))
                     .when(active, |tab| {
-                        let mark = color(roles(cx).focus);
-                        tab.text_color(text).child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(2.))
-                                .bg(mark),
-                        )
+                        let line = div().absolute().top_0().left(SPACE_SM).right(SPACE_SM);
+                        tab.text_color(text).bg(base).child(line.h(px(2.)).bg(mark))
                     })
                     .children(view.map(|view| Icon::new(view.icon()).small()))
                     .child(
@@ -351,8 +367,9 @@ impl Group {
         };
         let row = h_flex()
             .id("onglets-du-bas")
+            .debug_selector(|| "onglets-du-bas".into())
             .flex_none()
-            .h(COMFORTABLE.bottom)
+            .h(Frame::of(window.viewport_size()).bottom)
             .pr(SPACE_SM)
             .gap(SPACE_XS)
             .text_sm()
@@ -360,10 +377,16 @@ impl Group {
             .border_t_1()
             .border_b_1()
             .border_color(cx.theme().border)
-            .children(tabs)
+            .child(
+                Tabs::new("liste-du-bas")
+                    .flex()
+                    .h_full()
+                    .min_w_0()
+                    .children(tabs),
+            )
             .child(div().flex_1())
             .children(zoom_button(group, cx))
-            .child(fold_button(icon, label, "layout.bottom", cx));
+            .children(fold_button(group, icon, label, "layout.bottom", cx));
         droppable(row, group, None).into_any_element()
     }
 }

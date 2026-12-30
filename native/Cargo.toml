@@ -15,7 +15,7 @@ default-run = "ideuh-native"
 # Toute la logique d'IDEuh, partagée avec la version Tauri.
 ideuh-core = { path = "../crates/ideuh-core" }
 
-# Interface. Les quatre crates sont épinglées et vont ensemble : toute montée de version se fait
+# Interface. Les cinq crates sont épinglées et vont ensemble : toute montée de version se fait
 # pour toutes à la fois.
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", default-features = false, features = [
@@ -24,6 +24,8 @@ gpui_platform = { version = "=0.3.0", default-features = false, features = [
     "wayland",
     "x11",
 ] }
+# Onglets au clavier dont le dessin nous revient ; déjà tirée par gpui-component.
+gpui-base = "=1.2.0"
 gpui-component = { version = "=1.2.0", features = [
     # Toutes les grammaires fournies, sauf Go, JavaScript, Kotlin et Python : le cœur en lie
     # d'autres versions, aux mêmes symboles C. L'éditeur enregistre celles du cœur (voir plus bas).
