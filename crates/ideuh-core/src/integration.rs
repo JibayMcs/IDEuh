@@ -680,6 +680,8 @@ pub fn spawn_worker(core: Core, root: PathBuf, settings: Settings) {
         worker
     };
     std::thread::spawn(move || {
+        // Un verrou passager de la base ne met pas une intégration (donc son nœud) en échec.
+        let _patient = crate::tasks::patient();
         let changed = || {
             crate::tabs::emit_project(&core, &root, ProjectEvent::TasksQueue);
         };

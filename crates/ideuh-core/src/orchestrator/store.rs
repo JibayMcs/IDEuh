@@ -600,7 +600,9 @@ pub(crate) fn save_held(root: &Path, id: i64, edits: &[NodeEdit]) -> Result<Plan
             warnings.extend(follow_relays(&graph, known.copied(), &kept, &mut e.task)?);
         }
     }
-    let tx = db.transaction().map_err(sql)?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql)?;
     for n in &graph.nodes {
         if !kept.contains(n.id.as_str()) {
             tx.execute(
