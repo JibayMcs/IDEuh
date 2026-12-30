@@ -743,8 +743,9 @@ pub struct Owner {
     pub node: Option<String>,
     /// Autre précision (intégration du run, référence de la base…).
     pub what: Option<String>,
-    /// Clé explicite dans le registre des vérifications (intégration d'une tâche d'un graphe,
-    /// voir [`crate::tasks::verify::integration_key`]) ; sinon déduite de la tâche ou du nœud.
+    /// Clé explicite dans le registre des vérifications (gates d'un nœud, voir
+    /// [`crate::tasks::verify::node_gate_key`] ; intégration d'une tâche d'un graphe, voir
+    /// [`crate::tasks::verify::integration_key`]) ; sinon celle de la tâche.
     pub key: Option<String>,
 }
 
@@ -763,17 +764,13 @@ impl Owner {
         }
     }
 
-    /// Clé de ce propriétaire dans le registre des vérifications (clé explicite, tâche, ou gate
-    /// de nœud) ; vide s'il n'en a pas (intégration hors graphe, référence de la base).
+    /// Clé de ce propriétaire dans le registre des vérifications (clé explicite, sinon tâche) ;
+    /// vide s'il n'en a pas (intégration hors graphe, référence de la base).
     pub fn key(&self) -> String {
         if let Some(k) = &self.key {
             return k.clone();
         }
-        match (&self.task, self.graph, &self.node) {
-            (Some(t), _, _) => t.clone(),
-            (None, Some(g), Some(n)) => crate::tasks::verify::node_gate_key(g, n),
-            _ => String::new(),
-        }
+        self.task.clone().unwrap_or_default()
     }
 
     /// Nœud (et graphe) ou tâche, tels que l'utilisateur les reconnaît.

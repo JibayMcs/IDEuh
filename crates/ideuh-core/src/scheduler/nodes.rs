@@ -60,10 +60,8 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     // Inscrite avant tout lancement : une pause ou une annulation la voit, l'annule et attend
     // sa sortie (comme une vérification de tâche). Annulée pendant l'attente de la précédente
     // (même nœud), elle ne démarre pas.
-    let registration = crate::tasks::verify::Registration::with(
-        &crate::tasks::verify::node_gate_key(ctx.graph, &node.id),
-        cancel_with_graph(ctx),
-    );
+    let key = crate::tasks::verify::node_gate_key(&ctx.root, ctx.graph, &node.id);
+    let registration = crate::tasks::verify::Registration::with(&key, cancel_with_graph(ctx));
     // Lue après l'inscription : une pause qui l'a manquée à l'annulation a posé ce drapeau avant.
     if ctx.runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(Error::Cancelled);
@@ -104,7 +102,7 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             graph: Some(ctx.graph),
             node: Some(node.id.clone()),
             what: None,
-            key: None,
+            key: Some(key),
         };
         // Annulée pendant l'attente d'une place : elle renonce sans prendre la file.
         let Some(_slot) = crate::tasks::SLOTS.acquire_unless(
@@ -255,7 +253,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         .or_else(|| node.effort.clone())
         .unwrap_or_default();
     ctx.activity(&node.id, format!("relecture de {}", run.branch));
-    let key = format!("graphe-{}-{}", ctx.graph, node.id);
+    let key = crate::tasks::verify::node_gate_key(&ctx.root, ctx.graph, &node.id);
     let turn = crate::turns::Turn::of_model(&model).graph(ctx.graph, Some(&node.id));
     let mut review = crate::reviewer::run_reviewer(
         cwd,
@@ -515,7 +513,7 @@ fn run_shell(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     };
     // Inscrite comme une vérification : pause et annulation du graphe l'annulent et attendent
     // sa sortie réelle (voir `verification_keys`).
-    let key = crate::tasks::verify::node_gate_key(ctx.graph, &node.id);
+    let key = crate::tasks::verify::node_gate_key(&ctx.root, ctx.graph, &node.id);
     let registration = crate::tasks::verify::Registration::with(&key, cancel_with_graph(ctx));
     // Lue après l'inscription : une pause qui l'a manquée à l'annulation a posé ce drapeau avant.
     if ctx.runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {

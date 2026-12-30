@@ -104,15 +104,17 @@ static TOKENS: AtomicU64 = AtomicU64::new(1);
 
 /// Clé, dans le registre, des gates d'un nœud de vérification ou de tests d'un graphe : elles
 /// sont annulées et attendues comme celles d'une tâche (voir [`cancel_and_wait`]).
-pub(crate) fn node_gate_key(graph: i64, node: &str) -> String {
-    format!("graphe-{graph}-noeud-{node}")
+/// Propre au projet : chaque base numérote ses graphes à partir de 1, le registre est commun, et
+/// deux projets ont souvent un nœud de même nom.
+pub(crate) fn node_gate_key(root: &Path, graph: i64, node: &str) -> String {
+    format!("{}#graphe-{graph}-noeud-{node}", root.slash())
 }
 
 /// Clé, dans le registre, des gates de l'intégration (dans le run) d'une tâche d'un graphe :
 /// l'annulation du graphe les annule et les attend ; la pause les laisse finir et le dit.
-/// Propre au projet : chaque base numérote ses graphes à partir de 1, le registre est commun.
+/// Propre au projet, comme [`node_gate_key`].
 pub(crate) fn integration_key(root: &Path, graph: i64) -> String {
-    format!("{}#graphe-{graph}-integration", root.display())
+    format!("{}#graphe-{graph}-integration", root.slash())
 }
 
 /// Une vérification inscrite sous l'une de ces clés tourne-t-elle encore (ou une gate confiée
@@ -785,7 +787,7 @@ mod tests {
 
     #[test]
     fn a_node_gate_is_cancelled_and_awaited_like_a_task_verification() {
-        let key = node_gate_key(7, "verif");
+        let key = node_gate_key(Path::new("/projet"), 7, "verif");
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
         let k = key.clone();

@@ -355,14 +355,15 @@ impl Ctx {
     /// Médias ajoutés par l'agent d'un nœud : l'interface les liste ; alerte de bureau si la
     /// fenêtre n'est pas au premier plan (une par nœud et par minute au plus).
     fn media_added(&self, node: &str, names: &[String]) {
-        static LAST: std::sync::LazyLock<Mutex<HashMap<(i64, String), Instant>>> =
-            std::sync::LazyLock::new(Default::default);
+        /// Projet, graphe et nœud.
+        type Key = (PathBuf, i64, String);
+        static LAST: std::sync::LazyLock<Mutex<HashMap<Key, Instant>>> = std::sync::LazyLock::new(Default::default);
         crate::tabs::emit_project(
             &self.core,
             &self.root,
             ProjectEvent::GraphMedia { graph_id: self.graph },
         );
-        let key = (self.graph, node.to_string());
+        let key = (self.root.clone(), self.graph, node.to_string());
         let mut last = LAST.lock().unwrap();
         if last.get(&key).is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
             return;
@@ -1736,7 +1737,7 @@ fn verification_keys(root: &Path, id: i64, graph: &Graph, integration: bool) -> 
         .flat_map(|n| {
             let task = n.task_id.clone();
             let gate = matches!(n.kind, NodeKind::Check | NodeKind::Test | NodeKind::Shell)
-                .then(|| crate::tasks::verify::node_gate_key(id, &n.id));
+                .then(|| crate::tasks::verify::node_gate_key(root, id, &n.id));
             task.into_iter().chain(gate)
         })
         .chain(integration.then(|| crate::tasks::verify::integration_key(root, id)))
@@ -3314,6 +3315,44 @@ mod tests {
         crate::test_util::remove_dir(root.parent().unwrap());
     }
 
+    /// Deux projets ouverts, chacun avec son graphe 1 et un nœud de même nom : la pause de l'un
+    /// n'annule pas la commande de l'autre et ne l'attend pas.
+    #[test]
+    fn a_pause_leaves_the_same_node_of_another_project_alone() {
+        let nodes = [small_node("meme-nom", NodeKind::Shell, Some("sleep 8"), &[])];
+        let (paused, id, paused_core, _r1) = project_with_core("same-node-a", &nodes);
+        let (other, other_id, other_core, _r2) = project_with_core("same-node-b", &nodes);
+        assert_eq!(id, other_id);
+        let running = |root: &Path| {
+            let live = crate::tasks::live_log(root, &format!("{id}-meme-nom"));
+            std::fs::read_to_string(live).is_ok_and(|t| t.contains("\"start\""))
+        };
+        start(&other_core, &other, id, &Settings::default()).unwrap();
+        assert!(wait_until(|| running(&other)));
+        start(&paused_core, &paused, id, &Settings::default()).unwrap();
+        assert!(wait_until(|| running(&paused)));
+        // Les deux commandes tournent en même temps : aucune n'attend l'autre.
+        assert!(existing_runner(&other, id).is_some_and(|r| r.active.lock().unwrap().contains("meme-nom")));
+        let log = std::fs::read_to_string(crate::tasks::live_log(&other, &format!("{id}-meme-nom"))).unwrap();
+        assert!(!log.contains("\"end\""), "l'autre commande a dû finir d'abord : {log}");
+        pause(&paused, id).unwrap();
+        let status = || load_graph(&open_db(&other).unwrap(), id).unwrap().status;
+        assert!(
+            wait_until(|| status() == GraphStatus::Done && existing_runner(&other, id).is_none()),
+            "{:?} {:?}",
+            status(),
+            node_row(&other, id, "meme-nom")
+        );
+        assert_eq!(
+            load_graph(&open_db(&paused).unwrap(), id).unwrap().status,
+            GraphStatus::Paused
+        );
+        assert!(wait_until(|| existing_runner(&paused, id).is_none()));
+        for root in [paused, other] {
+            crate::test_util::remove_dir(root.parent().unwrap());
+        }
+    }
+
     /// Verrou d'écriture tenu plus longtemps que l'attente d'une commande (disque saturé : une
     /// écriture garde le verrou pendant ses `fsync`) au moment où un nœud écrit sa fin : le nœud
     /// l'attend et le graphe va au bout, sans décision à prendre.
@@ -4245,7 +4284,7 @@ mod tests {
             .unwrap()
             .graph
             .id;
-        let key = crate::tasks::verify::node_gate_key(id, tag);
+        let key = crate::tasks::verify::node_gate_key(&root, id, tag);
         (root, id, key)
     }
 
@@ -4357,7 +4396,7 @@ mod tests {
         add_running_node(&root, id, &nid, NodeKind::Shell, "sleep 300");
         let db = open_db(&root).unwrap();
         set_status(&db, id, GraphStatus::Running, None).unwrap();
-        let key = vec![crate::tasks::verify::node_gate_key(id, &nid)];
+        let key = vec![crate::tasks::verify::node_gate_key(&root, id, &nid)];
         let ctx = Ctx {
             core: core_in(&root).0,
             root: root.clone(),
