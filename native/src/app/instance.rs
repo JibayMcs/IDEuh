@@ -103,6 +103,16 @@ fn forward(socket: &Path, invocation: &Invocation) -> io::Result<()> {
 }
 
 impl Instance {
+    /// Avant de lancer le processus qui remplace celui-ci : plus aucune demande n'est reçue, mais le
+    /// verrou est gardé jusqu'à la fin du processus. Le nouveau l'attend ([`claim`]) au lieu de nous
+    /// transmettre sa ligne de commande et de se terminer, et n'ouvre rien que nous tenions encore
+    /// (baux des projets).
+    pub fn retire(self) {
+        let _ = std::fs::remove_file(&self.socket);
+        // Rendu par le système à la fin du processus.
+        std::mem::forget(self);
+    }
+
     /// Écoute les seconds lancements ; `handle` est appelé pour chacun, sur un fil à part.
     pub fn serve(&self, handle: impl Fn(Invocation) + Send + 'static) -> io::Result<()> {
         // Le verrou est à nous : un socket présent est celui d'une instance disparue.
@@ -179,6 +189,28 @@ mod tests {
         // L'instance fermée, la place est libre.
         drop(first);
         owner(dir);
+    }
+
+    /// Redémarrage : le nouveau processus attend la fin de l'ancien, puis prend sa place.
+    #[test]
+    fn a_retired_instance_makes_the_next_one_wait() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
+        let first = owner(&dir);
+        first
+            .serve(|_| panic!("demande reçue après le retrait"))
+            .unwrap();
+        // Tient lieu du processus : le verrou vit aussi longtemps que ce descripteur.
+        let process = first._lock.try_clone().unwrap();
+        first.retire();
+        let next = std::thread::spawn(move || claim(&dir, &args("a"), &dir, LONG).unwrap());
+        std::thread::sleep(SHORT);
+        assert!(
+            !next.is_finished(),
+            "place prise ou demande transmise trop tôt"
+        );
+        process.unlock().unwrap();
+        assert!(matches!(next.join().unwrap(), Claim::Owner(_)));
     }
 
     #[test]

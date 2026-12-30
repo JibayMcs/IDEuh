@@ -5,7 +5,8 @@
 
 [package]
 name = "ideuh-native"
-version = "0.1.0"
+# Celle de l'application (src-tauri/tauri.conf.json) : les mises à jour s'y comparent, un test le vérifie.
+version = "0.4.37"
 edition = "2024"
 license = "MIT"
 publish = false

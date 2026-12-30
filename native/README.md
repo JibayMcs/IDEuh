@@ -32,6 +32,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/app/instance.rs`    | instance unique                                                           |
 | `src/app/host.rs`        | `Host`, `Views` et `EventSink` pour gpui : un canal vers le fil principal |
 | `src/app/closing.rs`     | fermeture protégée : décision, pause puis sortie, confirmation forcée     |
+| `src/app/updates.rs`     | mises à jour : configuration, installation, redémarrage                   |
 | `src/app/state.rs`       | `AppState` et `Workspace` : onglets, projets, distribution des événements |
 | `src/app/commands/`      | registre des commandes, raccourcis, recherche floue                       |
 | `src/app/layout.rs`      | disposition des panneaux : lecture au démarrage, écriture différée        |
@@ -112,6 +113,10 @@ vérifications, intégration, fusion), quel que soit l'onglet actif, projets enc
 compris. Si quelque chose tourne, rien ne se ferme : aller à l'onglet, mettre en pause puis fermer
 (la fermeture attend que plus rien ne tourne), ou forcer après confirmation. Une nouvelle façon de
 quitter doit passer par `request_close`, jamais par `cx.quit()`.
+
+Le redémarrage après une mise à jour (`CloseTarget::Restart`) suit le même chemin et demande en plus
+l'accord avant d'arrêter ce qui tourne dans les terminaux. La nouvelle version n'est lancée qu'à la fin
+de `app::run`, services arrêtés ; elle attend le verrou de l'instance unique, rendu avec le processus.
 
 ## Projet de démonstration
 
