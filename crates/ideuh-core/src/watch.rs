@@ -300,14 +300,15 @@ mod tests {
         while rx.recv_timeout(Duration::from_millis(400)).is_ok() {}
         for text in ["y", "z"] {
             crate::fs::write_text_atomic(&file, text).unwrap();
-            // Disque chargé : la synchronisation du fichier temporaire peut durer plus que le
-            // délai de regroupement, le renommage arrive alors dans un lot suivant.
-            let end = Instant::now() + Duration::from_secs(5);
+            // Disque chargé : le `fsync` qui précède le renommage peut durer plus que le regroupement.
+            // Le fichier temporaire est alors annoncé seul, et `file` dans un lot suivant.
+            let deadline = Instant::now() + Duration::from_secs(10);
             let mut seen = Vec::new();
             while !seen.contains(&file) {
-                match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(left) {
                     Ok(paths) => seen.extend(paths),
-                    Err(_) => panic!("renommage non détecté : {seen:?}"),
+                    Err(_) => panic!("écriture de {text:?} non détectée : {seen:?}"),
                 }
             }
             while rx.recv_timeout(Duration::from_millis(400)).is_ok() {}

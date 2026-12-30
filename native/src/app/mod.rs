@@ -10,7 +10,8 @@
 //! - [`host`] : ce que le cœur demande à l'interface, et le canal vers le fil principal ;
 //! - [`layout`] : disposition des panneaux enregistrée ;
 //! - [`saver`] : écritures hors du fil principal, la plus récente en dernier ;
-//! - [`state`] : projets ouverts, onglet actif, distribution des événements du cœur.
+//! - [`state`] : projets ouverts, onglet actif, distribution des événements du cœur ;
+//! - [`updates`] : mises à jour, de la recherche au redémarrage.
 
 pub mod alerts;
 pub mod asks;
@@ -27,14 +28,18 @@ pub mod terminals;
 mod test_slot;
 #[cfg(test)]
 mod tests;
+pub mod updates;
 
+use std::cell::RefCell;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Entity};
 use ideuh_core::core::{APP_ID, AppPaths, Core, CoreEvent, CoreParts};
 use ideuh_core::settings::SettingsState;
+use ideuh_core::updater::{self, Restart};
 use ideuh_core::{hooks, lease, mcp, resources, settings, tabs};
 
 use crate::ui;
@@ -44,6 +49,7 @@ pub use home::{Category, CleanupPlan, Home, HomeEvent, RecentProject, Sort};
 use host::{GpuiHost, Requests};
 use instance::{Claim, Instance};
 pub use state::{AppState, CommandFailed, Status, Workspace};
+pub use updates::UpdatePhase;
 
 /// Délai laissé à l'instance déjà lancée pour recevoir la demande (elle peut démarrer encore).
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -65,11 +71,31 @@ pub fn run(args: &[String]) -> ExitCode {
             None
         }
     };
+    // Gardée ici : verrou et socket de l'instance unique ne sont rendus qu'à la toute fin.
+    let instance = Rc::new(RefCell::new(instance));
+    let next = NextLaunch::default();
+    let (serving, asked) = (instance.clone(), next.clone());
     gpui_platform::application()
         .with_assets(ui::icons::Assets)
-        .run(move |cx| start(paths, instance, cx));
-    ExitCode::SUCCESS
+        .run(move |cx| start(paths, serving.borrow().as_ref(), asked, cx));
+    // L'application est fermée et ses services arrêtés (`shutdown`).
+    let Some(next) = next.take() else {
+        return ExitCode::SUCCESS;
+    };
+    if let Some(instance) = instance.take() {
+        instance.retire();
+    }
+    match next.launch() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("[ideuh] redémarrage après la mise à jour : {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
+
+/// Ce que [`run`] lance une fois l'application fermée ; vide : simple sortie.
+pub type NextLaunch = Rc<RefCell<Option<Restart>>>;
 
 fn claim(paths: &AppPaths, args: &[String]) -> ideuh_core::error::Result<Claim> {
     let dir = paths.config_dir()?;
@@ -77,7 +103,7 @@ fn claim(paths: &AppPaths, args: &[String]) -> ideuh_core::error::Result<Claim> 
     Ok(instance::claim(dir, args, &cwd, FORWARD_TIMEOUT)?)
 }
 
-fn start(paths: AppPaths, instance: Option<Instance>, cx: &mut App) {
+fn start(paths: AppPaths, instance: Option<&Instance>, next: NextLaunch, cx: &mut App) {
     gpui_component::init(cx);
     crate::fonts::register(cx);
     // Nom des notifications, et identité de l'application dans la barre des tâches de Windows.
@@ -91,7 +117,7 @@ fn start(paths: AppPaths, instance: Option<Instance>, cx: &mut App) {
 
     let (core, requests) = core(paths, SettingsState::load());
     start_services(&core);
-    if let Some(instance) = &instance {
+    if let Some(instance) = instance {
         open_second_launches(instance, core.clone());
     }
     let on_quit = core.clone();
@@ -104,8 +130,6 @@ fn start(paths: AppPaths, instance: Option<Instance>, cx: &mut App) {
         // Avant `shutdown`, qui tue les adaptateurs : le programme débogué reçoit d'abord son arrêt.
         on_quit.projects.run_before_close(None);
         shutdown(&on_quit);
-        // Verrou et socket de l'instance unique rendus à la sortie, pas avant.
-        let _ = &instance;
         std::future::ready(())
     })
     .detach();
@@ -115,7 +139,13 @@ fn start(paths: AppPaths, instance: Option<Instance>, cx: &mut App) {
     if let Err(e) = tabs::restore(&core) {
         eprintln!("[ideuh] onglets non restaurés : {e}");
     }
-    let state = AppState::start(core, requests, cx);
+    let state = AppState::start(core.clone(), requests, cx);
+    let found = state.update(cx, |state, _| {
+        state.next = next;
+        state.updates.found.clone()
+    });
+    // Après l'état, qui reçoit l'annonce. Sans clé d'accès ou hors AppImage, aucune recherche.
+    updater::spawn_checks(core, found);
     ui::init(&state, cx);
     ui::open_main_window(state, ui::main_window_options(cx), cx);
 }
@@ -145,8 +175,9 @@ fn open_second_launches(instance: &Instance, core: Core) {
 }
 
 /// Services de fond du cœur, dans l'ordre de `src-tauri/src/lib.rs`. La recherche de mises à jour
-/// n'en est pas : elle proposerait les versions de l'application Tauri.
+/// démarre avec l'état de l'application ([`start`]).
 fn start_services(core: &Core) {
+    updates::configure(core);
     settings::start_watch(core);
     let mcp_core = core.clone();
     let answer = move |call, stream| mcp::answer(&mcp_core, call, stream);

@@ -753,6 +753,90 @@ fn a_tab_running_a_graph_only_closes_on_confirmation(cx: &mut TestAppContext) {
     assert_eq!(refused(&bench, cx).projects[0].root, busy);
 }
 
+/// Une version vient d'être installée : le redémarrage demande l'accord avant d'arrêter un terminal
+/// occupé, attend les graphes, et ne relance rien si l'utilisateur renonce puis quitte.
+#[cfg(unix)]
+#[gpui::test]
+fn restarting_to_update_goes_through_the_protected_close(cx: &mut TestAppContext) {
+    use ideuh_core::updater::Restart;
+    let _alone = one_running_graph_at_a_time();
+    let mut bench = Bench::new(cx);
+    let root = bench.folder("projet");
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::ui::init(&bench.state, cx);
+        crate::ui::open_main_window(bench.state.clone(), Default::default(), cx);
+    });
+    wait(cx, "fenêtre", |cx| (cx.windows().len() == 1).then_some(()));
+    let id = bench.open(&root, cx).read_with(cx, |w, _| w.id().clone());
+    let sleep = ideuh_core::pty::SpawnRequest {
+        program: Some("sleep".into()),
+        args: vec!["600".into()],
+        cwd: root.slash(),
+        cols: 80,
+        rows: 24,
+        env: Vec::new(),
+        shell_command: None,
+    };
+    let (output, _events) = std::sync::mpsc::channel();
+    ideuh_core::pty::spawn(&bench.core, sleep, std::sync::Arc::new(output), &id).unwrap();
+    wait(cx, "terminal occupé", |_| {
+        (bench.core.pty.busy(&id) == ["sleep"]).then_some(())
+    });
+    let next = bench.state.read_with(cx, |s, _| s.next.clone());
+
+    // Installée, la version demande à redémarrer : le terminal retient, l'utilisateur renonce.
+    let restart = Restart::AppImage("/nouvelle.AppImage".into());
+    bench
+        .state
+        .update(cx, |s, cx| s.update_installed("9.9.9".into(), restart, cx));
+    wait(cx, "confirmation", |cx| {
+        cx.has_pending_prompt().then_some(())
+    });
+    cx.simulate_prompt_answer(&crate::ui::i18n::t("common.actions.cancel"));
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert!(next.borrow().is_none());
+    assert!(!bench.core.pty.busy(&id).is_empty());
+
+    // Un graphe en cours : refusé, terminal cité.
+    let graph = scheduler::test_running(&root);
+    bench.state.update(cx, |s, cx| s.restart_to_update(cx));
+    let closing = refused(&bench, cx);
+    assert_eq!(closing.target, CloseTarget::Restart);
+    assert_eq!(closing.terminals, ["sleep"]);
+    assert!(next.borrow().is_none());
+    bench.state.update(cx, |s, cx| s.cancel_close(cx));
+    drop(graph);
+
+    // Accepté : la fenêtre se ferme et la nouvelle version partira à la sortie.
+    bench.state.update(cx, |s, cx| s.restart_to_update(cx));
+    wait(cx, "confirmation", |cx| {
+        cx.has_pending_prompt().then_some(())
+    });
+    cx.simulate_prompt_answer(&crate::ui::i18n::t("native.update.restart"));
+    wait(cx, "fenêtre fermée", |cx| {
+        cx.windows().is_empty().then_some(())
+    });
+    assert!(matches!(&*next.borrow(), Some(Restart::AppImage(_))));
+}
+
+/// Un build de test n'a pas d'AppImage : ni configuration, ni recherche, ni installation.
+#[gpui::test]
+fn a_local_build_offers_no_update(cx: &mut TestAppContext) {
+    let bench = Bench::new(cx);
+    super::updates::configure(&bench.core);
+    if cfg!(not(windows)) {
+        assert!(bench.core.update_config().is_none());
+        assert!(!bench.state.read_with(cx, |s, _| s.can_update()));
+    }
+    bench.state.update(cx, |s, cx| s.install_update(cx));
+    let phase = bench.state.read_with(cx, |s, _| s.update_phase().clone());
+    assert!(matches!(phase, super::UpdatePhase::Idle));
+}
+
 /// Question MCP sur un projet sans onglet : elle attend l'utilisateur, puis se referme à
 /// l'expiration ou à sa réponse.
 #[gpui::test]

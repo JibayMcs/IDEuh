@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=IDEuh
+GenericName=IDE
+Comment=IDE léger : Git, terminaux et Claude Code
+Comment[en]=Lightweight IDE: Git, terminals and Claude Code
+Exec=ideuh-native %F
+Icon=fr.jibaymcs.ideuh
+Terminal=false
+Categories=Development;IDE;
+MimeType=inode/directory;
+# app_id de la fenêtre native (`{APP_ID}.native`, src/ui/mod.rs) : classe X11 et app_id Wayland.
+StartupWMClass=fr.jibaymcs.ideuh.native
