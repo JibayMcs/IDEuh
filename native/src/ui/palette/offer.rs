@@ -1,5 +1,5 @@
 //! Ce que la palette propose selon l'état : une commande qui n'aurait rien à faire n'y est pas, et
-//! une bascule dit dans quel sens elle va. Équivalent des `when` de `CommandPalette.tsx`.
+//! une bascule dit dans quel sens elle va.
 
 use gpui::{App, SharedString};
 use ideuh_core::git_model::messages::operation_label;

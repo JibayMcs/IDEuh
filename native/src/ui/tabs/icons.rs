@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn projects_keep_their_color() {
-        // Valeurs de `projectColor` (src/lib/projectTabs.ts).
+        // Valeurs de `projectColor`, reprises de la version Tauri.
         assert_eq!(hue(""), 0);
         assert_eq!(hue("ab"), (97 * 31 + 98) % 360);
         assert_ne!(hue("/p/a"), hue("/p/b"));

@@ -1,4 +1,4 @@
-//! Menu des branches, équivalent de `src/components/BranchMenu.tsx` : branches locales et
+//! Menu des branches : branches locales et
 //! distantes, bascule, création, renommage, suppression et fusion. [`BranchButton`] est la branche
 //! courante d'une barre ; un clic ouvre le menu.
 //!

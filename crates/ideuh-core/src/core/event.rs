@@ -1,5 +1,5 @@
 //! Événements du cœur vers l'interface. Chacun connaît le nom et la charge utile JSON que
-//! l'interface Solid reçoit : c'est un contrat avec `src/`, figé par les tests de ce fichier.
+//! l'interface reçoit : c'est un contrat, figé par les tests de ce fichier.
 
 use std::path::{Path, PathBuf};
 

@@ -1,4 +1,4 @@
-//! Tests de `plan.test.ts`, portés, et de l'application atomique. La corbeille est factice.
+//! Tests de la construction du plan et de l'application atomique. La corbeille est factice.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};

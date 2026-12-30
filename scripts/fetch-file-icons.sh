@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Icônes de fichiers et de dossiers de JetBrains (nouvelle interface « expUI »), licence
 # Apache 2.0, copiées depuis intellij-community à un commit figé. Relancer pour mettre à jour
-# (changer SHA), puis vérifier src/assets/file-icons/.
+# (changer SHA), puis vérifier native/assets/icons/files/.
+# Une icône ajoutée se déclare aussi dans native/src/ui/explorer/icons.rs.
 set -euo pipefail
 SHA=4eb884634d759f0170ef3e1614822330bf59f949
 BASE="https://raw.githubusercontent.com/JetBrains/intellij-community/$SHA"
-OUT="$(dirname "$0")/../src/assets/file-icons"
+OUT="$(dirname "$0")/../native/assets/icons/files"
 mkdir -p "$OUT"
 
 fetch() { # <chemin dans le dépôt> <nom local>, variantes claire et sombre

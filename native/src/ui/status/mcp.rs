@@ -1,5 +1,5 @@
-//! Serveurs MCP vus par Claude depuis le projet (`claude mcp list`), équivalent de
-//! `src/components/McpStatus.tsx`. La vérification lance chaque serveur (quelques secondes) : elle
+//! Serveurs MCP vus par Claude depuis le projet (`claude mcp list`).
+//! La vérification lance chaque serveur (quelques secondes) : elle
 //! est faite à l'ouverture du projet et à la demande seulement.
 
 use std::time::Instant;

@@ -9,9 +9,7 @@
 //! la clé publique ([`UpdateConfig`]) sont fournis au cœur par l'interface qui l'héberge
 //! (`Shared::set_update_config`) ; sans eux, pas de mise à jour.
 //!
-//! [`install`] remplace l'application et rend de quoi la relancer, pour la version native. La
-//! version Tauri installe par son plugin (`src-tauri/src/commands/updater.rs`), à partir de
-//! [`download`].
+//! [`install`] remplace l'application, à partir de [`download`], et rend de quoi la relancer.
 
 mod install;
 #[cfg(test)]

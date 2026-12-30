@@ -1,6 +1,6 @@
 //! Version d'IDEuh au bout de la barre d'état, discrète ; mise en avant quand une mise à jour
 //! existe. Son détail : notes de version, recherche à la demande, progression, installation et
-//! redémarrage. Équivalent de `src/components/VersionBadge.tsx`.
+//! redémarrage.
 //!
 //! Rien ne s'installe ni ne redémarre hors d'un bouton de ce détail ; ouvrir ne fait que chercher.
 

@@ -220,12 +220,6 @@ mod tests {
         let line = format!("version = \"{version}\"");
         let core = include_str!("../../../crates/ideuh-core/Cargo.toml");
         assert!(core.lines().any(|l| l == line), "cœur : {line} attendu");
-        // Tant que la version Tauri est là, la sienne suit aussi.
-        let tauri = concat!(env!("CARGO_MANIFEST_DIR"), "/../src-tauri/tauri.conf.json");
-        if let Ok(text) = std::fs::read_to_string(tauri) {
-            let tauri: Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(tauri["version"], version.as_str());
-        }
     }
 
     #[test]

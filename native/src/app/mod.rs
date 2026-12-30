@@ -180,7 +180,7 @@ fn open_second_launches(instance: &Instance, core: Core) {
     }
 }
 
-/// Services de fond du cœur, dans l'ordre de `src-tauri/src/lib.rs`. La recherche de mises à jour
+/// Services de fond du cœur, dans leur ordre de démarrage. La recherche de mises à jour
 /// démarre avec l'état de l'application ([`start`]).
 fn start_services(core: &Core) {
     updates::configure(core);

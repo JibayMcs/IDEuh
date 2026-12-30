@@ -84,7 +84,7 @@ fn grammars() -> [GrammarConfig; 5] {
 }
 
 /// Extensions de langages connus : `.env.ts` ou `.env.json` sont des fichiers de ces langages, pas
-/// des fichiers d'environnement (`src/lib/languages/dotenv.ts`).
+/// des fichiers d'environnement.
 const CODE_EXTENSIONS: &[&str] = &[
     "ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "jsonc", "yaml", "yml", "toml", "xml", "ini",
     "md", "txt", "html", "css", "scss", "py", "rb", "php", "rs", "go", "java", "kt", "cs", "sh",

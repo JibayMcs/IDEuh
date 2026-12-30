@@ -1,5 +1,5 @@
-//! Formulaire d'un nœud modifiable, à la place du panneau pendant l'édition, comme
-//! `GraphNodeForm.tsx`. Chaque changement part aussitôt dans le graphe affiché par la vue, qui
+//! Formulaire d'un nœud modifiable, à la place du panneau pendant l'édition.
+//! Chaque changement part aussitôt dans le graphe affiché par la vue, qui
 //! l'enregistre (ou le garde jusqu'à « Appliquer » si le graphe tourne).
 
 use std::path::Path;

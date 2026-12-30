@@ -49,7 +49,7 @@ const POLL: Duration = Duration::from_millis(100);
 /// Intervalle de surveillance des processus qui ont survécu à l'arrêt de leur gate.
 const WATCH: Duration = Duration::from_millis(500);
 
-/// Début de tous les messages d'attente (reconnus par l'interface : src/lib/waiting.ts).
+/// Début de tous les messages d'attente (reconnus par l'interface).
 const WAIT_PREFIX: &str = "en attente d";
 
 /// Un nom de ressource sert de nom de fichier.

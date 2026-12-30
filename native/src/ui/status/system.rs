@@ -1,4 +1,4 @@
-//! Ressources de la machine, équivalent de `src/components/SystemBadge.tsx` : processeur, mémoire
+//! Ressources de la machine : processeur, mémoire
 //! et disque du projet dans la barre d'état ; un clic ouvre le détail (cœurs, swap, disques, nœuds des
 //! graphes en cours, processus les plus gourmands). Relevées toutes les deux secondes, hors du fil
 //! principal, tant que la vue existe (réglage `appearance.showSystem`).

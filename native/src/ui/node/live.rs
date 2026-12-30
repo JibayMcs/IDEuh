@@ -1,6 +1,5 @@
 //! Journal des vérifications d'un nœud (`gates::live_mark` du cœur) : la sortie des gates au fil
-//! de l'eau, entre des lignes de marqueurs (U+001E puis un objet JSON). Comme
-//! `src/lib/liveChecks.ts`.
+//! de l'eau, entre des lignes de marqueurs (U+001E puis un objet JSON).
 
 use serde_json::Value;
 

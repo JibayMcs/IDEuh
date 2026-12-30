@@ -13,7 +13,7 @@ Usage : sign-release.sh --version X.Y.Z[-beta.N] FICHIER...
   TAURI_SIGNING_PRIVATE_KEY           clé privée (fichier de `tauri signer generate`, en base64)
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  son mot de passe
   IDEUH_UPDATE_PUBKEY                 essais seulement : clé publique (en base64) à la place de
-                                      celle de src-tauri/tauri.conf.json
+                                      celle de crates/ideuh-core/tests/contracts/updater.json
 EOF
 }
 
@@ -54,7 +54,8 @@ done
 [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || die "TAURI_SIGNING_PRIVATE_KEY est vide"
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-pubkey=${IDEUH_UPDATE_PUBKEY:-$(sed -n 's/.*"pubkey": *"\([^"]*\)".*/\1/p' "$repo/src-tauri/tauri.conf.json")}
+# La clé de l'application est celle de l'instantané, que les tests comparent à celle compilée.
+pubkey=${IDEUH_UPDATE_PUBKEY:-$(sed -n '/"cle_publique"/,/}/s/.*"base64": *"\([^"]*\)".*/\1/p' "$repo/crates/ideuh-core/tests/contracts/updater.json")}
 [ -n "$pubkey" ] || die "clé publique introuvable"
 
 # La clé privée n'est écrite que dans ce dossier, lisible de nous seuls et supprimé à la sortie.

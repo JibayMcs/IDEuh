@@ -1,7 +1,7 @@
 //! Extensions d'IDEuh : un dossier par extension dans `~/.config/ideuh/plugins/<id>/`, avec
 //! un manifeste `plugin.json` et un script (`main.js`). Le script s'exécute dans l'interface,
-//! isolé dans une iframe sans accès à Tauri ; il n'agit que par l'API `ideuh` (voir
-//! src/lib/plugins/), selon les permissions déclarées dans son manifeste.
+//! isolé dans une iframe ; il n'agit que par l'API `ideuh`, selon les permissions déclarées dans son
+//! manifeste. Fonction abandonnée avec la version Tauri.
 
 use std::path::{Path, PathBuf};
 
@@ -69,8 +69,8 @@ struct Builtin {
 /// listée ni servie.
 const BUILTINS: &[Builtin] = &[Builtin {
     id: "page-web",
-    manifest: include_str!("../../../examples/plugins/page-web/plugin.json"),
-    main: include_str!("../../../examples/plugins/page-web/main.js"),
+    manifest: include_str!("plugins/page-web/plugin.json"),
+    main: include_str!("plugins/page-web/main.js"),
 }];
 
 fn parse_manifest(text: &str) -> Result<Manifest> {

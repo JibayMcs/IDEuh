@@ -1,5 +1,5 @@
-//! Configurations d'exécution : celles de `.ideuh/run.toml` et les programmes détectés, comme
-//! `src/lib/run.ts`. Le choix est commun avec la version Tauri (`ideuh.run:<racine>`).
+//! Configurations d'exécution : celles de `.ideuh/run.toml` et les programmes détectés. Le choix
+//! reprend la clé de la version Tauri (`ideuh.run:<racine>`).
 
 use gpui::{Context, SharedString, Window};
 use gpui_component::WindowExt;
@@ -14,7 +14,7 @@ use crate::app;
 use crate::ui::graph::flatten;
 use crate::ui::i18n::t;
 
-/// Ordre des groupes du menu, celui de `RunToolbar.tsx`.
+/// Ordre des groupes du menu.
 const KINDS: [&str; 10] = [
     "saved", "npm", "cargo", "godot", "dotnet", "make", "composer", "go", "python", "script",
 ];

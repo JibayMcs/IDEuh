@@ -1,4 +1,4 @@
-// Palettes xterm de la version Tauri (ancien src/components/Terminal.tsx), référence du test de colors.rs.
+// Palettes xterm de la version Tauri (figées à son retrait), référence du test de colors.rs.
 
 const darkTheme = {
   background: "#1e1f22",

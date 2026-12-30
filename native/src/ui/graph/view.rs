@@ -213,7 +213,7 @@ pub fn write<T: Serialize>(file: &Path, value: &T) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Au format de `src/lib/nodeView.ts`.
+    /// Au format de `ideuh.graphView` de la version Tauri.
     #[test]
     fn the_view_of_the_tauri_version_is_converted() {
         let former: Former = serde_json::from_str(

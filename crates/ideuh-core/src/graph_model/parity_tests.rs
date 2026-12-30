@@ -1,5 +1,5 @@
-//! Parité avec le TypeScript : chaque `tests/fixtures/graph/*.input.json` rejoué ici doit donner
-//! le contenu de son `*.expected.json`, produit par `src/lib/graphParity.test.ts`.
+//! Résultats figés (produits à l'origine par la version Tauri) : chaque `tests/fixtures/graph/*.input.json` rejoué ici doit donner
+//! le contenu de son `*.expected.json`.
 
 use std::path::Path;
 

@@ -99,7 +99,7 @@ impl Backend for CoreBackend {
             .and_then(|dir| local_store::read(&dir.join(local_store::FILE)));
         match store {
             Ok(store) => store.and_then(|mut s| s.breakpoints.remove(root)).unwrap_or_default(),
-            // Miroir illisible : aucun point d'arrêt, comme l'interface Solid.
+            // Miroir illisible : aucun point d'arrêt.
             Err(_) => BTreeMap::new(),
         }
     }

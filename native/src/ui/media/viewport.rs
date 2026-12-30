@@ -1,5 +1,5 @@
 //! Cadrage d'une image dans sa zone, sans affichage : ajustement, zoom autour d'un point,
-//! déplacement. Mêmes règles que `ImageViewer` de `src/components/MediaView.tsx`.
+//! déplacement.
 
 pub const MIN_ZOOM: f32 = 0.02;
 pub const MAX_ZOOM: f32 = 32.;

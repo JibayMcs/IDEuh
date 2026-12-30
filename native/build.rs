@@ -1,6 +1,6 @@
 //! Sous Windows, icône et informations de version de `ideuh-native.exe`. Pas de manifeste ici :
-//! gpui embarque déjà le sien (Common Controls v6, DPI par écran, `asInvoker`), qui reprend celui de
-//! `src-tauri/windows-app-manifest.xml` ; un second ferait échouer l'édition de liens.
+//! gpui embarque déjà le sien (Common Controls v6, DPI par écran, `asInvoker`), et un second ferait échouer
+//! l'édition de liens.
 
 use std::path::PathBuf;
 

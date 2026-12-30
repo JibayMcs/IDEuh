@@ -1,8 +1,8 @@
-//! Traductions partagées avec la version Tauri : `locales/<langue>/<domaine>.json` à la racine du
+//! Traductions : `locales/<langue>/<domaine>.json` à la racine du
 //! dépôt, embarquées à la compilation (voir `build.rs`). Le module est dans le cœur, et non dans
-//! `native/`, pour être testé sans interface et servir à toute version d'IDEuh.
+//! `native/`, pour être testé sans interface.
 //!
-//! Même logique que `src/lib/i18n.ts` : clé « domaine.chemin », pluriel `<clé>_one` / `<clé>_other`
+//! Clé « domaine.chemin », pluriel `<clé>_one` / `<clé>_other`
 //! choisi d'après le paramètre numérique `count`, repli sur le français puis l'anglais, clé rendue
 //! telle quelle si elle manque, `{nom}` remplacé par le paramètre du même nom.
 

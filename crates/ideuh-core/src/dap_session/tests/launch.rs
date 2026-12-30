@@ -1,4 +1,4 @@
-//! Les cas de `src/lib/debug/launch.test.ts`.
+//! Cas du choix de l'adaptateur et des arguments de lancement.
 
 use std::collections::BTreeMap;
 

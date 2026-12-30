@@ -1,6 +1,6 @@
 //! Cœur d'IDEuh, sans Tauri : toute la logique de l'application (projets, Git, terminaux, sessions
 //! Claude, tâches, graphes, index, serveurs de langage). Ce qu'il attend de l'interface qui
-//! l'héberge est dans [`core`] ; `src-tauri` en est l'adaptateur pour Tauri.
+//! l'héberge est dans [`core`] ; `native/` en est l'interface.
 
 pub mod alerts;
 pub mod assistants;

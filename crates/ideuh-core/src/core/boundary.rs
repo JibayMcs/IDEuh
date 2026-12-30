@@ -71,39 +71,16 @@ fn ideuh_core_ne_depend_pas_de_tauri() {
     assert!(
         forbidden.is_empty(),
         "ideuh-core ne doit pas dépendre de Tauri (crate, amenée par) : {forbidden:?}\n\
-         Passer par Core, Host ou les commandes de src-tauri (voir core/README.md)."
+         Passer par Core et Host (voir core/README.md)."
     );
-    // Témoin : la même recherche trouve bien Tauri dans l'application.
-    let app = dependencies(&metadata, "ideuh");
-    assert!(app.contains_key("tauri") && app.contains_key("tauri-plugin-dialog"));
+    // Témoin : la recherche suit bien les dépendances indirectes.
+    assert!(core.contains_key("libgit2-sys"));
 }
 
-/// Le cœur ne lit rien dans le dossier de l'application Tauri, ni à la compilation ni dans ses
-/// tests : ce qu'il lui faut lui est fourni (`Core`).
+/// L'application et les crates ne lisent, à la compilation comme dans leurs tests, aucun dossier
+/// disparu avec la version Tauri, ni les scripts de la racine.
 #[test]
-fn ideuh_core_ne_lit_pas_src_tauri() {
-    let needle = concat!("../", "src-tauri");
-    let mut dirs = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
-    let mut readers = Vec::new();
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(dir).expect("sources du cœur") {
-            let path = entry.expect("sources du cœur").path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else if std::fs::read_to_string(&path).is_ok_and(|text| text.contains(needle)) {
-                readers.push(path);
-            }
-        }
-    }
-    assert!(readers.is_empty(), "lisent src-tauri : {readers:?}");
-}
-
-/// La version native et les crates se passent de la version Tauri, qui va être retirée : ni
-/// `src/`, ni `src-tauri/`, ni `scripts/` de la racine, dans le code comme dans les tests. Seule
-/// exception, à retirer avec Tauri : la version native comparée à `tauri.conf.json`
-/// (`the_version_is_the_one_of_the_application`, `native/src/app/updates.rs`).
-#[test]
-fn la_version_native_et_les_crates_ne_lisent_pas_la_version_tauri() {
+fn l_application_et_les_crates_ne_lisent_que_les_dossiers_permis() {
     let needles = [
         // Depuis un fichier source (`include_str!`), puis depuis le dossier d'une crate.
         concat!("../../", "src/"),
@@ -120,12 +97,11 @@ fn la_version_native_et_les_crates_ne_lisent_pas_la_version_tauri() {
             if path.is_dir() {
                 dirs.push(path);
             } else if path.extension().is_some_and(|e| e == "rs")
-                && !path.ends_with("native/src/app/updates.rs")
                 && std::fs::read_to_string(&path).is_ok_and(|text| needles.iter().any(|n| text.contains(n)))
             {
                 readers.push(path);
             }
         }
     }
-    assert!(readers.is_empty(), "lisent la version Tauri : {readers:?}");
+    assert!(readers.is_empty(), "lisent hors des dossiers permis : {readers:?}");
 }

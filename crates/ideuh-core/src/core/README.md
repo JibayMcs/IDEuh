@@ -1,47 +1,31 @@
 # Fondation du cœur
 
 Ce dossier est la fondation d'`ideuh-core` : ce que la logique voit de l'application qui l'héberge.
-La crate ne dépend pas de `tauri` (le test `boundary.rs` le vérifie dans le graphe de Cargo).
-L'implémentation pour Tauri est dans `src-tauri/src/adapter.rs` ; celle de la version native
-(gpui), avec les mêmes traits, dans `native/src/app/host.rs` (voir `native/README.md`).
+La crate ne dessine rien et ne dépend d'aucune boîte à outils d'interface (le test `boundary.rs`
+vérifie qu'elle ne dépend pas de `tauri`). L'application (gpui) implémente ces traits dans
+`native/src/app/host.rs` (voir `native/README.md`).
 
-| Élément                               | Remplace                                                                      |
+| Élément                               | Rôle                                                                          |
 | ------------------------------------- | ----------------------------------------------------------------------------- |
-| `Core` (un `Arc`, à cloner librement) | `AppHandle`, `State<...>`                                                     |
-| `CoreEvent`, `ProjectEvent`           | `app.emit(...)`, `emit_to(...)`                                               |
-| `Sink<T>`, `StreamSink<T>`            | `tauri::ipc::Channel<T>`                                                      |
-| `Host`, `Views`                       | dialogues, notifications, fenêtre, vues web, `asset_protocol_scope`           |
-| `AppPaths` (`core.paths`)             | `app.path()` ; `AppPaths::system()` donne les mêmes dossiers sans Tauri       |
-| `WorkspaceId`                         | le label de la vue web, propriétaire d'onglets, de terminaux et de sessions   |
-| `executor`, `error::blocking`         | `tauri::async_runtime`                                                        |
+| `Core` (un `Arc`, à cloner librement) | contexte et état partagé                                                      |
+| `CoreEvent`, `ProjectEvent`           | ce que le cœur annonce à l'interface                                          |
+| `Sink<T>`, `StreamSink<T>`            | flux vers l'interface                                                         |
+| `Host`, `Views`                       | dialogues, notifications, fenêtre, vues web                                   |
+| `AppPaths` (`core.paths`)             | dossiers de l'application, par `AppPaths::system()`                           |
+| `WorkspaceId`                         | propriétaire d'onglets, de terminaux et de sessions                           |
+| `executor`, `error::blocking`         | travaux bloquants et asynchrones                                              |
 
-## Ajouter une commande
+## Ajouter une fonction
 
-1. **Logique** : dans un module du cœur. Elle prend `&Core` (ou `Core`, cloné, pour un fil).
-2. **Commande** : une enveloppe dans `src-tauri/src/commands/<domaine>.rs`, qui ne fait que
-   convertir les arguments, appeler la fonction du cœur avec `&core` et rendre son résultat
-   (`error::Error` se sérialise en chaîne). Son nom, les noms et les types JSON de ses arguments
-   sont le contrat avec `src/`.
-3. **Enregistrement** : `commands::domaine::ma_commande` dans `src-tauri/src/lib.rs`, dans le groupe
-   du domaine.
+La logique va dans un module du cœur. Elle prend `&Core` (ou `Core`, cloné, pour un fil) ;
+l'interface l'appelle hors de son fil principal, par `executor`.
 
 ```rust
-// commands/exemple.rs
-#[tauri::command]
-pub async fn exemple_lire(root: String, core: State<'_, Core>) -> Result<Vec<String>> {
-    exemple::lire(&core, &root).await
-}
-
-// exemple.rs
 pub async fn lire(core: &Core, root: &str) -> Result<Vec<String>> {
     let root = guard::check(core, root)?;
     blocking(move || lister(&root)).await
 }
 ```
-
-Une commande `async` qui prend un `State` doit rendre un `Result` (contrainte de Tauri). Une
-commande synchrone tourne sur le fil principal, une commande `async` non : ne pas passer de l'une à
-l'autre sans raison.
 
 ### Événements
 
@@ -62,19 +46,16 @@ Une demande qui attend l'accord de l'utilisateur est une variante de `question::
 - du délai (`ASK_TIMEOUT`, 15 minutes par demande) : au-delà, `ask` rend une erreur et
   `ProjectEvent::McpExpired` fait refermer la boîte.
 
-L'interface affiche `ProjectEvent::McpAsk` et répond par `question::reply` (`mcp_reply`).
+L'interface affiche `ProjectEvent::McpAsk` et répond par `question::reply`.
 
 ### Flux
 
-La fonction du cœur prend un `StreamSink<T>` et l'enveloppe lui donne le canal de Tauri par
-`adapter::sink` : `lsp::start(&core, &root, &language, sink(on_event), &owner)`. Un
-`mpsc::Sender<T>` convient aussi (tests, version native). `send` rend `Err(Closed)` quand le
-destinataire est parti.
+La fonction du cœur prend un `StreamSink<T>`. Un `mpsc::Sender<T>` convient (application et tests).
+`send` rend `Err(Closed)` quand le destinataire est parti.
 
 ### Propriétaire
 
-Une commande qui a besoin de savoir quelle vue l'appelle prend `webview: tauri::Webview` et passe
-`WorkspaceId::new(webview.label())` au cœur.
+Une fonction qui a besoin de savoir quelle vue l'appelle prend son `WorkspaceId`.
 
 ### Tests
 
@@ -83,22 +64,16 @@ note les appels à `Host` et `Views` et les événements émis.
 
 ## Particularités
 
-- Traductions : `i18n/` embarque `locales/` (racine du dépôt, partagé avec `src/`), listé par
-  `build.rs`.
+- Traductions : `i18n/` embarque `locales/` (racine du dépôt), listé par `build.rs`.
 - Réglages : `settings.toml` est régénéré à chaque écriture ; les clés inconnues sont reprises de
   l'ancien fichier (`render_keeping`).
 - Mises à jour : `updater.rs` cherche, télécharge et vérifie la signature. Son état (`UpdateState`)
   reste hors de `Core`, confié à l'interface, qui fournit aussi la version, les points d'accès et la
   clé publique (`UpdateConfig`, `core.set_update_config`). `updater::install` remplace l'AppImage ou
-  prépare l'installateur Windows, et rend un `Restart` à lancer à la sortie ; seule la version native
-  s'en sert (`native/src/app/updates.rs`), Tauri installe par son plugin
-  (`src-tauri/src/commands/updater.rs`).
+  prépare l'installateur Windows, et rend un `Restart` à lancer à la sortie
+  (`native/src/app/updates.rs`).
 - Refactorings : `refactor/` planifie (`Plan`) et applique en entier ou pas du tout
   (`refactor::apply`, `refactor::undo`) ; l'interface fournit ses documents ouverts (`Buffers`).
-- Les pages web natives sont des vues de Tauri (`src-tauri/src/browser.rs`) : le cœur n'en voit que
-  les méthodes de `Views`, les règles d'adresse, de navigation et de nouvelle fenêtre et la
-  propriété des pages (`web_page.rs`, `core.web_pages`). La fonction « Page web » est
-  abandonnée dans la version native.
 - Le flux d'un terminal (`pty::PtyEvent`) porte les octets bruts : `pty::forward` les regroupe et
   les décode en UTF-8 pour l'interface (`pty::PtyMessage`), pour toutes les interfaces.
 - Une commande de lancement de tâche Codex n'a rien à suivre elle-même : `tasks::task_launch` lance
@@ -123,4 +98,4 @@ note les appels à `Host` et `Views` et les événements émis.
   `tabs::loaded_on`, qui reprend ce verrou, non réentrant, et le fil se bloquerait. Relâcher le verrou
   avant d'émettre. Seule exception, interne à `tabs.rs` : `TabsChanged`, de portée `App`, que `send`
   doit transmettre sans revenir vers `tabs`.
-- Le presse-papiers passe par `arboard` (`clipboard.rs`), sans Tauri : `Host` n'en a pas.
+- Le presse-papiers passe par `arboard` (`clipboard.rs`) : `Host` n'en a pas.
