@@ -16,7 +16,6 @@ use ideuh_core::settings::{Settings, SettingsState};
 use super::{Annotation, EditorEvent, EditorView, GutterArea, Layer, LineMark, Target};
 use crate::app::{self, AppState, CloseTarget};
 use crate::ui;
-use crate::ui::i18n::t;
 use crate::ui::main_window::MainWindow;
 use crate::ui::workspace::WorkspaceView;
 
@@ -172,10 +171,18 @@ impl Bench {
 
 /// Répond à la confirmation affichée, et attend que l'éditeur en ait tenu compte.
 fn answer(bench: &Bench, label: &str, cx: &mut VisualTestContext) {
-    wait(cx, "question", |cx| cx.has_pending_prompt().then_some(()));
+    wait(cx, "question", |cx| {
+        cx.update(|window, _| window.has_active_prompt())
+            .then_some(())
+    });
     let asking = |cx: &mut VisualTestContext| bench.editor.read_with(cx, |e, _| e.asking);
     let asked = asking(cx);
-    cx.simulate_prompt_answer(&t(label));
+    // Perdre des modifications n'est pas le choix par défaut : il faut aller sur l'accord.
+    cx.simulate_keystrokes(if label == "common.actions.cancel" {
+        "escape"
+    } else {
+        "tab enter"
+    });
     wait(cx, "réponse reçue", |cx| {
         (asked.is_none() || asking(cx) != asked).then_some(())
     });

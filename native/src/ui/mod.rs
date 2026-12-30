@@ -5,6 +5,7 @@ pub mod activity_bar;
 pub mod ask;
 pub mod close;
 pub mod commands;
+pub mod confirm;
 pub mod conversations;
 pub mod debug;
 pub mod explorer;
@@ -64,6 +65,7 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
     })
     .detach();
     commands::init(cx);
+    confirm::init(cx);
     refactor::init(cx);
     orchestrate::init(cx);
     explorer::init(cx);

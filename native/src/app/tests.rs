@@ -262,6 +262,15 @@ fn a_second_launch_opens_its_folder(cx: &mut TestAppContext) {
     workspace.read_with(cx, |w, _| assert_eq!(w.root(), Some(root.as_path())));
 }
 
+/// Une confirmation est affichée dans la fenêtre principale.
+#[cfg(unix)]
+fn asked(cx: &mut TestAppContext) -> bool {
+    let window = cx.windows()[0];
+    window
+        .update(cx, |_, window, _| window.has_active_prompt())
+        .unwrap()
+}
+
 #[gpui::test]
 fn dialogs_answer_the_core(cx: &mut TestAppContext) {
     let bench = Bench::new(cx);
@@ -790,10 +799,8 @@ fn restarting_to_update_goes_through_the_protected_close(cx: &mut TestAppContext
     bench
         .state
         .update(cx, |s, cx| s.update_installed("9.9.9".into(), restart, cx));
-    wait(cx, "confirmation", |cx| {
-        cx.has_pending_prompt().then_some(())
-    });
-    cx.simulate_prompt_answer(&crate::ui::i18n::t("common.actions.cancel"));
+    wait(cx, "confirmation", |cx| asked(cx).then_some(()));
+    cx.simulate_keystrokes(cx.windows()[0], "escape");
     cx.run_until_parked();
     std::thread::sleep(Duration::from_millis(100));
     cx.run_until_parked();
@@ -813,10 +820,9 @@ fn restarting_to_update_goes_through_the_protected_close(cx: &mut TestAppContext
 
     // Accepté : la fenêtre se ferme et la nouvelle version partira à la sortie.
     bench.state.update(cx, |s, cx| s.restart_to_update(cx));
-    wait(cx, "confirmation", |cx| {
-        cx.has_pending_prompt().then_some(())
-    });
-    cx.simulate_prompt_answer(&crate::ui::i18n::t("native.update.restart"));
+    wait(cx, "confirmation", |cx| asked(cx).then_some(()));
+    // Redémarrer coupe le terminal : le focus est sur Annuler, l'accord se choisit.
+    cx.simulate_keystrokes(cx.windows()[0], "tab enter");
     wait(cx, "fenêtre fermée", |cx| {
         cx.windows().is_empty().then_some(())
     });
