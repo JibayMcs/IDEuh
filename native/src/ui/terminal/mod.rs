@@ -146,6 +146,8 @@ pub struct TerminalsPanel {
     /// Dernières sessions enregistrées ; `None` tant que celles d'avant ne sont pas lues.
     saved_sessions: Option<OpenConversations>,
     sessions_saver: Option<Saver<OpenConversations>>,
+    /// Sessions d'avant au-delà de [`RESTORED_MAX`] : sans onglet, mais gardées enregistrées.
+    held_sessions: Vec<String>,
     last_bell: Option<Instant>,
 }
 
@@ -208,6 +210,7 @@ impl TerminalsPanel {
             last_session: None,
             saved_sessions: None,
             sessions_saver: None,
+            held_sessions: Vec::new(),
             last_bell: None,
         };
         this.restore(window, cx);
@@ -721,7 +724,11 @@ impl TerminalsPanel {
             active if shown => range.start.min(active),
             active => active,
         };
-        self.tabs.drain(range);
+        // Fermée : oubliée aussi, même rouverte depuis la liste des sessions retenues.
+        for tab in self.tabs.drain(range) {
+            self.held_sessions
+                .retain(|id| Some(id) != tab.session.as_ref());
+        }
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         if shown {
             self.search = None;
@@ -741,6 +748,9 @@ impl TerminalsPanel {
     pub fn close_session(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.of_session(session) {
             self.close_tab(index, window, cx);
+        } else {
+            self.held_sessions.retain(|id| id != session);
+            self.save_sessions();
         }
     }
 

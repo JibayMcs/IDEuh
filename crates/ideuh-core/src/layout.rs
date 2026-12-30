@@ -26,8 +26,8 @@ pub fn path() -> Result<PathBuf> {
 /// Contenu du fichier. Absent ou abîmé : `None`, donc la disposition par défaut plutôt qu'une
 /// erreur au démarrage.
 pub fn load(path: &Path) -> Result<Option<Value>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(serde_json::from_str(&text).ok()),
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -37,10 +37,7 @@ pub fn load(path: &Path) -> Result<Option<Value>> {
 /// version native, est reprise telle quelle : une sauvegarde Tauri ne doit pas l'effacer.
 pub fn save(path: &Path, layout: &Value) -> Result<()> {
     let _alone = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let native = match load(path)? {
-        Some(Value::Object(mut fields)) => fields.remove(NATIVE),
-        _ => None,
-    };
+    let native = fields_to_replace(path)?.remove(NATIVE);
     let Some(native) = native else {
         return write(path, layout);
     };
@@ -55,12 +52,22 @@ pub fn save(path: &Path, layout: &Value) -> Result<()> {
 /// Enregistre la disposition native sans toucher à celle de la version Tauri.
 pub fn save_native(path: &Path, native: Value) -> Result<()> {
     let _alone = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let mut layout = match load(path)? {
-        Some(Value::Object(fields)) => fields,
-        _ => Map::new(),
-    };
+    let mut layout = fields_to_replace(path)?;
     layout.insert(NATIVE.into(), native);
     write(path, &Value::Object(layout))
+}
+
+/// Champs du fichier avant de le réécrire. Abîmé, il est d'abord copié à côté.
+fn fields_to_replace(path: &Path) -> Result<Map<String, Value>> {
+    match load(path)? {
+        Some(Value::Object(fields)) => Ok(fields),
+        _ => {
+            if path.try_exists()? {
+                crate::local_store::set_aside(path)?;
+            }
+            Ok(Map::new())
+        }
+    }
 }
 
 /// Écriture atomique : un arrêt brutal ne laisse pas un fichier à moitié écrit.
@@ -127,13 +134,24 @@ mod tests {
     }
 
     #[test]
-    fn damaged_file_is_replaced() {
-        let dir = temp_dir();
-        let path = dir.join(FILE);
-        std::fs::write(&path, "{ cassé").unwrap();
-        assert_eq!(load(&path).unwrap(), None);
-        save_native(&path, json!(1)).unwrap();
-        assert_eq!(load(&path).unwrap(), Some(json!({ "native": 1 })));
-        crate::test_util::remove_dir(&dir);
+    fn damaged_file_is_copied_before_being_replaced() {
+        type Save = fn(&Path) -> Result<()>;
+        let saves: [Save; 2] = [
+            |path| save_native(path, json!(1)),
+            |path| save(path, &json!({ "left": 1 })),
+        ];
+        for write in saves {
+            let dir = temp_dir();
+            let path = dir.join(FILE);
+            std::fs::write(&path, "{ cassé").unwrap();
+            assert_eq!(load(&path).unwrap(), None);
+            write(&path).unwrap();
+            write(&path).unwrap();
+            assert!(load(&path).unwrap().is_some());
+            let kept = std::fs::read_to_string(path.with_extension("illisible-1.json")).unwrap();
+            assert_eq!(kept, "{ cassé");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+            crate::test_util::remove_dir(&dir);
+        }
     }
 }

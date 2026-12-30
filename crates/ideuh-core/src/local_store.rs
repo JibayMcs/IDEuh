@@ -91,7 +91,7 @@ fn change(path: &Path, edit: impl FnOnce(&mut Entries) -> Result<()>) -> Result<
 }
 
 /// Copie un fichier illisible à côté de lui, sans remplacer une copie précédente.
-fn set_aside(path: &Path) -> Result<()> {
+pub(crate) fn set_aside(path: &Path) -> Result<()> {
     let mut n = 1;
     let kept = loop {
         let name = path.with_extension(format!("illisible-{n}.json"));
@@ -508,19 +508,27 @@ fn set_terminals(path: &Path, root: &str, count: u32) -> Result<()> {
 }
 
 /// Change la session d'un projet, ses champs inconnus gardés tels quels. Une session illisible
-/// n'est pas écrasée.
+/// n'est écrasée par une neuve qu'après copie du fichier à côté.
 fn change_session(path: &Path, root: &str, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<()> {
     let invalid = |e: serde_json::Error| Error::msg(format!("session de {root} : {e}"));
     change(path, |entries| {
         let key = format!("{PREFIX}session:{root}");
-        let mut session: Map<String, Value> = match entries.0.get(&key) {
-            Some(Value::String(text)) => serde_json::from_str(text).map_err(invalid)?,
-            Some(_) => return Err(Error::msg(format!("session de {root} : valeur inattendue"))),
-            // Session complète : l'interface lit tous ses champs.
-            None => match serde_json::to_value(Session::default()).map_err(invalid)? {
-                Value::Object(fields) => fields,
-                _ => Map::new(),
-            },
+        let value = entries.0.get(&key);
+        let known: Option<Map<String, Value>> = value
+            .and_then(Value::as_str)
+            .and_then(|text| serde_json::from_str(text).ok());
+        let mut session = match known {
+            Some(session) => session,
+            None => {
+                if value.is_some() {
+                    set_aside(path)?;
+                }
+                // Session complète : l'interface lit tous ses champs.
+                match serde_json::to_value(Session::default()).map_err(invalid)? {
+                    Value::Object(fields) => fields,
+                    _ => Map::new(),
+                }
+            }
         };
         edit(&mut session);
         entries.insert(key, Value::Object(session).to_string());
@@ -1076,9 +1084,6 @@ mod tests {
         set_terminals(&path, "/neuf", 2).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let store = read(&path).unwrap().unwrap();
-        // Session illisible : refusée, pas écrasée.
-        write(&path, entries(&[("ideuh.session:/p", "abîmée")])).unwrap();
-        assert!(set_terminals(&path, "/p", 1).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
 
         let raw: BTreeMap<String, String> = serde_json::from_str(&text).unwrap();
@@ -1089,6 +1094,26 @@ mod tests {
         assert_eq!(store.sessions["/p"].terminals, 3);
         assert_eq!(store.sessions["/neuf"].terminals, 2);
         assert!(raw["ideuh.session:/neuf"].contains("\"tabs\":[]"));
+    }
+
+    #[test]
+    fn an_unreadable_session_is_copied_once_then_saved_again() {
+        let dir = temp_dir();
+        let path = dir.join(FILE);
+        let damaged = entries(&[("ideuh.lang", "en"), ("ideuh.session:/p", "abîmée")]);
+        write(&path, damaged).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        set_terminals(&path, "/p", 2).unwrap();
+        set_terminals(&path, "/p", 3).unwrap();
+        let store = read(&path).unwrap().unwrap();
+        let kept = std::fs::read_to_string(path.with_extension("illisible-1.json")).unwrap();
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(kept, before);
+        assert_eq!(files, 2);
+        assert_eq!(store.sessions["/p"].terminals, 3);
+        assert_eq!(store.lang, Some(Lang::En));
     }
 
     /// Les onglets de fichiers changent, les autres gardent leur place.

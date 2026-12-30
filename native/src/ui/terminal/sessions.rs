@@ -72,7 +72,7 @@ async fn read(core: &Core, root: &str) -> Result<Found> {
         let (title, launch) = known.remove(&id)?;
         Some((id, title, launch))
     });
-    Ok((sessions.take(RESTORED_MAX as usize).collect(), open.active))
+    Ok((sessions.collect(), open.active))
 }
 
 impl TerminalsPanel {
@@ -87,9 +87,11 @@ impl TerminalsPanel {
         let Earlier {
             core,
             root,
-            sessions,
+            mut sessions,
             active,
         } = earlier;
+        let held = sessions.split_off(sessions.len().min(RESTORED_MAX as usize));
+        self.held_sessions = held.into_iter().map(|(id, _, _)| id).collect();
         let early = self.tabs.iter().any(|tab| tab.session.is_some());
         for (session, title, launch) in sessions {
             // Déjà rouverte par l'utilisateur.
@@ -123,11 +125,15 @@ impl TerminalsPanel {
     }
 
     fn open_sessions(&self) -> OpenConversations {
-        let ids: Vec<String> = self
+        let mut ids: Vec<String> = self
             .tabs
             .iter()
             .filter_map(|tab| tab.session.clone())
             .collect();
+        // Puis celles sans onglet.
+        let held = self.held_sessions.iter();
+        let held: Vec<String> = held.filter(|id| !ids.contains(id)).cloned().collect();
+        ids.extend(held);
         let active = self.last_session.clone().filter(|id| ids.contains(id));
         OpenConversations { ids, active }
     }
