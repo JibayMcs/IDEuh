@@ -54,6 +54,8 @@ const APPIMAGE_OVERRIDES: [&str; 7] = [
     "GTK_PATH",
     "GTK_IM_MODULE_FILE",
 ];
+/// Programmes de GStreamer que l'AppImage de Tauri désignait dans son montage.
+const APPIMAGE_GST_HELPERS: [&str; 3] = ["GST_PLUGIN_SCANNER_1_0", "GST_PTP_HELPER", "GST_PTP_HELPER_1_0"];
 /// Listes de chemins (ou chemin seul) : on n'en retire que ce qui est dans l'AppImage. Les
 /// variables `PYTHON*` et `PERL*` sont traitées de même ; `LD_LIBRARY_PATH` : [`library_path_fix`].
 const APPIMAGE_PATHS: [&str; 9] = [
@@ -113,7 +115,7 @@ fn appimage_fixes(env: &[(String, String)]) -> Vec<(String, Option<String>)> {
         }
         if var == "LD_LIBRARY_PATH" {
             fixes.extend(library_path_fix(value, in_appimage).map(|v| (var.to_string(), v)));
-        } else if APPIMAGE_OVERRIDES.contains(&var) || var == "GST_PLUGIN_SCANNER_1_0" {
+        } else if APPIMAGE_OVERRIDES.contains(&var) || APPIMAGE_GST_HELPERS.contains(&var) {
             if value.split(':').any(in_appimage) {
                 fixes.push((var.to_string(), None));
             }
@@ -912,13 +914,20 @@ mod tests {
                 "GST_PLUGIN_SCANNER_1_0",
                 "/tmp/.mount_ancien/usr/lib/gst-plugin-scanner",
             ),
+            ("GST_PTP_HELPER_1_0", "/tmp/.mount_ancien/usr/lib/gst-ptp-helper"),
             ("PERLLIB", "/tmp/.mount_ancien/usr/share/perl5/:"),
             ("PYTHONSTARTUP", "/home/u/.pythonrc"),
             ("GTK_IM_MODULE_FILE", "/home/u/immodules.cache"),
         ]);
         let fixes = appimage_fixes(&env);
         let get = |k: &str| fixes.iter().find(|(v, _)| v == k).map(|(_, v)| v.clone());
-        for var in ["PYTHONHOME", "GTK_PATH", "GST_PLUGIN_SCANNER_1_0", "PERLLIB"] {
+        for var in [
+            "PYTHONHOME",
+            "GTK_PATH",
+            "GST_PLUGIN_SCANNER_1_0",
+            "GST_PTP_HELPER_1_0",
+            "PERLLIB",
+        ] {
             assert_eq!(get(var), Some(None), "{var}");
         }
         assert_eq!(get("PATH"), Some(Some("/home/u/.cargo/bin:/usr/bin".into())));
