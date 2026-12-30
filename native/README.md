@@ -47,6 +47,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/ui/activity_bar.rs` | barre d'activité : une icône par vue, accueil et aide                     |
 | `src/ui/help.rs`         | aide : raccourcis en vigueur, accès à la palette et aux préférences       |
 | `src/ui/close/`          | boîte de la fermeture refusée                                             |
+| `src/ui/confirm.rs`      | rendu des `window.prompt` (confirmations du cœur) : clavier, action rouge |
 | `src/ui/tabs/`           | onglets de projet et leur indicateur d'activité (`activity`)              |
 | `src/ui/titlebar.rs`     | barre de titre : onglets, Commandes, bypass, zones, thème, réglages       |
 | `src/ui/statusbar/`      | barre d'état ; `fit` : ce qui tient, `quotas` : résumé et détail          |

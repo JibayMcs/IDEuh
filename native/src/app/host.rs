@@ -16,6 +16,8 @@ use gpui::{
 use ideuh_core::core::{Confirm, CoreEvent, EventSink, Host, SaveFile, Views, WorkspaceId};
 use ideuh_core::error::{Error, Result};
 
+use crate::i18n::t;
+
 /// Canal des demandes du cœur, côté fil principal.
 pub type Requests = smol::channel::Receiver<Request>;
 
@@ -203,6 +205,17 @@ impl Views for GpuiHost {
     fn close_page(&self, _page: &str) {}
 }
 
+/// Le cœur ne dit pas ce que ses questions risquent : toutes perdent quelque chose (fichiers,
+/// travaux en cours), sauf celles dont le bouton d'accord est listé ici.
+fn level(accept: &str) -> PromptLevel {
+    let harmless = ["debug.install.ok"];
+    if harmless.iter().any(|key| t(key).as_ref() == accept) {
+        PromptLevel::Info
+    } else {
+        PromptLevel::Critical
+    }
+}
+
 /// Exécute une demande adressée à la fenêtre principale `window`, sur le fil principal.
 pub fn serve(request: WindowRequest, window: Option<AnyWindowHandle>, cx: &mut App) {
     match request {
@@ -237,12 +250,13 @@ pub fn serve(request: WindowRequest, window: Option<AnyWindowHandle>, cx: &mut A
             let Some(window) = window else { return };
             let answer = window.update(cx, |_, window, cx| {
                 window.request_attention();
+                let level = level(&request.accept);
                 let buttons = [
                     PromptButton::ok(request.accept),
                     PromptButton::cancel(request.cancel),
                 ];
                 let (title, message) = (&request.title, &request.message);
-                window.prompt(PromptLevel::Warning, title, Some(message), &buttons, cx)
+                window.prompt(level, title, Some(message), &buttons, cx)
             });
             let Ok(answer) = answer else { return };
             cx.spawn(async move |_| {
