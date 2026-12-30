@@ -1,7 +1,7 @@
 //! Fenêtre principale : la barre de titre, et sous elle l'accueil, ou la barre d'activité et le
 //! projet de l'onglet actif ; la barre d'état en bas.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use gpui::{
@@ -10,13 +10,14 @@ use gpui::{
 };
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, WindowExt};
-use ideuh_core::core::{CoreEvent, WorkspaceId};
+use ideuh_core::core::{CoreEvent, WorkspaceId, executor};
 use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::sysmon::NodeUsage;
 
 use super::activity_bar::activity_bar;
 use super::ask::{self, AskView};
 use super::close;
+use super::commands::{NextProject, PreviousProject, ZoomCenter};
 use super::debug;
 use super::home::HomeView;
 use super::i18n::t_with;
@@ -41,6 +42,8 @@ pub struct MainWindow {
     projects: HashMap<WorkspaceId, Entity<WorkspaceView>>,
     /// Ce que signale l'onglet de chacun.
     activity: HashMap<WorkspaceId, GraphTabState>,
+    /// Onglets restaurés jamais affichés, dont les décisions en attente ont été cherchées.
+    looked_at: HashSet<WorkspaceId>,
     /// Défilement des onglets de projet, et celui qui a été amené à l'écran en dernier.
     tabs_scroll: ScrollHandle,
     tab_revealed: Option<WorkspaceId>,
@@ -83,7 +86,12 @@ impl MainWindow {
                 // Onglets fermés : leurs vues partent avec eux.
                 let state = state.read(cx);
                 this.projects.retain(|id, _| state.workspace(id).is_some());
-                this.activity.retain(|id, _| state.workspace(id).is_some());
+                // Un onglet restauré n'a pas de projet ouvert avant son premier affichage.
+                let tabs = &state.tabs().tabs;
+                let open = |id: &WorkspaceId| tabs.iter().any(|tab| tab.label == *id);
+                this.activity.retain(|id, _| open(id));
+                this.looked_at.retain(open);
+                this.look_at_restored(cx);
                 if this.home_shown {
                     this.home.update(cx, |home, cx| home.reload(cx));
                 }
@@ -131,10 +139,11 @@ impl MainWindow {
         cx.observe(&icons, |_, _, cx| cx.notify()).detach();
         let appearance = state.read(cx).core().settings.get().appearance;
         theme::apply(&appearance, window.appearance(), cx);
-        Self {
+        let mut this = Self {
             settings: None,
             before_settings: None,
             activity: HashMap::new(),
+            looked_at: HashSet::new(),
             tabs_scroll: ScrollHandle::new(),
             tab_revealed: None,
             ask: cx.new(|cx| AskView::new(state.clone(), cx)),
@@ -147,7 +156,46 @@ impl MainWindow {
             status,
             focus,
             _subscriptions: subscriptions,
+        };
+        this.look_at_restored(cx);
+        this
+    }
+
+    /// Cherche une fois si un onglet restauré, pas encore affiché, attend une décision : son projet
+    /// n'est pas ouvert, et rien d'autre ne le dirait. Affiché, sa vue prend le relais.
+    fn look_at_restored(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let core = state.core().clone();
+        let restored = state.tabs().tabs.iter().filter_map(|tab| {
+            let unseen = state.workspace(&tab.label).is_none();
+            Some((tab.label.clone(), tab.root.clone().filter(|_| unseen)?))
+        });
+        for (id, root) in restored.collect::<Vec<_>>() {
+            if !self.looked_at.insert(id.clone()) {
+                continue;
+            }
+            let core = core.clone();
+            let reading =
+                executor::spawn(async move { tabs::activity::awaits_decision(&core, &root).await });
+            cx.spawn(async move |this, cx| {
+                // Illisible : l'ouverture du projet dira pourquoi.
+                if !matches!(reading.await, Ok(Ok(true))) {
+                    return;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    if !this.projects.contains_key(&id) {
+                        this.activity.insert(id, GraphTabState::Decision);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
+    }
+
+    #[cfg(test)]
+    pub fn signal(&self, id: &WorkspaceId) -> Option<GraphTabState> {
+        self.activity.get(id).copied()
     }
 
     #[cfg(test)]
@@ -323,8 +371,25 @@ impl Render for MainWindow {
             .flatten();
         let root = tools::listen(div(), &self.tools, project, cx);
         let root = match project {
-            Some(project) => debug::listen(root, project.read(cx).debug(), cx),
+            Some(project) => {
+                let project = project.read(cx);
+                let layout = project.layout().clone();
+                debug::listen(root, project.debug(), cx).on_action(
+                    move |_: &ZoomCenter, window, cx| {
+                        layout.update(cx, |layout, cx| layout.toggle_center_zoom(window, cx))
+                    },
+                )
+            }
             None => root,
+        };
+        // Seul, un onglet n'a pas de voisin : les raccourcis restent libres.
+        let root = match self.state.read(cx).tabs().tabs.len() {
+            0 | 1 => root,
+            _ => {
+                let (next, previous) = (self.state.clone(), self.state.clone());
+                root.on_action(move |_: &NextProject, _, cx| tabs::step(&next, true, cx))
+                    .on_action(move |_: &PreviousProject, _, cx| tabs::step(&previous, false, cx))
+            }
         };
         let tabs = project_tabs(
             &self.state,

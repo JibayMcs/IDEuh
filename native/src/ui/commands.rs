@@ -19,6 +19,8 @@ actions!(
     [
         OpenFolder,
         NewTab,
+        NextProject,
+        PreviousProject,
         CloseTab,
         ShowPalette,
         QuickOpen,
@@ -81,6 +83,7 @@ actions!(
         ToggleLeft,
         ToggleBottom,
         ToggleRight,
+        ZoomCenter,
         StartAnalysis,
         SleepServers,
         Orchestrate,

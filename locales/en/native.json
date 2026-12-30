@@ -224,7 +224,9 @@
   "tab": {
     "close": "Close tab",
     "close_busy": "Closing the tab stops what is still running in it",
-    "new": "New tab"
+    "new": "New tab",
+    "next": "Next project",
+    "previous": "Previous project"
   },
   "workspace": {
     "failed": "Could not open: {reason}",
@@ -237,7 +239,7 @@
       "interface": "Interface",
       "statusBar": "Status bar"
     },
-    "open": "Settings",
+    "open": "Preferences",
     "close": "Close (Esc)",
     "back": "Back",
     "number": "Whole number between {min} and {max}",
@@ -462,6 +464,9 @@
     "foldBottom": "Collapse the bottom panel",
     "unfoldBottom": "Expand the bottom panel",
     "zoomIn": "Enlarge the view",
+    "zoomCenter": "Enlarge the center, or put it back in place",
+    "viewConversations": "Show / hide the conversations",
+    "openFile": "Open a file",
     "zoomOut": "Put the view back in place",
     "decision": "{name}: waiting for a decision",
     "helpIntro": "Every command is also in the palette. Shortcuts can be changed in the Preferences.",

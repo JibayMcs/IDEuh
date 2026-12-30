@@ -2,8 +2,13 @@
 //! cours. Vaut aussi pour les projets qui ne sont pas à l'écran.
 
 use gpui::App;
+use ideuh_core::core::Core;
+use ideuh_core::error::Result;
 use ideuh_core::graph_model::tab_status::GraphTabState;
+use ideuh_core::orchestrator::store::graph_list;
+use ideuh_core::tasks::task_list;
 
+use crate::ui::tasks::state::Lists;
 use crate::ui::workspace::WorkspaceView;
 
 /// Le plus pressant de `states` ; un graphe terminé ou en pause n'occupe personne.
@@ -27,6 +32,18 @@ pub fn of(project: &WorkspaceView, cx: &App) -> GraphTabState {
     let graphs = lists.graphs.iter().map(|graph| lists.graph_state(graph));
     let sessions = project.conversations().read(cx).activity();
     most_urgent(graphs.chain(checking).chain([sessions]))
+}
+
+/// Un graphe de ce projet attend une décision. Pour un onglet restauré que rien n'a encore ouvert :
+/// seule sa base est lue, et rien n'y tourne.
+pub async fn awaits_decision(core: &Core, root: &str) -> Result<bool> {
+    let lists = Lists {
+        graphs: graph_list(core, root).await?,
+        tasks: task_list(core, root).await?,
+        ..Lists::default()
+    };
+    let mut graphs = lists.graphs.iter();
+    Ok(graphs.any(|graph| lists.graph_state(graph) == GraphTabState::Decision))
 }
 
 #[cfg(test)]

@@ -54,7 +54,8 @@ impl View {
             Self::Changes => "common.views.changes",
             Self::History => "common.views.history",
             Self::Tasks => "common.views.tasks",
-            Self::Claude => "common.views.claude",
+            // Ce que la vue contient, et non l'assistant qui la remplit.
+            Self::Claude => "claude.conversations.title",
             Self::Terminal => "common.views.terminal",
             Self::Problems => "common.views.problems",
             Self::Debug => "common.views.debug",

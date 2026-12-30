@@ -224,7 +224,9 @@
   "tab": {
     "close": "Fermer l'onglet",
     "close_busy": "Fermer l'onglet arrête ce qui y tourne encore",
-    "new": "Nouvel onglet"
+    "new": "Nouvel onglet",
+    "next": "Projet suivant",
+    "previous": "Projet précédent"
   },
   "workspace": {
     "failed": "Ouverture impossible : {reason}",
@@ -237,7 +239,7 @@
       "interface": "Interface",
       "statusBar": "Barre d'état"
     },
-    "open": "Réglages",
+    "open": "Préférences",
     "close": "Fermer (Échap)",
     "back": "Retour",
     "number": "Nombre entier entre {min} et {max}",
@@ -462,6 +464,9 @@
     "foldBottom": "Replier le volet du bas",
     "unfoldBottom": "Déplier le volet du bas",
     "zoomIn": "Agrandir la vue",
+    "zoomCenter": "Agrandir le centre, ou le remettre à sa place",
+    "viewConversations": "Afficher / masquer les conversations",
+    "openFile": "Ouvrir un fichier",
     "zoomOut": "Remettre la vue à sa place",
     "decision": "{name} : attend une décision",
     "helpIntro": "Toutes les commandes sont aussi dans la palette. Les raccourcis se changent dans les Préférences.",

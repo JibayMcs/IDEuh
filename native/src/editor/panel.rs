@@ -26,7 +26,7 @@ use super::markdown::Leader;
 use super::tabs::Side;
 use super::text;
 use crate::ui::commands::{
-    self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, SendToClaude, keymap,
+    self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, SendToClaude, Shortcuts,
 };
 use crate::ui::conversations::mention::{Mention, selected_lines};
 use crate::ui::explorer::{RevealInTree, file_icon};
@@ -43,7 +43,7 @@ const ANNOTATION_CHARS: usize = 40;
 /// Raccourcis rappelés quand aucun fichier n'est ouvert.
 const WELCOME_KEYS: &[(&str, &str)] = &[
     ("view.files", "editor.shortcuts.explorer"),
-    ("view.claude", "common.views.claude"),
+    ("view.claude", "claude.conversations.title"),
     ("view.terminal", "common.views.terminal"),
     ("file.quickOpen", "editor.shortcuts.findFile"),
     ("symbol.search", "editor.shortcuts.findSymbol"),
@@ -681,10 +681,10 @@ pub(super) fn unreadable(content: &FileContent) -> Option<SharedString> {
 
 /// Aucun fichier ouvert : les raccourcis utiles.
 fn welcome(cx: &App) -> impl IntoElement + use<> {
-    let map = keymap(cx);
+    let shortcuts = Shortcuts::now(cx);
     let theme = cx.theme();
     let keys = WELCOME_KEYS.iter().filter_map(|(command, label)| {
-        let combo = map.combos(command).first()?.to_string();
+        let combo = shortcuts.keys(command)?;
         Some(
             h_flex()
                 .w(px(340.))

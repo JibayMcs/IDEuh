@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui::{App, Context, Entity, EventEmitter, Window, px};
 use gpui_component::dock::{
-    BasePanelView, DockArea, DockEvent, DockLayout, DockPlacement, PanelInfo, PanelState,
+    BasePanelView, DockArea, DockEvent, DockLayout, DockPlacement, NodeId, PanelInfo, PanelState,
 };
 
 use super::arrangement::{Arrangement, Tree, View, ZONES};
@@ -31,6 +31,8 @@ pub struct Layout {
     fill: Option<DockPlacement>,
     /// Première ouverture : rien n'est enregistré, et l'utilisateur n'a encore rien changé.
     untouched: bool,
+    /// Le projet a des conversations.
+    has_sessions: bool,
 }
 
 impl Layout {
@@ -55,6 +57,7 @@ impl Layout {
             arrangement: saved.unwrap_or_else(|| Arrangement::first(frame)),
             fill: None,
             untouched,
+            has_sessions: false,
         };
         this.apply(window, cx);
         this
@@ -67,6 +70,7 @@ impl Layout {
     /// Le projet a des conversations. À la première ouverture, leur zone se déplie ; ensuite, ce que
     /// l'utilisateur a choisi prime. Rien n'est enregistré : ce n'est pas un choix.
     pub fn found_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.has_sessions = true;
         if !self.untouched || self.arrangement.is_shown(View::Claude) {
             return;
         }
@@ -119,22 +123,40 @@ impl Layout {
 
     /// Lève le zoom d'un groupe qui masque `view` ; vrai s'il y en avait un.
     fn unzoom_for(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(panel) = self.panels.get(&view) else {
+        let Some(zoomed) = self.area.read(cx).zoomed_group() else {
             return false;
         };
-        let panel = panel.panel_id(cx);
-        let area = self.area.read(cx);
-        let Some(zoomed) = area.zoomed_group() else {
-            return false;
-        };
-        let mut placements = ZONES.into_iter().chain([DockPlacement::Center]);
-        let group = placements.find_map(|p| area.layout(p)?.find_panel_node(panel));
-        if group == Some(zoomed) {
+        if !self.panels.contains_key(&view) || self.group_of(view, cx) == Some(zoomed) {
             return false;
         }
+        self.unzoom(window, cx);
+        true
+    }
+
+    fn unzoom(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.area
             .update(cx, |area, cx| area.set_zoomed_out(window, cx));
-        true
+    }
+
+    /// Groupe d'onglets du dock où est un panneau ; `None` s'il est masqué.
+    fn group_of(&self, view: View, cx: &App) -> Option<NodeId> {
+        let panel = self.panels.get(&view)?.panel_id(cx);
+        let area = self.area.read(cx);
+        let mut placements = ZONES.into_iter().chain([DockPlacement::Center]);
+        placements.find_map(|p| area.layout(p)?.find_panel_node(panel))
+    }
+
+    /// Agrandit l'éditeur et les graphes à toute la place du projet, ou les remet à la leur.
+    pub fn toggle_center_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let zoomed = self.area.read(cx).zoomed_group();
+        if zoomed.is_some() && zoomed == self.group_of(View::Editor, cx) {
+            return self.unzoom(window, cx);
+        }
+        self.show(View::Editor, window, cx);
+        if let Some(group) = self.group_of(View::Editor, cx) {
+            self.area
+                .update(cx, |area, cx| area.set_zoomed_in(group, window, cx));
+        }
     }
 
     /// Range un panneau dans une autre zone, comme le ferait un glisser-déposer.
@@ -151,12 +173,27 @@ impl Layout {
         });
     }
 
+    /// Ouvre une zone, ou la replie. Un zoom se lève d'abord : la vue agrandie d'une zone repliée ne
+    /// montrerait plus rien.
     pub fn toggle_zone(
         &mut self,
         placement: DockPlacement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(zoomed) = self.area.read(cx).zoomed_group() {
+            let drawn = match self.fill == Some(placement) {
+                true => DockPlacement::Center,
+                false => placement,
+            };
+            let tree = self.area.read(cx).layout(drawn);
+            let inside = tree.is_some_and(|tree| tree.find_node(zoomed).is_some());
+            self.unzoom(window, cx);
+            // Ouverte, mais cachée par la vue agrandie : on la demande, pas de la replier.
+            if !inside && self.arrangement.zone(placement).is_some_and(|z| z.open) {
+                return;
+            }
+        }
         self.edit(window, cx, |arrangement| {
             if let Some(zone) = arrangement.zone_mut(placement) {
                 zone.open = !zone.open;
@@ -164,11 +201,14 @@ impl Layout {
         });
     }
 
-    /// Positions, tailles et panneaux masqués par défaut.
+    /// Positions, tailles et panneaux masqués de la première ouverture, dans la fenêtre d'aujourd'hui.
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(window, cx, |arrangement| {
-            *arrangement = Arrangement::default()
-        });
+        self.unzoom(window, cx);
+        let mut first = Arrangement::first(Frame::of(window.viewport_size()));
+        if self.has_sessions {
+            first.show(View::Claude);
+        }
+        self.edit(window, cx, |arrangement| *arrangement = first);
     }
 
     fn edit(

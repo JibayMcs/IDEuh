@@ -244,7 +244,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         Center {
             workspace: workspace.clone(),
             tabs: tabs.clone(),
-            focus: cx.focus_handle(),
+            focus: tabs.read(cx).focus().clone(),
         }
     });
     let problems = cx.new(|cx| ProblemsView::new(workspace.clone(), editor.clone(), cx));
@@ -263,6 +263,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     .filter_map(|panel| Some((View::from_panel(panel.panel_name(cx))?, panel)))
     .collect();
     let layout = cx.new(|cx| Layout::new(area.clone(), panels, window, cx));
+    tabs.update(cx, |tabs, cx| tabs.follow_zoom(&area, cx));
     show_commits(&layout, &history, cx);
     reveal_requested::<_, Reveal>(&layout, &terminals, View::Terminal, window, cx);
     reveal_requested::<_, ShowPanel>(&layout, &debug, View::Debug, window, cx);

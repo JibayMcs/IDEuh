@@ -149,7 +149,7 @@ fn zone_toggles(layout: &Entity<Layout>, cx: &App) -> impl IntoElement + use<> {
 /// Entrées d'un panneau : l'afficher ou replier sa zone, et le masquer tout à fait.
 fn view_menu(menu: PopupMenu, layout: &Entity<Layout>, view: View, cx: &App) -> PopupMenu {
     let arrangement = layout.read(cx).arrangement();
-    let name = t(view.title());
+    let name = view.label();
     let act = |key: &str,
                icon: IconName,
                act: fn(&mut Layout, View, &mut Window, &mut Context<Layout>)| {
@@ -207,7 +207,7 @@ fn views_menu(layout: &Entity<Layout>) -> impl IntoElement + use<> {
                     let layout = layout.clone();
                     menu = menu.submenu_with_icon(
                         Some(Icon::new(icon)),
-                        t(view.title()),
+                        view.label(),
                         window,
                         cx,
                         move |menu, _, cx| view_menu(menu, &layout, view, cx),
@@ -236,7 +236,7 @@ fn views_menu(layout: &Entity<Layout>) -> impl IntoElement + use<> {
             );
             for view in center {
                 let layout = layout.clone();
-                menu = menu.submenu(t(view.title()), window, cx, move |menu, _, cx| {
+                menu = menu.submenu(view.label(), window, cx, move |menu, _, cx| {
                     view_menu(menu, &layout, view, cx)
                 });
             }
@@ -268,7 +268,7 @@ fn brand(cx: &App) -> impl IntoElement + use<> {
                 .justify_center()
                 .rounded(px(6.))
                 .bg(color(roles(cx).action))
-                .text_color(gpui::white())
+                .text_color(cx.theme().primary_foreground)
                 .child(Icon::new(IconName::SquareTerminal).size(px(16.))),
         )
         .child(div().font_bold().child("IDEuh"))
@@ -314,7 +314,8 @@ fn command_field(width: Pixels, cx: &App) -> impl IntoElement + use<> {
         .on_click(|_, window, cx| run("palette", window, cx))
 }
 
-fn icon_button(
+/// Bouton d'une commande du registre, qui dit son raccourci.
+pub(super) fn icon_button(
     id: &'static str,
     icon: IconName,
     label: &str,

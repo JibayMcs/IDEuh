@@ -23,12 +23,9 @@ impl View {
         }
     }
 
-    /// Nom de la vue : ce qu'elle contient, et non l'assistant qui la remplit.
+    /// Nom de la vue, le même partout.
     pub fn label(self) -> SharedString {
-        t(match self {
-            Self::Claude => "claude.conversations.title",
-            other => other.title(),
-        })
+        t(self.title())
     }
 
     /// Identifiant de la commande qui affiche la vue, ou replie sa zone.
