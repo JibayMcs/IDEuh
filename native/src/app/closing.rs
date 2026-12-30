@@ -54,7 +54,7 @@ pub struct Closing {
     pub target: CloseTarget,
     /// Projets où quelque chose tourne.
     pub projects: Vec<ProjectActivity>,
-    /// Pour un onglet ou un redémarrage : ce qui tourne dans les terminaux et s'arrêtera avec.
+    /// Ce qui s'arrêtera avec la fermeture : terminaux (onglet et redémarrage) et débogages.
     pub terminals: Vec<String>,
     pub phase: ClosePhase,
     /// Échec de la dernière mise en pause.
@@ -121,7 +121,7 @@ fn examine(core: &Core, target: &CloseTarget, unsaved: &[PathBuf]) -> Verdict {
         let names = core.pty.busy(id).into_iter();
         names.map(|name| core.assistants.session_label(&name).unwrap_or(name))
     };
-    let terminals: Vec<String> = match target {
+    let mut terminals: Vec<String> = match target {
         CloseTarget::Application => Vec::new(),
         // Quitter est un geste de l'utilisateur ; un redémarrage dit ce qu'il va couper.
         CloseTarget::Restart => {
@@ -130,12 +130,19 @@ fn examine(core: &Core, target: &CloseTarget, unsaved: &[PathBuf]) -> Verdict {
         }
         CloseTarget::Tab(id) => busy_in(id).collect(),
     };
+    // Une session de débogage s'arrête aussi en quittant : toujours citée.
+    let owner = match target {
+        CloseTarget::Tab(id) => Some(id),
+        _ => None,
+    };
+    terminals.extend(core.projects.pending_before_close(owner));
     let projects = busy_projects(core, target);
     if let Some(closing) = decide(target.clone(), projects, terminals.clone()) {
         return Verdict::Refused(closing);
     }
     let (title, accept) = match target {
         CloseTarget::Restart => (t("native.update.restartBusy"), t("native.update.restart")),
+        CloseTarget::Application => (t("native.close.quit_busy"), t("native.close.quit")),
         _ => (t("native.tab.close_busy"), t("native.tab.close")),
     };
     let agreed = terminals.is_empty()

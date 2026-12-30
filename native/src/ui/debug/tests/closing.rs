@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use super::super::Project;
 use super::{Bench, open, wait};
 use crate::app::{self, CloseTarget};
+use crate::ui::i18n::t_with;
 
 /// Temps que l'adaptateur met à arrêter le programme.
 const DYING: Duration = Duration::from_millis(200);
@@ -235,28 +236,63 @@ fn closing_the_tab_stops_the_program_before_its_adapter(cx: &mut TestAppContext)
     assert!(bench.core.pty.busy(&fake.tab).is_empty());
 }
 
-#[gpui::test]
-fn closing_the_application_waits_for_the_program(cx: &mut TestAppContext) {
-    let (bench, cx) = open(&[("a.rs", "un\n")], &[], cx);
-    let fake = debugging(&bench, cx);
+/// Demande à fermer et attend que l'accord soit demandé.
+fn ask_to_close(target: CloseTarget, cx: &mut VisualTestContext) {
     let state = cx.update(|_, cx| app::state(cx));
     let ask = |cx: &mut VisualTestContext| {
-        cx.cx.update(|cx| {
-            state.update(cx, |s, cx| s.request_close(CloseTarget::Application, cx));
-        });
+        cx.cx
+            .update(|cx| state.update(cx, |s, cx| s.request_close(target.clone(), cx)));
     };
     ask(cx);
-    wait(cx, "fenêtre fermée", |cx| {
-        if cx.windows().is_empty() {
-            return Some(());
-        }
+    wait(cx, "accord demandé", |cx| {
         // Un graphe d'un autre test, dans le même processus, a fait refuser la fermeture.
         if state.read_with(cx, |s, _| s.closing().is_some()) {
             cx.cx
                 .update(|cx| state.update(cx, |s, cx| s.cancel_close(cx)));
             ask(cx);
         }
-        None
+        cx.update(|window, _| window.has_active_prompt())
+            .then_some(())
+    });
+}
+
+#[gpui::test]
+fn a_restart_or_a_close_names_the_debug_session(cx: &mut TestAppContext) {
+    let (bench, cx) = open(&[("a.rs", "un\n")], &[], cx);
+    let fake = debugging(&bench, cx);
+    // Sans terminal occupé, seul le débogage peut faire demander l'accord.
+    bench.core.pty.kill_all();
+    wait(cx, "terminal arrêté", |_| {
+        bench.core.pty.busy(&fake.tab).is_empty().then_some(())
+    });
+    assert_eq!(
+        bench.core.projects.pending_before_close(None),
+        [t_with("native.close.debugging", &[("name", "x")]).to_string()]
+    );
+    let targets = [
+        CloseTarget::Restart,
+        CloseTarget::Application,
+        CloseTarget::Tab(fake.tab.clone()),
+    ];
+    for target in targets {
+        ask_to_close(target, cx);
+        cx.simulate_keystrokes("escape");
+        wait(cx, "accord refusé", |cx| {
+            cx.update(|window, _| !window.has_active_prompt())
+                .then_some(())
+        });
+        assert!(fake.log().is_empty());
+    }
+}
+
+#[gpui::test]
+fn closing_the_application_waits_for_the_program(cx: &mut TestAppContext) {
+    let (bench, cx) = open(&[("a.rs", "un\n")], &[], cx);
+    let fake = debugging(&bench, cx);
+    ask_to_close(CloseTarget::Application, cx);
+    cx.simulate_keystrokes("tab enter");
+    wait(cx, "fenêtre fermée", |cx| {
+        cx.windows().is_empty().then_some(())
     });
     assert_eq!(fake.log(), STOPPED);
 }

@@ -74,14 +74,17 @@ fn projects(state: &Entity<AppState>, closing: &Closing, cx: &App) -> impl IntoE
                 move |state, cx| state.go_to_busy(root.clone(), cx),
             ))
     });
-    let restart = closing.target == CloseTarget::Restart;
+    let stopped = match closing.target {
+        CloseTarget::Application => "native.close.quit_stops",
+        CloseTarget::Restart => "native.update.terminal",
+        CloseTarget::Tab(_) => "native.close.terminal",
+    };
     let terminals = closing.terminals.iter().map(|name| {
         let name = [("name", name.as_str())];
-        div().text_sm().text_color(muted).child(if restart {
-            t_with("native.update.terminal", &name)
-        } else {
-            t_with("native.close.terminal", &name)
-        })
+        div()
+            .text_sm()
+            .text_color(muted)
+            .child(t_with(stopped, &name))
     });
     v_flex()
         .id("projets-occupes")

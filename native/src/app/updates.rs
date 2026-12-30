@@ -54,6 +54,14 @@ pub enum UpdatePhase {
     },
 }
 
+/// La recherche compare à la version en cours, pas à celle qui est installée et attend.
+fn offered(phase: &UpdatePhase, info: UpdateInfo) -> Option<UpdateInfo> {
+    match phase {
+        UpdatePhase::Ready { version } if !updater::newer_version(&info.version, version) => None,
+        _ => Some(info),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Updates {
     /// Partagé avec la recherche de fond du cœur.
@@ -81,14 +89,10 @@ impl AppState {
         updater::available(self.core())
     }
 
-    /// Mise à jour à proposer. Celle qui est déjà installée n'en est plus une, même si une recherche
-    /// la retrouve avant le redémarrage.
+    /// Mise à jour à proposer. Si une version attend le redémarrage, seule une plus récente qu'elle
+    /// en est une.
     pub fn update_found(&self) -> Option<UpdateInfo> {
-        let info = updater::status(&self.updates.found)?;
-        match &self.updates.phase {
-            UpdatePhase::Ready { version } if updater::same_version(version, &info.version) => None,
-            _ => Some(info),
-        }
+        offered(&self.updates.phase, updater::status(&self.updates.found)?)
     }
 
     pub fn update_phase(&self) -> &UpdatePhase {
@@ -222,6 +226,28 @@ mod tests {
             let tauri: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(tauri["version"], version.as_str());
         }
+    }
+
+    #[test]
+    fn only_a_newer_version_than_the_pending_one_is_offered() {
+        let ready = UpdatePhase::Ready {
+            version: "1.2.0".into(),
+        };
+        let found = |phase: &UpdatePhase, version: &str| {
+            let info = UpdateInfo {
+                version: version.into(),
+                current: "1.0.0".into(),
+                notes: String::new(),
+                date: None,
+            };
+            offered(phase, info).is_some()
+        };
+        for version in ["1.1.9", "1.2.0", "v1.2.0", "1.2.0-rc.1", "illisible"] {
+            assert!(!found(&ready, version), "{version}");
+        }
+        assert!(found(&ready, "1.2.1"));
+        assert!(found(&ready, "v1.10.0"));
+        assert!(found(&UpdatePhase::Idle, "1.1.9"));
     }
 
     /// Vecteurs signés par une clé de test (la clé de production n'est pas disponible ici) pour le
