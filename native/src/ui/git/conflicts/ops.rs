@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use gpui::{
-    App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
-    div, px,
+    App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::notification::Notification;
@@ -278,18 +278,24 @@ pub(in crate::ui::git) fn banner(
         None => return None,
     };
     let roles = theme::roles(cx);
-    let resolve = (conflicts > 0).then(|| {
+    // Les trois boutons gardent leur place du début à la fin de l'opération : une fois le dernier
+    // conflit résolu, le premier reste là, inactif. Abandonner ne prend jamais celle de Continuer.
+    let resolve = (conflicts > 0 || project.resumable().is_some()).then(|| {
         let (git, editor) = (git.clone(), editor.clone());
-        Button::new("resoudre")
-            .small()
-            .primary()
-            .w_full()
-            .label(t_count(
-                "native.git.operation.resolve",
-                conflicts as i64,
-                &[],
-            ))
-            .on_click(move |_, _, cx| super::open(&git, &editor, None, cx))
+        let button = Button::new("resoudre").small().w_full();
+        let button = match conflicts {
+            0 => button
+                .outline()
+                .icon(IconName::Check)
+                .label(t("native.git.operation.resolved"))
+                .disabled(true),
+            count => {
+                button
+                    .primary()
+                    .label(t_count("native.git.operation.resolve", count as i64, &[]))
+            }
+        };
+        button.on_click(move |_, _, cx| super::open(&git, &editor, None, cx))
     });
     let actions = project.resumable().map(|operation| {
         let resume = continue_button(git, cx).small().w_full();
@@ -325,7 +331,17 @@ pub(in crate::ui::git) fn banner(
                             .child(title),
                     ),
             )
-            .children(next_step(project).map(|text| div().child(text)))
+            // Deux lignes quel que soit le texte, qui change avec les conflits : les boutons ne
+            // bougent pas. Plus long (grande police), il défile.
+            .children(next_step(project).map(|text| {
+                div()
+                    .id("prochaine-etape")
+                    .flex_none()
+                    .line_height(rems(1.4))
+                    .h(rems(2.8))
+                    .overflow_y_scroll()
+                    .child(text)
+            }))
             .children(resolve)
             .children(actions.into_iter().flatten()),
     )

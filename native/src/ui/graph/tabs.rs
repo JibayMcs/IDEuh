@@ -17,7 +17,7 @@ use gpui_component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::core::{CoreEvent, ProjectEvent};
 
 use super::GraphView;
-use super::pages::{OpenPage, Page, PageShown, RenamePage};
+use super::pages::{ClosePage, OpenPage, Page, PageShown, RenamePage};
 use crate::app::Workspace;
 use crate::editor::{EditorView, Requested};
 use crate::ui::git::Question;
@@ -171,6 +171,16 @@ impl CenterTabs {
                 cx.notify();
             }
         })
+        .detach();
+        cx.subscribe_in(
+            &workspace,
+            window,
+            |this, _, over: &ClosePage, window, cx| {
+                if let Some(index) = this.pages.iter().position(|page| page.key == over.key) {
+                    this.drop_page(index, window, cx);
+                }
+            },
+        )
         .detach();
         cx.observe_self(Self::announce).detach();
         Self {

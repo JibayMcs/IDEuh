@@ -16,12 +16,11 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use ideuh_core::context::{ContextLevel, ContextUsage, short_tokens};
 use ideuh_core::conversations::Conversation;
-use ideuh_core::disk::human;
 use ideuh_core::handoff::Activity;
 use ideuh_core::i18n::dates::relative_time;
 
 use super::ConversationsView;
-use crate::ui::i18n::{lang, t, t_with};
+use crate::ui::i18n::{byte_size, lang, t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::terminal::tabs::bypass_icon;
 
@@ -163,7 +162,7 @@ impl ConversationsView {
                         .tooltip(|window, cx| {
                             Tooltip::new(t("claude.conversations.weight")).build(window, cx)
                         })
-                        .child(human(conversation.disk_bytes)),
+                        .child(byte_size(conversation.disk_bytes)),
                 )
             })
             .children(
