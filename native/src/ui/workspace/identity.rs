@@ -13,6 +13,7 @@ impl View {
         match self {
             Self::Editor => IconName::CodeXml,
             Self::Files => IconName::Files,
+            Self::Search => IconName::Search,
             Self::Changes => IconName::GitBranch,
             Self::History => IconName::RotateCcwClock,
             Self::Tasks => IconName::Workflow,
@@ -28,11 +29,13 @@ impl View {
         t(self.title())
     }
 
-    /// Identifiant de la commande qui affiche la vue, ou replie sa zone.
+    /// Identifiant de la commande qui affiche la vue, ou replie sa zone. Celle de la recherche
+    /// l'affiche toujours et y place le curseur.
     pub fn command(self) -> &'static str {
         match self {
             Self::Editor => "layout.editor",
             Self::Files => "view.files",
+            Self::Search => "search.files",
             Self::Changes => "view.changes",
             Self::History => "view.history",
             Self::Tasks => "view.tasks",

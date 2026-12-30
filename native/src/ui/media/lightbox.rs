@@ -13,13 +13,12 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use ideuh_core::core::Core;
-use ideuh_core::disk::human;
 use ideuh_core::i18n::dates::relative_time;
 use ideuh_core::media::MediaItem;
 
 use super::{MediaView, date_time};
 use crate::ui::graph::GraphView;
-use crate::ui::i18n::{lang, t, t_with};
+use crate::ui::i18n::{byte_size, lang, t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::tasks::confirm;
 
@@ -36,7 +35,7 @@ pub fn media_name(item: &MediaItem) -> SharedString {
 /// Âge et poids.
 pub fn facts(item: &MediaItem) -> String {
     let at = chrono::DateTime::from_timestamp(item.at, 0).unwrap_or_default();
-    let size = human(u64::try_from(item.size).unwrap_or(0));
+    let size = byte_size(u64::try_from(item.size).unwrap_or(0));
     format!("{} · {size}", relative_time(at, lang()))
 }
 
@@ -244,7 +243,7 @@ impl Lightbox {
         let facts = [
             title,
             date_time(at.into()),
-            human(u64::try_from(item.size).unwrap_or(0)),
+            byte_size(u64::try_from(item.size).unwrap_or(0)),
         ];
         let button = |id: &'static str, icon: IconName, hint: &str| {
             let button = Button::new(id).ghost().small().icon(icon);

@@ -11,9 +11,9 @@ use gpui::{
 use gpui_component::button::ButtonVariants;
 use gpui_component::{ActiveTheme, Icon, Sizable, Size, h_flex, v_flex};
 use ideuh_core::core::Core;
-use ideuh_core::disk::human;
 
 use super::{MediaKind, Stamp, date_time, open_button, reveal_button, stamp};
+use crate::ui::i18n::byte_size;
 
 pub struct FileCard {
     core: Core,
@@ -69,7 +69,7 @@ impl Render for FileCard {
         let name = SharedString::from(name.into_owned());
         let mut facts = vec![self.kind.label().to_string()];
         if let Some(stamp) = self.stamp {
-            facts.push(human(stamp.bytes));
+            facts.push(byte_size(stamp.bytes));
             facts.extend(stamp.modified.map(date_time));
         }
         let known = self.kind != MediaKind::Unknown;

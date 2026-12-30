@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, App, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
+    Animation, AnimationExt, App, Div, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
     ease_out_quint, px, relative,
 };
 use gpui_component::{ActiveTheme, h_flex};
-use ideuh_core::disk::{ProjectDisk, human};
+use ideuh_core::disk::ProjectDisk;
 
-use super::super::i18n::t;
+use super::super::i18n::{byte_size, t};
 use crate::app::Category;
 
 /// Durée de la croissance d'une barre quand sa mesure arrive.
@@ -89,8 +89,9 @@ pub fn bar(report: &ProjectDisk, largest: u64, cx: &App) -> impl IntoElement + u
         )
 }
 
-/// Détail chiffré des catégories présentes.
-pub fn breakdown(report: &ProjectDisk, cx: &App) -> impl IntoElement + use<> {
+/// Détail chiffré des catégories présentes d'un projet : dans l'infobulle de sa barre, et sous
+/// elle quand elle a le focus. La légende commune, elle, n'est qu'en bas de page.
+pub fn breakdown(report: &ProjectDisk, cx: &App) -> Div {
     h_flex()
         .flex_wrap()
         .gap_3()
@@ -103,7 +104,7 @@ pub fn breakdown(report: &ProjectDisk, cx: &App) -> impl IntoElement + use<> {
                     .gap_1()
                     .child(swatch(category, cx))
                     .child(label(category))
-                    .child(human(bytes))
+                    .child(byte_size(bytes))
             })
         }))
 }

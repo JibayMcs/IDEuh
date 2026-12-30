@@ -24,6 +24,7 @@ pub enum View {
     /// L'éditeur, les graphes et les pages.
     Editor,
     Files,
+    Search,
     Changes,
     History,
     Tasks,
@@ -34,9 +35,10 @@ pub enum View {
 }
 
 impl View {
-    pub const ALL: [View; 9] = [
+    pub const ALL: [View; 10] = [
         View::Editor,
         View::Files,
+        View::Search,
         View::Changes,
         View::History,
         View::Tasks,
@@ -51,6 +53,7 @@ impl View {
         match self {
             Self::Editor => "titlebar.viewMenu.editor",
             Self::Files => "common.views.files",
+            Self::Search => "common.views.search",
             Self::Changes => "common.views.changes",
             Self::History => "common.views.history",
             Self::Tasks => "common.views.tasks",
@@ -67,6 +70,7 @@ impl View {
         match self {
             Self::Editor => "ideuh.editor",
             Self::Files => "ideuh.files",
+            Self::Search => "ideuh.search",
             Self::Changes => "ideuh.changes",
             Self::History => "ideuh.history",
             Self::Tasks => "ideuh.tasks",
@@ -85,7 +89,9 @@ impl View {
     fn home(self) -> DockPlacement {
         match self {
             Self::Editor => DockPlacement::Center,
-            Self::Files | Self::Changes | Self::History | Self::Tasks => DockPlacement::Left,
+            Self::Files | Self::Search | Self::Changes | Self::History | Self::Tasks => {
+                DockPlacement::Left
+            }
             Self::Claude => DockPlacement::Right,
             Self::Terminal | Self::Problems | Self::Debug => DockPlacement::Bottom,
         }
@@ -148,6 +154,13 @@ impl Tree {
         match self {
             Self::Tabs { views, active } => views.contains(&view).then_some((views, active)),
             Self::Split { children, .. } => children.iter_mut().find_map(|c| c.group_of(view)),
+        }
+    }
+
+    fn tabs_of(&self, view: View) -> Option<&[View]> {
+        match self {
+            Self::Tabs { views, .. } => views.contains(&view).then_some(views.as_slice()),
+            Self::Split { children, .. } => children.iter().find_map(|c| c.tabs_of(view)),
         }
     }
 
@@ -336,7 +349,7 @@ impl Arrangement {
     }
 
     /// Chaque panneau à une seule place, tailles plausibles ; un panneau absent (ajouté depuis)
-    /// rejoint sa zone par défaut.
+    /// rejoint sa zone par défaut, repliée si l'utilisateur l'avait vidée.
     pub fn cleaned(mut self) -> Self {
         let mut seen = Vec::new();
         self.center = self.center.and_then(|tree| tree.clean(&mut seen));
@@ -357,7 +370,12 @@ impl Arrangement {
         });
         for view in View::ALL {
             if !seen.contains(&view) {
-                self.insert(view, view.home(), usize::MAX);
+                let home = view.home();
+                let emptied = self.tree(home).is_none();
+                self.insert(view, home, usize::MAX);
+                if let Some(zone) = self.zone_mut(home).filter(|_| emptied) {
+                    zone.open = false;
+                }
             }
         }
         self
@@ -408,6 +426,24 @@ impl Arrangement {
             .into_iter()
             .chain(ZONES)
             .find(|placement| self.views(*placement).contains(&view))
+    }
+
+    /// Panneaux du groupe d'onglets où est `view`, elle comprise ; aucun si elle est masquée.
+    fn group(&self, view: View) -> Vec<View> {
+        let tree = self.place(view).and_then(|at| self.tree(at));
+        tree.and_then(|tree| tree.tabs_of(view))
+            .map(<[View]>::to_vec)
+            .unwrap_or_default()
+    }
+
+    /// `view` est à l'écran dans `after` et ne l'était pas ici, sans qu'aucun panneau n'ait changé de
+    /// groupe : son onglet a été choisi. Un voisin parti ailleurs la découvre sans qu'on la demande.
+    pub fn tab_chosen(&self, after: &Self, view: View) -> bool {
+        let (old, new) = (self.group(view), after.group(view));
+        let kept = old.len() == new.len() && old.iter().all(|view| new.contains(view));
+        let place = self.place(view);
+        let opened = place.is_some_and(|at| self.is_zone_shown(at));
+        kept && opened && after.is_shown(view) && !self.is_shown(view)
     }
 
     pub fn is_hidden(&self, view: View) -> bool {
@@ -572,13 +608,13 @@ mod tests {
         arrangement.hide(View::Changes);
         assert_eq!(
             arrangement.views(LEFT),
-            [View::Files, View::History, View::Tasks]
+            [View::Files, View::Search, View::History, View::Tasks]
         );
         assert!(arrangement.is_shown(View::Files));
         arrangement.left.open = false;
         arrangement.show(View::Changes);
         assert!(arrangement.is_shown(View::Changes));
-        assert_eq!(arrangement.views(LEFT)[1], View::Changes);
+        assert_eq!(arrangement.views(LEFT)[2], View::Changes);
 
         // Le dernier panneau d'une zone la vide, sans la refermer.
         arrangement.hide(View::Claude);
@@ -627,6 +663,46 @@ mod tests {
         );
     }
 
+    /// Fichier enregistré avant que la recherche ne soit une vue.
+    #[test]
+    fn a_layout_without_the_search_view_is_still_read() {
+        let mut file = saved(&Arrangement::default());
+        let left = json!({ "tabs": { "views": ["files", "changes", "tasks"], "active": 2 } });
+        file["native"]["left"]["tree"] = left;
+        file["native"]["hidden"] = json!([{ "view": "history", "zone": "left", "index": 2 }]);
+        let found = Arrangement::from_file(Some(&file)).unwrap();
+        let views = [View::Files, View::Changes, View::Tasks, View::Search];
+        assert_eq!(found.views(LEFT), views);
+        assert!(found.is_shown(View::Tasks) && !found.is_shown(View::Search));
+        assert!(found.is_hidden(View::History));
+
+        // Volet de gauche vidé : la nouvelle vue ne le rouvre pas.
+        file["native"]["left"]["tree"] = Value::Null;
+        file["native"]["hidden"] = json!(
+            ["files", "changes", "history", "tasks"].map(|v| json!({ "view": v, "zone": "left" }))
+        );
+        let mut found = Arrangement::from_file(Some(&file)).unwrap();
+        assert!(!found.is_zone_shown(LEFT) && !found.is_hidden(View::Search));
+        found.show(View::Search);
+        assert!(found.is_shown(View::Search));
+    }
+
+    #[test]
+    fn a_view_uncovered_by_a_neighbour_was_not_chosen() {
+        let mut before = Arrangement::default();
+        before.show(View::Changes);
+        let mut chosen = before.clone();
+        chosen.show(View::History);
+        assert!(before.tab_chosen(&chosen, View::History));
+        let mut moved = before.clone();
+        moved.move_to(View::Changes, RIGHT);
+        let shown = |view: &View| moved.is_shown(*view) && !before.is_shown(*view);
+        assert!(View::ALL.iter().any(shown), "un voisin prend la place");
+        for view in View::ALL {
+            assert!(!before.tab_chosen(&moved, view), "{view:?}");
+        }
+    }
+
     #[test]
     fn tauri_layout_is_taken_over() {
         let file = json!({
@@ -642,7 +718,10 @@ mod tests {
         });
         let found = Arrangement::from_file(Some(&file)).unwrap();
         // `changes`, absent du fichier, va dans sa zone par défaut.
-        assert_eq!(found.views(LEFT), [View::Terminal, View::Changes]);
+        assert_eq!(
+            found.views(LEFT),
+            [View::Search, View::Terminal, View::Changes]
+        );
         assert_eq!((found.left.size, found.right.size), (300., 500.));
         assert!(found.is_hidden(View::Files) && found.is_hidden(View::Editor));
         assert_eq!(found.zone_of(View::Files), LEFT);
@@ -676,7 +755,8 @@ mod tests {
                 vertical: true,
                 sizes: vec![10., SLOT],
                 children: vec![
-                    Tree::tabs([View::Files, View::Tasks]),
+                    // Ajoutée depuis : à la suite du premier groupe.
+                    Tree::tabs([View::Files, View::Tasks, View::Search]),
                     Tree::tabs([View::Changes, View::History]),
                 ],
             }

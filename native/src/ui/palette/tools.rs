@@ -1,7 +1,6 @@
-//! Ce que la fenêtre ajoute à son contenu : la palette par-dessus, le panneau de recherche de
-//! chaque projet à côté, et les commandes qui les ouvrent.
+//! Ce que la fenêtre ajoute à son contenu : la palette par-dessus, et les commandes qui l'ouvrent
+//! ou s'adressent au projet à l'écran.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
@@ -17,7 +16,6 @@ use super::super::commands::{
     ToggleBypass, UndoRefactor,
 };
 use super::super::help;
-use super::super::search::{SearchEvent, SearchView};
 use super::super::symbols::IndexIndicator;
 use super::super::titlebar;
 use super::super::web;
@@ -41,12 +39,6 @@ struct Opened {
     _events: Subscription,
 }
 
-struct Search {
-    view: Entity<SearchView>,
-    shown: bool,
-    _events: Subscription,
-}
-
 pub struct Tools {
     state: Entity<AppState>,
     /// Focus de la fenêtre, quand il n'y a rien de mieux à qui le rendre.
@@ -54,7 +46,6 @@ pub struct Tools {
     picker: Option<Opened>,
     /// Réglages affichés au dernier changement de l'état.
     settings_open: bool,
-    searches: HashMap<WorkspaceId, Search>,
     /// Dernières commandes lancées, la plus récente en tête (`ideuh.recentCommands`).
     recent_commands: Vec<String>,
     /// Elles ont été lues : avant, les enregistrer effacerait les anciennes.
@@ -71,8 +62,6 @@ impl Tools {
     ) -> Self {
         cx.observe_in(&state, window, |this, state, window, cx| {
             let state = state.read(cx);
-            this.searches
-                .retain(|id, _| state.workspace(id).is_some_and(|w| is_project(w, cx)));
             let active = state.tabs().active.clone();
             let settings_open = state.settings_open();
             if this.picker.as_ref().is_some_and(|open| open.tab != active) {
@@ -100,7 +89,6 @@ impl Tools {
             window_focus,
             picker: None,
             settings_open: false,
-            searches: HashMap::new(),
             recent_commands: Vec::new(),
             recent_read: false,
             saver: Saver::new("commandes récentes", move |recent: Vec<String>| {
@@ -118,13 +106,6 @@ impl Tools {
     #[cfg(test)]
     pub fn picker(&self) -> Option<Entity<Picker>> {
         self.picker.as_ref().map(|open| open.picker.clone())
-    }
-
-    /// Panneau de recherche de l'onglet actif, s'il est affiché.
-    pub fn search_panel(&self, cx: &gpui::App) -> Option<Entity<SearchView>> {
-        let active = &self.state.read(cx).tabs().active;
-        let search = self.searches.get(active)?;
-        search.shown.then(|| search.view.clone())
     }
 
     /// `project` : celui à l'écran.
@@ -250,59 +231,6 @@ impl Tools {
             }
         }
     }
-
-    /// Referme la recherche de l'onglet actif ; elle garde sa saisie et ses résultats.
-    pub fn hide_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self.state.read(cx).tabs().active.clone();
-        self.fold_search(&active, window, cx);
-    }
-
-    fn fold_search(&mut self, id: &WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(search) = self.searches.get_mut(id) {
-            search.shown = false;
-            self.window_focus.focus(window, cx);
-            cx.notify();
-        }
-    }
-
-    /// Affiche la recherche du projet actif et y place le curseur. La sélection de l'éditeur,
-    /// sur une ligne, devient la recherche.
-    pub fn show_search(
-        &mut self,
-        editor: &Entity<EditorView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close(window, cx);
-        let Some(workspace) = self.project(cx) else {
-            return;
-        };
-        let id = workspace.read(cx).id().clone();
-        let search = self.searches.entry(id.clone()).or_insert_with(|| {
-            let view = cx.new(|cx| SearchView::new(workspace, editor.clone(), window, cx));
-            let events = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
-                let SearchEvent::Close = event;
-                this.fold_search(&id, window, cx);
-            });
-            Search {
-                view,
-                shown: false,
-                _events: events,
-            }
-        });
-        search.shown = true;
-        let state = editor.read(cx).active_state();
-        let selection = state.map_or_else(String::new, |state| {
-            state.read(cx).selected_value().to_string()
-        });
-        search.view.update(cx, |view, cx| {
-            if !selection.is_empty() && !selection.contains('\n') {
-                view.set_query(selection, window, cx);
-            }
-            view.focus_query(window, cx);
-        });
-        cx.notify();
-    }
 }
 
 /// Lit les commandes récentes ; celles lancées entre-temps restent en tête.
@@ -327,10 +255,6 @@ fn read_recent_commands(core: Core, cx: &mut Context<Tools>) {
         });
     })
     .detach();
-}
-
-fn is_project(workspace: &Entity<Workspace>, cx: &gpui::App) -> bool {
-    workspace.read(cx).root().is_some()
 }
 
 pub fn open_file(workspace: &Entity<Workspace>, file: OpenFile, cx: &mut gpui::App) {
@@ -415,8 +339,8 @@ pub fn listen<E: InteractiveElement>(
             symbols.update(cx, |tools, cx| tools.search_symbols(window, cx));
         })
         .on_action(move |_: &SearchFiles, window, cx| {
-            let editor = searched.read(cx).editor().clone();
-            search.update(cx, |tools, cx| tools.show_search(&editor, window, cx));
+            search.update(cx, |tools, cx| tools.close(window, cx));
+            searched.update(cx, |project, cx| project.search_files(window, cx));
         })
         .on_action(move |_: &FileSymbols, window, cx| {
             let editor = outline.read(cx).editor().clone();

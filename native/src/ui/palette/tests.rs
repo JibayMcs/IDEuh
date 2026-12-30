@@ -150,12 +150,10 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
     let right = dock.read_with(cx, |dock, _| dock.is_dock_open(DockPlacement::Right));
     assert!(right, "volet des conversations déplié par la palette");
 
-    // Ctrl+Maj+F : résultats, puis Échap.
+    // Ctrl+Maj+F : résultats.
     cx.simulate_keystrokes("ctrl-shift-f");
     cx.run_until_parked();
-    let search = tools
-        .read_with(cx, |tools, cx| tools.search_panel(cx))
-        .expect("panneau de recherche");
+    let search = view.read_with(cx, |view, _| view.search().clone());
     cx.simulate_input("aiguille");
     wait(cx, "résultats", |cx| {
         restart_cancelled(&search, cx);
@@ -193,14 +191,16 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
     assert!(editor.read_with(cx, |e, _| e.path().is_none()));
     assert!(state.read_with(cx, |s, _| s.workspace(&id).is_some()));
 
-    // La recherche, restée affichée, se referme avec Échap.
+    // Échap quitte la recherche sans la replier.
+    let searching = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            gpui::Focusable::focus_handle(search.read(cx), cx).contains_focused(window, cx)
+        })
+    };
     cx.simulate_keystrokes("ctrl-shift-f");
+    assert!(searching(cx));
     cx.simulate_keystrokes("escape");
-    assert!(
-        tools
-            .read_with(cx, |tools, cx| tools.search_panel(cx))
-            .is_none()
-    );
+    assert!(!searching(cx));
 
     // Ctrl+, ouvre les réglages : le projet caché n'obéit plus, Ctrl+W les referme.
     let settings_open = |cx: &mut VisualTestContext| state.read_with(cx, |s, _| s.settings_open());

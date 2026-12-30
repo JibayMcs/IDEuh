@@ -19,10 +19,9 @@ use gpui_component::skeleton::Skeleton;
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex, v_flex};
-use ideuh_core::disk::human;
 
 use super::commands::{OpenFolder, Shortcuts};
-use super::i18n::{t, t_count, t_with};
+use super::i18n::{byte_size, t, t_count, t_with};
 use super::icons::IconName;
 use crate::app::{AppState, Home, HomeEvent, RecentProject, Sort};
 
@@ -41,7 +40,7 @@ fn sort_key(sort: Sort) -> &'static str {
 fn summary(measures: &[Option<(u64, u64)>]) -> SharedString {
     let measured: Option<Vec<(u64, u64)>> = measures.iter().copied().collect();
     let size: SharedString = match &measured {
-        Some(all) => human(all.iter().map(|m| m.0).sum()).into(),
+        Some(all) => byte_size(all.iter().map(|m| m.0).sum()).into(),
         None => t("native.home.measuring"),
     };
     let summary = t_count(
@@ -53,7 +52,7 @@ fn summary(measures: &[Option<(u64, u64)>]) -> SharedString {
     if recoverable == 0 {
         return summary;
     }
-    let size = human(recoverable);
+    let size = byte_size(recoverable);
     let part = t_with("native.home.summary_recoverable", &[("size", &size)]);
     format!("{summary} · {part}").into()
 }
@@ -82,14 +81,14 @@ impl HomeView {
                     HomeEvent::Cleaned { name, freed, kept } if kept.is_empty() => {
                         Notification::success(t_with(
                             "native.cleanup.done",
-                            &[("name", name), ("size", &human(*freed))],
+                            &[("name", name), ("size", &byte_size(*freed))],
                         ))
                     }
                     HomeEvent::Cleaned { name, freed, kept } => Notification::warning(t_with(
                         "native.cleanup.partial",
                         &[
                             ("name", name),
-                            ("size", &human(*freed)),
+                            ("size", &byte_size(*freed)),
                             ("kept", &kept.join("\n")),
                         ],
                     )),
@@ -240,22 +239,55 @@ impl HomeView {
             }))
     }
 
-    /// La barre à l'échelle commune, son détail et un éventuel échec de la mesure.
-    fn measure(project: &RecentProject, largest: u64, cx: &Context<Self>) -> gpui::Div {
+    /// La barre à l'échelle commune et un éventuel échec de la mesure. Le détail chiffré est dans
+    /// l'infobulle de la barre ; au clavier, il s'écrit sous elle quand elle a le focus.
+    fn measure(
+        index: usize,
+        project: &RecentProject,
+        largest: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let id = SharedString::from(format!("detail-{}", project.root));
+        let focus = window.use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_stop(true));
+        let focus = focus.read(cx).clone();
+        let focused = focus.is_focused(window);
         let theme = cx.theme();
         let report = project.report.as_deref();
+        let bar = match &project.report {
+            Some(shared) => {
+                let detail = shared.clone();
+                div()
+                    .id(("barre", index))
+                    .track_focus(&focus)
+                    .py_1()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .rounded_md()
+                    .focus(|bar| bar.border_color(theme.ring))
+                    .child(chart::bar(shared, largest, cx))
+                    .tooltip(move |window, cx| {
+                        let detail = detail.clone();
+                        Tooltip::element(move |_, cx| chart::breakdown(&detail, cx))
+                            .build(window, cx)
+                    })
+                    .into_any_element()
+            }
+            None => Skeleton::new()
+                .w_full()
+                .h(px(10.))
+                .rounded_full()
+                .into_any_element(),
+        };
         v_flex()
             .min_w_0()
             .gap_1p5()
-            .child(match report {
-                Some(report) => chart::bar(report, largest, cx).into_any_element(),
-                None => Skeleton::new()
-                    .w_full()
-                    .h(px(10.))
-                    .rounded_full()
-                    .into_any_element(),
-            })
-            .children(report.map(|report| chart::breakdown(report, cx)))
+            .child(bar)
+            .children(
+                report
+                    .filter(|_| focused)
+                    .map(|report| chart::breakdown(report, cx)),
+            )
             .children(report.and_then(|r| r.warning.clone()).map(|warning| {
                 div()
                     .text_xs()
@@ -275,7 +307,7 @@ impl HomeView {
             .child(match project.total() {
                 Some(total) => div()
                     .font_family(theme.mono_font_family.clone())
-                    .child(human(total)),
+                    .child(byte_size(total)),
                 None => div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
@@ -294,7 +326,10 @@ impl HomeView {
         let report = project.report.as_deref();
         let recoverable = report.map_or(0, |r| r.recoverable_bytes);
         let label = if recoverable > 0 {
-            t_with("native.home.clean_size", &[("size", &human(recoverable))])
+            t_with(
+                "native.home.clean_size",
+                &[("size", &byte_size(recoverable))],
+            )
         } else {
             t("native.home.clean")
         };
@@ -320,10 +355,11 @@ impl HomeView {
         project: &RecentProject,
         largest: u64,
         wide: bool,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
+        let measure = Self::measure(index, project, largest, window, cx);
         let identity = self.identity(index, project, cx);
-        let measure = Self::measure(project, largest, cx);
         let weight = Self::weight(project, cx);
         let cleaning = self.cleaning(index, project, cx);
         let row = div()
@@ -362,7 +398,7 @@ impl Render for HomeView {
         let rows: Vec<AnyElement> = projects
             .iter()
             .enumerate()
-            .map(|(index, project)| self.row(index, project, largest, wide, cx))
+            .map(|(index, project)| self.row(index, project, largest, wide, window, cx))
             .collect();
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
@@ -410,7 +446,7 @@ mod tests {
     #[test]
     fn the_total_waits_for_every_measure() {
         set_language(Language::Fr);
-        let size = human(3_000);
+        let size = byte_size(3_000);
         assert_eq!(
             summary(&[Some((1_000, 0)), None]),
             "2 projets · Mesure en cours"
@@ -426,7 +462,7 @@ mod tests {
         );
         assert_eq!(
             summary(&[Some((3_000, 500))]),
-            format!("1 projet · {size} · {} récupérables", human(500))
+            format!("1 projet · {size} · {} récupérables", byte_size(500))
         );
         set_language(Language::En);
         assert_eq!(summary(&[None]), "1 project · Measuring");

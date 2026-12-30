@@ -166,6 +166,10 @@ impl Assistant for Claude {
         self.agent_model(model)
     }
 
+    fn installed(&self, settings: &Settings) -> bool {
+        sessions::claude_program(&settings.claude.binary).is_ok()
+    }
+
     fn quota(&self, settings: &Settings) -> Option<Result<crate::claude_cli::Usage>> {
         Some(crate::claude_cli::read_usage(&settings.claude.binary))
     }

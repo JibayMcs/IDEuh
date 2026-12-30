@@ -100,27 +100,38 @@ pub fn project_health(lsp: &Entity<LspProject>, editor: &Entity<EditorView>, cx:
     lsp.read(cx).health(subject.as_deref(), mode(cx))
 }
 
-/// Serveur de langage dans la barre d'état ; un clic ouvre ce qu'on peut en faire.
+/// Serveur de langage dans la barre d'état ; un clic ouvre ce qu'on peut en faire. `health` : ce que
+/// donne [`project_health`].
 pub fn badge(
+    health: &Health,
     lsp: &Entity<LspProject>,
     editor: &Entity<EditorView>,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let health = project_health(lsp, editor, cx);
-    let (icon, color, title, detail) = describe(&health, cx);
+    let (icon, color, title, detail) = describe(health, cx);
     let hint = match health {
         // « Aucun problème signalé » ne vaut que devant la liste.
         Health::Ready(_) => detail,
         _ => format!("{title}\n{detail}").into(),
     };
     let content = h_flex()
+        .min_w_0()
         .gap_1p5()
         .text_sm()
-        .child(Icon::new(icon).xsmall().text_color(color))
-        .child(div().max_w(rems(16.)).truncate().child(label(&health)));
+        .child(Icon::new(icon).xsmall().flex_none().text_color(color))
+        .child(
+            div()
+                .min_w_0()
+                .max_w(rems(16.))
+                .truncate()
+                .child(label(health)),
+        );
     let (lsp, editor) = (lsp.clone(), editor.clone());
     Button::new("serveur-de-langage")
         .debug_selector(|| "etat-serveur".into())
+        // La barre d'état peut manquer de place : le nom se tronque.
+        .flex_shrink_1()
+        .min_w_0()
         .ghost()
         .small()
         .tooltip(hint)
