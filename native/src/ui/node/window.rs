@@ -15,6 +15,7 @@ use crate::app::Workspace;
 use crate::ui::graph::GraphView;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::motion;
 
 pub struct NodeWindow {
     workspace: Entity<Workspace>,
@@ -23,7 +24,7 @@ pub struct NodeWindow {
     panel: Option<Entity<NodePanel>>,
     /// Titre donné à la fenêtre.
     title: SharedString,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl NodeWindow {
@@ -44,7 +45,11 @@ impl NodeWindow {
                 let _ = own.update(cx, |_, window, _| window.remove_window());
             });
         };
+        motion::window_changed(own.window_id(), window.is_window_active(), cx);
         let subscriptions = [
+            cx.observe_window_activation(window, move |_, window, cx| {
+                motion::window_changed(own.window_id(), window.is_window_active(), cx);
+            }),
             cx.observe_in(view, window, |this, _, window, cx| {
                 this.follow_selection(window, cx);
                 cx.notify();

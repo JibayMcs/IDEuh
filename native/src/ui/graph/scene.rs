@@ -7,14 +7,16 @@ use std::collections::HashMap;
 use gpui::{Hsla, SharedString};
 use ideuh_core::graph_model::layout::{Dir, NODE_H, NODE_W, OBJECTIVE};
 use ideuh_core::graph_model::selection::CardBox;
-use ideuh_core::orchestrator::NodeState;
+use ideuh_core::orchestrator::{NodeKind, NodeState};
 
-use super::links::{Step, Writer, arrow};
+use super::links::{Step, Writer, arrow, marching};
 use super::paint::{Colors, kind_icon};
 use super::state::{
     At, Board, FOLD_SIDE, HANDLE_R, LABEL_H, Link, OVERVIEW_ZOOM, THUMB_H, THUMB_W, is_end,
 };
+use super::timer;
 use crate::ui::icons::IconName;
+use crate::ui::motion;
 use crate::ui::state_style::{self, StateStyle, Tone};
 use crate::ui::style;
 
@@ -184,6 +186,13 @@ pub enum Item {
         side: f64,
         color: Hsla,
     },
+    /// L'icône d'un travail en cours, tournée d'une fraction de tour.
+    Turning {
+        at: At,
+        side: f64,
+        color: Hsla,
+        turn: f64,
+    },
     /// Vignette d'un média ; sans image, une tuile et son icône.
     Thumb {
         path: Option<String>,
@@ -319,9 +328,79 @@ pub struct Scene<'a> {
     pub visible: Option<Area>,
     /// Carte sous le pointeur.
     pub hovered: Option<&'a str>,
+    /// Heure qu'il est, pour dire depuis quand un nœud travaille ; `None` : ne pas le dire.
+    pub now: Option<i64>,
+    /// Secondes dans le cycle des animations ; `None` : rien ne bouge.
+    pub motion: Option<f64>,
+}
+
+/// Le nœud travaille, au lieu d'attendre son tour ou l'utilisateur : sa carte bouge.
+pub fn works(state: NodeState) -> bool {
+    matches!(state_style::node(state).tone, Tone::Run | Tone::Check)
+}
+
+/// Étapes d'un nœud agent : l'agent, ses vérifications, sa relecture, son intégration.
+const STAGES: usize = 4;
+
+/// Étape où en est un nœud ; `None` avant son départ, ou si rien ne dit où il s'est arrêté.
+fn stage(state: NodeState) -> Option<usize> {
+    match state {
+        NodeState::Running | NodeState::Repairing => Some(0),
+        NodeState::Verifying => Some(1),
+        NodeState::Reviewing => Some(2),
+        NodeState::Queued | NodeState::Integrating => Some(3),
+        _ => None,
+    }
+}
+
+/// `over` posé sur `under`, à hauteur de `part`.
+fn mixed(under: Hsla, over: Hsla, part: f32) -> Hsla {
+    under.blend(over.opacity(part))
 }
 
 impl Scene<'_> {
+    /// Place dans un cycle de `seconds`, de 0 à 1 ; 0 quand rien ne bouge.
+    fn cycle(&self, seconds: f64) -> f64 {
+        self.motion.map_or(0., |at| (at / seconds).rem_euclid(1.))
+    }
+
+    /// `color`, qui respire.
+    #[allow(clippy::cast_possible_truncation)]
+    fn breathing(&self, color: Hsla) -> Hsla {
+        color.opacity(motion::breath(self.cycle(motion::BREATH.into()) as f32))
+    }
+
+    /// Icône d'un état ; celle d'un travail en cours bouge.
+    fn state_icon(&self, state: StateStyle, at: At, side: f64, color: Hsla) -> Item {
+        match state.tone {
+            _ if state.icon == IconName::LoaderCircle => Item::Turning {
+                at,
+                side,
+                color,
+                turn: self.cycle(1.),
+            },
+            tone => Item::Icon {
+                icon: state.icon,
+                at,
+                side,
+                color: match tone {
+                    Tone::Run | Tone::Check => self.breathing(color),
+                    _ => color,
+                },
+            },
+        }
+    }
+
+    /// Mot d'un état, et depuis quand il dure.
+    fn state_text(&self, id: &str, text: &CardText) -> SharedString {
+        let node = self.board.node(id);
+        let since = node.and_then(|node| timer::elapsed(node, self.now?));
+        match since {
+            Some(since) => format!("{} · {since}", text.state).into(),
+            None => text.state.clone(),
+        }
+    }
+
     fn still(&self) -> bool {
         self.visible.is_none()
     }
@@ -371,17 +450,20 @@ impl Scene<'_> {
         Some([on * least, off * least])
     }
 
-    /// Liens et flèches, regroupés en un tracé par couleur et par trait : le GPU en reçoit huit au
-    /// plus, pas des centaines. Plein quand la dépendance est satisfaite, pointillé sinon.
+    /// Liens et flèches, regroupés en un tracé par couleur et par trait : le GPU en reçoit dix au
+    /// plus, pas des centaines. Plein quand la dépendance est satisfaite, pointillé sinon ; les
+    /// traits avancent quand le nœud dont il vient travaille.
     fn links(&self, out: &mut Vec<Item>) {
         let colors = self.colors;
         let mut faint = colors.dim;
         faint.a = 0.7;
-        // Ordinaire, dépendance intégrée, lien d'une carte sélectionnée, lien sélectionné.
-        let colors = [faint, colors.ok, colors.accent, colors.wait];
+        // Ordinaire, dépendance intégrée, travail en cours, lien d'une carte sélectionnée, lien
+        // sélectionné.
+        let run = colors.tone(Tone::Run);
+        let colors = [faint, colors.ok, run, colors.accent, colors.wait];
         // Pour chacun : en attente, puis satisfait.
-        let mut lines: [[Vec<Step>; 2]; 4] = Default::default();
-        let mut heads: [Vec<Step>; 4] = Default::default();
+        let mut lines: [[Vec<Step>; 2]; 5] = Default::default();
+        let mut heads: [Vec<Step>; 5] = Default::default();
         let length = self.arrow_length();
         let (dx, dy) = match self.board.look().dir() {
             Dir::Lr => (length, 0.),
@@ -395,8 +477,7 @@ impl Scene<'_> {
             let kind = self.link_kind(link);
             let tip = (link.ends.x2, link.ends.y2);
             let base = (tip.0 - dx, tip.1 - dy);
-            let line = &mut lines[kind][usize::from(self.satisfied(link))];
-            line.extend(&link.steps);
+            let mut line = link.steps.clone();
             // Le trait s'arrête à la base de la flèche.
             match line.last_mut() {
                 Some(Step::Cubic(_, control, end)) => {
@@ -405,6 +486,16 @@ impl Scene<'_> {
                 }
                 Some(Step::Line(end)) => *end = base,
                 _ => {}
+            }
+            let source = self.board.node(&link.from);
+            if self.motion.is_some() && source.is_some_and(|node| works(node.state)) {
+                // Un pointillé d'avance par seconde.
+                let least = 1_f64.max(1. / self.zoom);
+                let (on, off) = (6. * least, 6. * least);
+                let shift = self.cycle(1.) * (on + off);
+                lines[kind][1].extend(marching(&line, on, off, shift));
+            } else {
+                lines[kind][usize::from(self.satisfied(link))].extend(line);
             }
             heads[kind].extend(arrow(tip, base, length));
         }
@@ -438,12 +529,15 @@ impl Scene<'_> {
         let chosen = |(from, to): &(String, String)| *from == link.from && *to == link.to;
         let ends = |id: &String| *id == link.from || *id == link.to;
         if !self.still() && board.selected_link().is_some_and(chosen) {
-            3
+            4
         } else if !self.still() && board.selected().iter().any(ends) {
-            2
+            3
         } else {
-            let source = board.node(&link.from);
-            usize::from(source.is_some_and(|n| n.state == NodeState::Merged))
+            match board.node(&link.from).map(|node| node.state) {
+                Some(NodeState::Merged) => 1,
+                Some(state) if works(state) => 2,
+                _ => 0,
+            }
         }
     }
 
@@ -529,11 +623,15 @@ impl Scene<'_> {
             colors.danger
         } else if selected {
             colors.accent
-        } else if matches!(tone, Tone::Wait | Tone::Error) {
-            color
         } else {
-            colors.border
+            match tone {
+                Tone::Wait | Tone::Error => color,
+                Tone::Run | Tone::Check => self.breathing(color),
+                Tone::Ok => mixed(colors.border, color, 0.45),
+                Tone::Idle => colors.border,
+            }
         };
+        let works = matches!(tone, Tone::Run | Tone::Check);
         out.push(Item::Rect {
             area: Area::of(card),
             radius: f64::from(style::RADIUS_CARD),
@@ -542,10 +640,11 @@ impl Scene<'_> {
             } else if tone == Tone::Idle {
                 colors.panel
             } else {
-                colors.raised
+                // Une teinte de l'état, assez faible pour que le texte garde son contraste.
+                mixed(colors.raised, color, if works { 0.1 } else { 0.06 })
             },
             border: Some(Border {
-                width: if selected { 2. } else { 1. } / self.zoom,
+                width: if selected || works { 2. } else { 1. } / self.zoom,
                 color: border,
                 dashed: state.is_none(),
             }),
@@ -558,10 +657,65 @@ impl Scene<'_> {
             self.thumbs(card, out);
         } else {
             self.texts(card, out, measure);
+            self.progress(card, color, out);
             self.thumbs(card, out);
         }
         if !self.still() {
             self.tools(card, selected, overview, out);
+        }
+    }
+
+    /// Avancement, au bas d'une carte : une barre par étape pour un agent, une seule sinon. Un
+    /// reflet parcourt celle en cours. Pas de pourcentage : un agent ne sait pas où il en est.
+    fn progress(&self, card: &CardBox, color: Hsla, out: &mut Vec<Item>) {
+        const HIGH: f64 = 3.;
+        const GAP: f64 = 3.;
+        let Some(node) = self.board.node(&card.id) else {
+            return;
+        };
+        let now = stage(node.state);
+        let merged = node.state == NodeState::Merged;
+        if now.is_none() && !merged {
+            return;
+        }
+        let count = match node.kind {
+            NodeKind::Agent => STAGES,
+            _ => 1,
+        };
+        let now = now.map(|now| now.min(count - 1));
+        #[allow(clippy::cast_precision_loss)]
+        let (parts, width) = (count as f64, card.w - 2. * PAD);
+        let part = (width - GAP * (parts - 1.)) / parts;
+        let y = card.y + self.board.body(&card.id).1 - HIGH - 4.;
+        let mut bar = |x: f64, w: f64, fill: Hsla| {
+            out.push(Item::Rect {
+                area: Area::new(x, y, w, HIGH),
+                radius: HIGH / 2.,
+                fill,
+                border: None,
+            });
+        };
+        let mut x = card.x + PAD;
+        for rank in 0..count {
+            let done = merged || now.is_some_and(|now| rank < now);
+            if done {
+                bar(x, part, self.colors.ok.opacity(0.75));
+            } else if now == Some(rank) {
+                bar(x, part, color.opacity(0.35));
+                // Entre par la gauche, sort par la droite.
+                let shine = part * 0.4;
+                let left = match self.motion {
+                    Some(_) => self.cycle(1.5) * (part + shine) - shine,
+                    None => 0.,
+                };
+                let (from, to) = (left.max(0.), (left + shine).min(part));
+                if works(node.state) && to > from {
+                    bar(x + from, to - from, color);
+                }
+            } else {
+                bar(x, part, self.colors.dim.opacity(0.22));
+            }
+            x += part + GAP;
         }
     }
 
@@ -574,7 +728,6 @@ impl Scene<'_> {
         out: &mut Vec<Item>,
     ) {
         let side = (16. / self.zoom).min(card.h * 0.6).min(card.w * 0.6);
-        let icon = state.map_or_else(|| end_icon(&card.id), |state| state.icon);
         let id = self.texts.get(&card.id).map(|text| &text.id);
         let (size, gap) = (11. / self.zoom, 5. / self.zoom);
         let width = |id: &SharedString| mono_width(id, size);
@@ -585,11 +738,15 @@ impl Scene<'_> {
         let all = side + id.map_or(0., |id| gap + width(id));
         let x = card.x + (card.w - all) / 2.;
         let middle = card.y + card.h / 2.;
-        out.push(Item::Icon {
-            icon,
-            at: (x, middle - side / 2.),
-            side,
-            color,
+        let at = (x, middle - side / 2.);
+        out.push(match state {
+            Some(state) => self.state_icon(state, at, side, color),
+            None => Item::Icon {
+                icon: end_icon(&card.id),
+                at,
+                side,
+                color,
+            },
         });
         if let Some(id) = id {
             let at = (x + side + gap, middle - size * 0.65);
@@ -668,7 +825,7 @@ impl Scene<'_> {
         }
         top = top.max(y + TITLE_Y + TITLE.1) + STATE_GAP;
 
-        out.push(icon(state.icon, top + 1., tone));
+        out.push(self.state_icon(state, (x, top + 1.), ICON, tone));
         // Le chevron et le point de pause prennent le bout de cette ligne.
         let paused = node.pause_after;
         let mut room = end - after - FOLD_SIDE - 6.;
@@ -682,15 +839,16 @@ impl Scene<'_> {
                 color: colors.wait,
             });
         }
+        let told = self.state_text(&card.id, text);
         out.push(Item::Text(Text::new(
-            &text.state,
+            &told,
             (after, top),
             room,
             LABEL,
             tone,
         )));
         if let Some(activity) = activity.filter(|_| details.is_empty()) {
-            let used = measure(&text.state, LABEL, false) + 8.;
+            let used = measure(&told, LABEL, false) + 8.;
             if room - used > 24. {
                 let at = (after + used, top + 0.5);
                 let line = Text::new(&activity, at, room - used, DETAIL.0, colors.dim);
@@ -746,7 +904,7 @@ impl Scene<'_> {
         let widest = widths.fold(0., f64::max);
         let (state, tone) = self.state(id);
         let below = match state {
-            Some(_) => SharedString::from(format!("{} · {}", text.state, text.id)),
+            Some(_) => SharedString::from(format!("{} · {}", self.state_text(id, text), text.id)),
             None => text.detail.clone(),
         };
         let indent = if state.is_some() { ICON + 6. } else { 0. };
@@ -782,12 +940,7 @@ impl Scene<'_> {
         }
         top += 4.;
         if let Some(state) = state {
-            out.push(Item::Icon {
-                icon: state.icon,
-                at: at(0., top + 1.),
-                side: ICON * unit,
-                color: tone,
-            });
+            out.push(self.state_icon(state, at(0., top + 1.), ICON * unit, tone));
         }
         let room = (width - indent) * unit;
         let line = Text::new(&below, at(indent, top), room, LABEL * unit, colors.soft);
@@ -964,10 +1117,26 @@ mod tests {
         zoom: f64,
         hovered: Option<&str>,
     ) -> Vec<Item> {
+        drawn_at(cx, change, visible, zoom, hovered, None)
+    }
+
+    fn drawn_at(
+        cx: &mut TestAppContext,
+        change: impl FnOnce(&mut Board),
+        visible: Option<Area>,
+        zoom: f64,
+        hovered: Option<&str>,
+        motion: Option<f64>,
+    ) -> Vec<Item> {
         let base = tempfile::tempdir().unwrap();
         let mut graph = super::super::state_tests::planned(base.path());
         graph.graph.nodes[0].state = NodeState::Merged;
         graph.graph.nodes[1].pause_after = true;
+        if motion.is_some() {
+            // b travaille depuis 65 secondes.
+            graph.graph.nodes[1].state = NodeState::Running;
+            graph.graph.nodes[1].since = Some(1000);
+        }
         let mut board = Board::new(graph);
         change(&mut board);
         let text = |card: &CardBox| {
@@ -991,6 +1160,8 @@ mod tests {
                 zoom,
                 visible,
                 hovered,
+                now: Some(1065),
+                motion,
             };
             scene.items(&mut measure)
         })
@@ -1066,5 +1237,25 @@ mod tests {
         let kinds = |check: fn(&&Item) -> bool| items.iter().filter(check).count();
         assert_eq!(kinds(|item| matches!(item, Item::Rect { .. })), 0);
         assert_eq!(kinds(|item| matches!(item, Item::Stroke { .. })), 1);
+    }
+
+    #[gpui::test]
+    fn a_working_node_moves_and_says_since_when(cx: &mut TestAppContext) {
+        let mut at = |motion| drawn_at(cx, |_| {}, Some(EVERYTHING), 1., None, Some(motion));
+        let (first, later) = (at(0.), at(0.25));
+        assert!(has_text(&first, "État · 1:05"), "depuis quand b travaille");
+        assert!(has_text(&first, "État"), "les autres n'ont pas de durée");
+        let turns = |items: &[Item]| -> Vec<f64> {
+            let turn = items.iter().filter_map(|item| match item {
+                Item::Turning { turn, .. } => Some(*turn),
+                _ => None,
+            });
+            turn.collect()
+        };
+        assert_eq!((turns(&first), turns(&later)), (vec![0.], vec![0.25]));
+        // Sa carte, ses liens et son avancement bougent ; ce qui ne travaille pas reste en place.
+        let moved = first.iter().filter(|item| !later.contains(item)).count();
+        assert!((3..=6).contains(&moved), "{moved} éléments ont bougé");
+        assert_eq!(at(6.), first, "le cycle se referme sans saut");
     }
 }

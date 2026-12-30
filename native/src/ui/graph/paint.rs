@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, FillOptions, FillRule, Font, FontWeight, Hsla,
     PathBuilder, PathStyle, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun,
-    TransformationMatrix, Window, fill, point, px, quad, size,
+    TransformationMatrix, Window, fill, percentage, point, px, quad, size,
 };
 use gpui_component::ActiveTheme;
 use ideuh_core::graph_model::layout::{Dir, MERGE, OBJECTIVE};
@@ -17,6 +17,7 @@ use super::links::Step;
 use super::media::Thumbs;
 use super::scene::{Align, Area, CardText, Item, Scene, Text, Wraps, tile_icon};
 use super::state::{At, Board, Camera, Gesture};
+use super::timer;
 use crate::theme::{self, color};
 use crate::ui::icons::IconName;
 use crate::ui::state_style::Tone;
@@ -217,12 +218,34 @@ impl Brush<'_> {
     }
 
     fn icon(&self, icon: IconName, at: At, side: f64, color: Hsla, window: &mut Window, cx: &App) {
+        self.turned(icon, at, side, 0., color, window, cx);
+    }
+
+    /// Une icône tournée autour de son milieu, d'une fraction de tour.
+    #[allow(clippy::too_many_arguments, clippy::cast_possible_truncation)]
+    fn turned(
+        &self,
+        icon: IconName,
+        at: At,
+        side: f64,
+        turn: f64,
+        color: Hsla,
+        window: &mut Window,
+        cx: &App,
+    ) {
         if self.len(side) < px(MIN_FONT) {
             return;
         }
         let area = self.block(at.0, at.1, side, side);
-        let unit = TransformationMatrix::unit();
-        if let Err(error) = window.paint_svg(area, icon.path(), None, unit, color, cx) {
+        let mut place = TransformationMatrix::unit();
+        if turn != 0. {
+            let factor = window.scale_factor();
+            place = place
+                .translate(area.center().scale(factor))
+                .rotate(percentage(turn as f32).into())
+                .translate(area.center().scale(-factor));
+        }
+        if let Err(error) = window.paint_svg(area, icon.path(), None, place, color, cx) {
             eprintln!("[ideuh] graphe : icône impossible : {error:#}");
         }
     }
@@ -303,6 +326,15 @@ impl Brush<'_> {
                 side,
                 color,
             } => self.icon(*icon, *at, *side, *color, window, cx),
+            Item::Turning {
+                at,
+                side,
+                color,
+                turn,
+            } => {
+                let icon = IconName::LoaderCircle;
+                self.turned(icon, *at, *side, *turn, *color, window, cx);
+            }
             Item::Thumb {
                 path,
                 area,
@@ -342,6 +374,8 @@ pub struct Drawn<'a> {
     pub wraps: &'a Wraps,
     /// Carte sous le pointeur.
     pub hovered: Option<&'a str>,
+    /// Secondes dans le cycle des animations ; `None` : rien ne bouge.
+    pub motion: Option<f64>,
 }
 
 /// Dessine le graphe et rend les miniatures visibles qui restent à charger.
@@ -377,6 +411,8 @@ pub fn paint(
             view.y2 - view.y1,
         )),
         hovered: drawn.hovered,
+        now: Some(timer::now()),
+        motion: drawn.motion,
     };
     let measured: &Window = window;
     let items =

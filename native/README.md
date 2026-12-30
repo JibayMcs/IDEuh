@@ -78,6 +78,7 @@ courant dans ces modes pour les conversations. Ils sont traités dans `main.rs`,
 | `src/i18n/`              | langue courante ; textes dans `../locales/`                               |
 | `src/theme/`             | thèmes clair et sombre ; `roles` : surfaces, sélection, focus, tons       |
 | `src/ui/state_style.rs`  | mot, icône et ton de chaque état (nœud, tâche, graphe, run)               |
+| `src/ui/motion.rs`       | ce qui bouge : cadence commune, arrêt sans focus                          |
 | `src/ui/style/`          | espacements, rayons, dimensions initiales du cadre                        |
 | `src/ui/icons.rs`        | icônes Lucide embarquées                                                  |
 | `src/editor/`            | éditeur : onglets de fichiers, disque, marges, langages ; et le prototype |
@@ -162,6 +163,11 @@ Ne pas exécuter ces graphes depuis l'application : « Exécuter » et « Repren
   (états Git, Claude, avertissements), qu'un test compare à `theme/web_theme.css`.
 - **États** : `ui::state_style` donne `label()`, `icon(cx)` et `color(cx)`. Une vue ne choisit jamais
   elle-même la couleur d'un état, et ne la montre jamais sans son mot ou son icône.
+- **Mouvement** : `StateStyle::mark(taille, cx)` montre l'icône d'un état, animée si le travail est en
+  cours ; `icon(cx)` reste immobile. Tout passe par `ui::motion` : douze pas par seconde sur une
+  horloge commune (`motion::steady`), et rien du tout quand aucune fenêtre n'a le focus. Chaque
+  nouvelle fenêtre annonce donc le sien à `motion::window_changed`. Le canevas du graphe reçoit
+  l'heure du cycle dans `Scene::motion` ; `None` : rien ne bouge.
 - **Rythme** : `ui::style`. `Frame::of(taille)` donne des dimensions de départ, pas des tailles figées.
 
 ## Barre d'état

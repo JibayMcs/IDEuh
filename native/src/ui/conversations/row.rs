@@ -11,9 +11,8 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::hover_card::HoverCard;
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, Size, h_flex, v_flex};
 use ideuh_core::context::{ContextLevel, ContextUsage, short_tokens};
 use ideuh_core::conversations::Conversation;
 use ideuh_core::handoff::Activity;
@@ -22,6 +21,7 @@ use ideuh_core::i18n::dates::relative_time;
 use super::ConversationsView;
 use crate::ui::i18n::{byte_size, lang, t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::motion;
 use crate::ui::terminal::tabs::bypass_icon;
 
 /// Hauteur d'une ligne : la même pour toutes, condition de la virtualisation.
@@ -69,7 +69,8 @@ impl ConversationsView {
                 .text_color(color)
                 .into_any_element()
         };
-        let spinner = |color| Spinner::new().xsmall().color(color).into_any_element();
+        let spinner =
+            |color| motion::icon(IconName::LoaderCircle, color, Size::XSmall).into_any_element();
         let muted = theme.muted_foreground;
         let (icon, text) = match self.state_of(id) {
             State::Closed => (

@@ -22,6 +22,7 @@ use super::commands::{CheckUpdate, NextProject, PreviousProject, ZoomCenter};
 use super::debug;
 use super::home::HomeView;
 use super::i18n::t_with;
+use super::motion;
 use super::palette::tools::{self, Tools};
 use super::settings::SettingsView;
 use super::status::system::ShowNode;
@@ -67,13 +68,19 @@ impl MainWindow {
         let handle = window.window_handle();
         state.update(cx, |state, _| state.set_window(handle));
         host::window_changed(true, window.is_window_active());
+        motion::window_changed(handle.window_id(), window.is_window_active(), cx);
         let status = cx.new(|cx| StatusBar::new(state.clone(), cx));
         let subscriptions = [
             cx.subscribe_in(&status, window, |this, _, node: &ShowNode, window, cx| {
                 this.show_node(&node.0, window, cx)
             }),
-            cx.observe_window_activation(window, |_, window, _| {
+            cx.observe_window_activation(window, |_, window, cx| {
                 host::window_changed(true, window.is_window_active());
+                motion::window_changed(
+                    window.window_handle().window_id(),
+                    window.is_window_active(),
+                    cx,
+                );
             }),
             // Thème « system » : il suit celui du bureau.
             cx.observe_window_appearance(window, |this, window, cx| {

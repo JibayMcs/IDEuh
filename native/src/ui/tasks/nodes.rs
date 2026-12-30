@@ -8,7 +8,7 @@ use gpui::{
     Styled, UniformListScrollHandle, Window, div, rems, uniform_list,
 };
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Sizable, h_flex};
+use gpui_component::{ActiveTheme, h_flex};
 use ideuh_core::orchestrator::{NodeKind, NodeState};
 
 use super::{Section, TasksView};
@@ -262,7 +262,7 @@ impl TasksView {
                         line.hover(move |line| line.bg(hover))
                     }
                 })
-                .child(state.icon(cx).small().flex_none())
+                .child(state.mark(gpui_component::Size::Small, cx))
                 .child(div().min_w_0().truncate().child(node.title))
                 .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {

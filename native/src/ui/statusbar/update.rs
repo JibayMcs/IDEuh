@@ -13,7 +13,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::popover::Popover;
 use gpui_component::progress::Progress;
-use gpui_component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Sizable, Size, StyledExt, h_flex, v_flex};
 use ideuh_core::core::UpdateInfo;
 
 use crate::app::{AppState, UpdatePhase};
@@ -21,6 +21,7 @@ use crate::theme::{color, roles};
 use crate::ui::i18n::{lang, t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::markdown;
+use crate::ui::motion;
 use crate::ui::status::system::size;
 
 /// Ce que l'application sait de ses mises à jour.
@@ -137,7 +138,7 @@ fn line(icon: IconName, tone: gpui::Hsla, text: SharedString) -> gpui::Div {
     h_flex()
         .gap_2()
         .items_start()
-        .child(Icon::new(icon).small().flex_none().text_color(tone))
+        .child(motion::icon(icon, tone, Size::Small))
         .child(div().flex_1().min_w_0().child(text))
 }
 
@@ -425,7 +426,7 @@ impl Render for UpdateBadge {
             .gap_1()
             .text_sm()
             .text_color(tone)
-            .children(icon.map(|icon| Icon::new(icon).xsmall()))
+            .children(icon.map(|icon| motion::icon(icon, tone, Size::XSmall)))
             .child(text);
         let room = window.viewport_size().height - px(90.);
         let details = self.open.then(|| self.details(room, cx));

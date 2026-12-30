@@ -5,8 +5,9 @@
 //! carte pour la déplacer avec sa sélection, double-clic pour la centrer. F cadre tout, L ramène à la
 //! taille de lecture, + et - changent le zoom, Échap abandonne puis désélectionne. En édition : poignée pour tirer un lien, Suppr pour supprimer.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior,
+    AnimationExt, Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Role, ScrollEvent, StatefulInteractiveElement,
     Styled, Window, canvas, div, px,
@@ -15,11 +16,15 @@ use gpui_component::ActiveTheme;
 
 use super::GraphView;
 use super::paint::{Drawn, paint};
+use super::scene::works;
 use super::state::{At, Gesture, Hit};
 use crate::ui::i18n::t_with;
+use crate::ui::motion;
 
 /// Facteur de zoom par pixel de molette, comme la version Tauri.
 const ZOOM_SPEED: f64 = 0.0009;
+/// Durée après laquelle toutes les animations du canevas repartent ensemble, en secondes.
+const CYCLE: u16 = 6;
 /// Pixels d'un cran de molette.
 const LINE: Pixels = px(100.);
 /// Écart maximal, en pixels, entre deux clics d'un double clic.
@@ -62,6 +67,15 @@ impl GraphView {
             "native.graphView.canvas",
             &[("title", title.unwrap_or_default())],
         );
+        // Rien ne travaille : le canevas ne se redessine que quand il change.
+        let clock = self.motion.clone();
+        let moves = self.board.as_ref().is_some_and(|board| {
+            let mut nodes = board.graph().nodes.iter();
+            nodes.any(|node| works(node.state))
+        });
+        if !moves {
+            clock.set(None);
+        }
         div()
             .id("canevas-graphe")
             .role(Role::Group)
@@ -69,8 +83,8 @@ impl GraphView {
             .track_focus(&self.focus)
             .size_full()
             .on_key_down(cx.listener(Self::key_down))
-            .child(
-                canvas(
+            .map(|area| {
+                let drawing = canvas(
                     move |bounds, window, cx| {
                         let size = bounds.size;
                         view.update(cx, |view, cx| {
@@ -104,8 +118,19 @@ impl GraphView {
                         painted.update(cx, |view, cx| view.paint(bounds, window, cx));
                     },
                 )
-                .size_full(),
-            )
+                .size_full();
+                if !moves {
+                    return area.child(drawing);
+                }
+                area.child(drawing.with_animation(
+                    "travail-en-cours",
+                    motion::steady(CYCLE),
+                    move |drawing, delta| {
+                        clock.set(Some(f64::from(delta) * f64::from(CYCLE)));
+                        drawing
+                    },
+                ))
+            })
     }
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -117,6 +142,7 @@ impl GraphView {
             thumbs: &self.thumbs,
             wraps: &self.wraps,
             hovered: self.hovered_card.as_deref(),
+            motion: self.motion.get().filter(|_| !cx.reduce_motion()),
         };
         let missing = paint(&drawn, bounds, window, cx);
         self.load_thumbs(missing, cx);

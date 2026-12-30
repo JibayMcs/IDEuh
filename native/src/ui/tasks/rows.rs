@@ -21,6 +21,7 @@ use crate::ui::commands::Orchestrate;
 use crate::ui::graph::translate_wait;
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::motion;
 use crate::ui::run;
 use crate::ui::state_style::{self, TaskMark, Tone};
 
@@ -196,8 +197,12 @@ impl TasksView {
         let section = Section::Graph(id);
         let has_tasks = self.lists.tasks_of(id).next().is_some();
         let icon = match state_style::graph_tab(self.lists.graph_state(graph)) {
-            Some(state) => state.icon(cx),
-            None => Icon::new(IconName::Workflow).text_color(theme.muted_foreground),
+            Some(state) => state.mark(gpui_component::Size::Small, cx),
+            None => motion::icon(
+                IconName::Workflow,
+                theme.muted_foreground,
+                gpui_component::Size::Small,
+            ),
         };
         let mut facts = format!(
             "#{id} · {} · {}/{}",
@@ -238,7 +243,7 @@ impl TasksView {
                         this.toggle(section, cx);
                     })),
             )
-            .child(icon.small())
+            .child(icon)
             .child(
                 v_flex()
                     .flex_1()
@@ -437,7 +442,7 @@ impl TasksView {
                 .gap_1()
                 .text_xs()
                 .text_color(style.color(cx))
-                .child(style.icon(cx).xsmall())
+                .child(style.mark(gpui_component::Size::XSmall, cx))
                 .child(div().min_w_0().truncate().child(text))
                 .when_some(hint, |badge, hint| {
                     badge.tooltip(move |window, cx| Tooltip::new(t(hint)).build(window, cx))

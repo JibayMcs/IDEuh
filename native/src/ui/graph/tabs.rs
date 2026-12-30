@@ -591,11 +591,11 @@ impl CenterTabs {
                 _ => format!("#{}", view.id()).into(),
             };
             let icon = match board.and_then(|board| state_style::graph_tab(board.tab_state())) {
-                Some(state) => state.icon(cx),
-                None => Icon::new(IconName::Workflow),
+                Some(state) => state.mark(gpui_component::Size::Small, cx),
+                None => div().child(Icon::new(IconName::Workflow).small()),
             };
             Tab::new()
-                .prefix(h_flex().pl_2().child(icon.small()))
+                .prefix(h_flex().pl_2().child(icon))
                 .label(title)
                 .on_mouse_down(
                     MouseButton::Middle,

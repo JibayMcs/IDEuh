@@ -20,6 +20,7 @@ use crate::app::{Status, Workspace};
 use crate::ui::conversations::ConversationsView;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::motion;
 
 pub struct McpView {
     workspace: Entity<Workspace>,
@@ -295,7 +296,7 @@ impl Render for McpView {
             .child("MCP")
             .text_sm()
             .when(self.checking, |row| {
-                row.child(Icon::new(IconName::LoaderCircle).xsmall())
+                row.child(motion::turning(Icon::new(IconName::LoaderCircle).xsmall()))
             })
             .when(!self.checking && self.error.is_some(), |row| {
                 let icon = Icon::new(IconName::TriangleAlert).xsmall();

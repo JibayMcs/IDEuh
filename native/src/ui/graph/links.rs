@@ -92,6 +92,47 @@ pub fn flatten(steps: &[Step]) -> Vec<At> {
     points
 }
 
+/// Traits d'un pointillé qui avance le long du tracé, décalé de `shift`.
+pub fn marching(steps: &[Step], on: f64, off: f64, shift: f64) -> Vec<Step> {
+    let points = flatten(steps);
+    let mut out = Vec::new();
+    // Ce qui reste du trait ou du blanc où l'on est.
+    let phase = shift.rem_euclid(on + off);
+    let (mut drawing, mut left) = if phase < off {
+        (false, phase)
+    } else {
+        (true, phase - off)
+    };
+    if let Some(start) = points.first().filter(|_| drawing) {
+        out.push(Step::Move(*start));
+    }
+    for pair in points.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        let length = (to.0 - from.0).hypot(to.1 - from.1);
+        let mut done = 0.;
+        while length - done > left {
+            done += left;
+            let part = done / length;
+            let at = (
+                from.0 + (to.0 - from.0) * part,
+                from.1 + (to.1 - from.1) * part,
+            );
+            out.push(if drawing {
+                Step::Line(at)
+            } else {
+                Step::Move(at)
+            });
+            drawing = !drawing;
+            left = if drawing { on } else { off };
+        }
+        left -= length - done;
+        if drawing && length > done {
+            out.push(Step::Line(to));
+        }
+    }
+    out
+}
+
 /// Pointe de flèche dont le bout est en `tip`, venant de `from`.
 pub fn arrow(tip: At, from: At, length: f64) -> [Step; 4] {
     let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
@@ -263,6 +304,34 @@ mod tests {
     use ideuh_core::graph_model::layout::{EdgeEnds, EdgeStyle, edge_shape};
 
     use super::*;
+
+    #[test]
+    fn dashes_march_along_the_line() {
+        let line = [Step::Move((0., 0.)), Step::Line((20., 0.))];
+        let x = |step: &Step| match step {
+            Step::Move(p) => (true, p.0),
+            Step::Line(p) => (false, p.0),
+            other => panic!("{other:?}"),
+        };
+        let dashes = |shift| -> Vec<_> { marching(&line, 6., 4., shift).iter().map(x).collect() };
+        // Un blanc, un trait, un blanc, un trait ; puis tout a glissé vers l'arrivée.
+        let (up, to) = (true, false);
+        assert_eq!(dashes(0.), [(up, 0.), (to, 6.), (up, 10.), (to, 16.)]);
+        assert_eq!(dashes(2.), [(up, 2.), (to, 8.), (up, 12.), (to, 18.)]);
+        assert_eq!(
+            dashes(6.),
+            [
+                (up, 0.),
+                (to, 2.),
+                (up, 6.),
+                (to, 12.),
+                (up, 16.),
+                (to, 20.)
+            ]
+        );
+        assert_eq!(dashes(10.), dashes(0.), "le cycle se referme sans saut");
+        assert!(marching(&[], 6., 4., 0.).is_empty());
+    }
 
     fn zones(id: &str, depends: &[&str], mode: LockMode, pattern: &str) -> Zones {
         Zones {

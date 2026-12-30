@@ -4,8 +4,8 @@
 //! Les tons : neutre pour l'attente, bleu pour l'activité, violet pour les contrôles, ambre pour ce
 //! qui attend l'utilisateur, rouge pour l'échec, vert pour ce qui est intégré ou réussi.
 
-use gpui::{App, Hsla, SharedString, Styled};
-use gpui_component::Icon;
+use gpui::{App, Div, Hsla, ParentElement, SharedString, Styled, div};
+use gpui_component::{Icon, Sizable, Size};
 use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::integration::{ItemStatus, RunStatus};
 use ideuh_core::orchestrator::{GraphStatus, NodeKind, NodeState};
@@ -13,6 +13,7 @@ use ideuh_core::orchestrator::{GraphStatus, NodeKind, NodeState};
 use crate::theme::{self, Roles, color};
 use crate::ui::i18n::t;
 use crate::ui::icons::IconName;
+use crate::ui::motion;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -80,6 +81,16 @@ impl StateStyle {
     /// L'icône, dans la couleur de l'état.
     pub fn icon(&self, cx: &App) -> Icon {
         Icon::new(self.icon).text_color(self.color(cx))
+    }
+
+    /// L'icône d'un état affiché : elle bouge tant que le travail est en cours.
+    pub fn mark(&self, size: impl Into<Size>, cx: &App) -> Div {
+        let (icon, color) = (self.icon(cx).with_size(size), self.color(cx));
+        match self.tone {
+            _ if self.icon == IconName::LoaderCircle => motion::turning(icon),
+            Tone::Run | Tone::Check => motion::breathing(icon, color),
+            _ => div().flex_none().child(icon),
+        }
     }
 
     /// Le même état, périmé : le mot et l'icône restent, la couleur s'efface.

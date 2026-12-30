@@ -17,7 +17,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_component::input::{Rope, RopeExt};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, Size, StyledExt, h_flex, v_flex};
 use ideuh_core::core::executor;
 use ideuh_core::lsp_client::position::{Encoding, Position, Text};
 use ideuh_core::lsp_client::types::{Diagnostic, Severity};
@@ -29,6 +29,7 @@ use super::explorer::file_icon;
 use super::i18n::{t, t_with};
 use super::icons::IconName;
 use super::lsp::{self, Health, LspProject};
+use super::motion;
 use crate::app::Workspace;
 use crate::editor::{EditorView, Target};
 
@@ -608,7 +609,7 @@ impl ProblemsView {
             .gap_2()
             .p_3()
             .text_center()
-            .child(Icon::new(icon).large().text_color(color))
+            .child(motion::icon(icon, color, Size::Large))
             .child(div().font_semibold().child(title))
             .children(detail.map(|detail| {
                 let muted = theme.muted_foreground;
@@ -634,7 +635,7 @@ impl ProblemsView {
                 .py_1()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(Icon::new(icon).text_color(color))
+                .child(motion::icon(icon, color, Size::Medium))
                 .child(div().flex_1().min_w_0().truncate().child(title))
                 .children(actions)
                 .into_any_element(),

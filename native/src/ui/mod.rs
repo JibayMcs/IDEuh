@@ -19,6 +19,7 @@ pub mod lsp;
 pub mod main_window;
 pub mod markdown;
 pub mod media;
+pub mod motion;
 pub mod node;
 pub mod orchestrate;
 pub mod palette;

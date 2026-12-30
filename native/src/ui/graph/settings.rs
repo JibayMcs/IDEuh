@@ -368,7 +368,7 @@ impl GraphView {
                 .child(
                     h_flex()
                         .gap(SPACE_SM)
-                        .child(state.icon(cx).small())
+                        .child(state.mark(gpui_component::Size::Small, cx))
                         .child(div().flex_1().min_w_0().truncate().child(title)),
                 )
                 .child(div().truncate().text_xs().text_color(muted).child(format!(

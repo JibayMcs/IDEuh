@@ -263,7 +263,7 @@ fn content(review: &Review, cleanup: &Rc<Cell<bool>>, cx: &App) -> impl IntoElem
                                     .gap_1()
                                     .text_xs()
                                     .text_color(state.color(cx))
-                                    .child(state.icon(cx).xsmall())
+                                    .child(state.mark(gpui_component::Size::XSmall, cx))
                                     .child(state.label()),
                             ),
                     )

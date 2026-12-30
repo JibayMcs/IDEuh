@@ -27,6 +27,7 @@ pub(super) mod state_tests;
 mod stats;
 mod sync;
 pub mod tabs;
+pub(super) mod timer;
 mod view;
 #[cfg(all(test, unix))]
 pub(super) use view::view_file;
@@ -35,8 +36,10 @@ mod view_tests;
 mod waiting;
 mod zoombar;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -113,6 +116,8 @@ pub struct GraphView {
     area: Bounds<Pixels>,
     /// Pointeur montré au-dessus du canevas.
     hovered: Option<CursorStyle>,
+    /// Secondes dans le cycle des animations du canevas ; `None` : aucun nœud ne travaille.
+    motion: Rc<Cell<Option<f64>>>,
     /// Carte sous le pointeur.
     hovered_card: Option<String>,
     /// Ce que le dernier clic a touché : le suivant d'un double-clic vise la même chose, même si le
@@ -230,6 +235,7 @@ impl GraphView {
             window: window.window_handle(),
             area: Bounds::default(),
             hovered: None,
+            motion: Rc::default(),
             hovered_card: None,
             pressed: None,
             focus: cx.focus_handle(),

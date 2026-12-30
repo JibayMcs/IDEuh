@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::progress::Progress;
-use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable, Size, h_flex};
 use ideuh_core::lsp_client::client::{ClientState, ClientStatus};
 use ideuh_core::settings::AnalysisMode;
 use ideuh_core::toolchain::{LANGUAGES, Language, LanguageStatus};
@@ -33,6 +33,7 @@ use crate::editor::EditorView;
 use crate::ui::commands::OpenSettings;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::motion;
 use crate::ui::problems::describe;
 
 /// Modes d'analyse, avec les clés de leur nom et de leur aide.
@@ -118,7 +119,7 @@ pub fn badge(
         .min_w_0()
         .gap_1p5()
         .text_sm()
-        .child(Icon::new(icon).xsmall().flex_none().text_color(color))
+        .child(motion::icon(icon, color, Size::XSmall))
         .child(
             div()
                 .min_w_0()

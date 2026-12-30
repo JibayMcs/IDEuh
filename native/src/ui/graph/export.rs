@@ -337,6 +337,10 @@ fn draw(item: &Item, rank: usize, images: &mut HashMap<String, Arc<Vec<u8>>>, ou
             side,
             color,
         } => write_icon(*icon, *at, *side, *color, out),
+        // Une image ne bouge pas.
+        Item::Turning {
+            at, side, color, ..
+        } => write_icon(IconName::LoaderCircle, *at, *side, *color, out),
         Item::Thumb {
             path,
             area,
@@ -451,6 +455,8 @@ impl GraphView {
             zoom: 1.,
             visible: None,
             hovered: None,
+            now: None,
+            motion: None,
         };
         Picture::new(&scene, &Fonts::new(cx), window)
     }

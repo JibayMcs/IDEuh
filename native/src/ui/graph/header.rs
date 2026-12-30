@@ -214,7 +214,7 @@ impl GraphView {
             .border_1()
             .border_color(cx.theme().border)
             .text_xs()
-            .child(state.icon(cx).xsmall())
+            .child(state.mark(gpui_component::Size::XSmall, cx))
             .child(state.label());
         h_flex()
             .gap(SPACE_MD)

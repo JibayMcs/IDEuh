@@ -50,7 +50,7 @@ use self::live::{LivePhase, parse_live};
 pub use self::window::NodeWindow;
 use self::window::place_buttons;
 use self::work_diff::{Origin, RunReview, Work};
-use super::graph::{GraphView, flatten, kind_icon, kind_key};
+use super::graph::{GraphView, flatten, kind_icon, kind_key, timer};
 use super::i18n::{t, t_count, t_with};
 use super::markdown::blocks::hard_breaks;
 use super::tasks::confirm;
@@ -876,6 +876,7 @@ impl NodePanel {
             let count = node.attempts.to_string();
             facts.push(t_with("native.node.attempts", &[("count", &count)]).to_string());
         }
+        facts.extend(timer::elapsed(node, timer::now()));
         let whole = title.clone();
         v_flex()
             .flex_none()
@@ -908,7 +909,7 @@ impl NodePanel {
                         h_flex()
                             .gap(SPACE_XS)
                             .text_color(state.color(cx))
-                            .child(state.icon(cx).small())
+                            .child(state.mark(gpui_component::Size::Small, cx))
                             .child(state.label()),
                     )
                     .children((!facts.is_empty()).then(|| {

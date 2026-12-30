@@ -167,7 +167,7 @@ pub fn project_tabs(
                     .when(active, |name| name.font_semibold())
                     .child(name),
             )
-            .children(status.map(|style| style.icon(cx).xsmall()))
+            .children(status.map(|style| style.mark(gpui_component::Size::XSmall, cx)))
             .child(
                 Button::new(("fermer-onglet", index))
                     .ghost()
