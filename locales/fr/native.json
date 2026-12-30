@@ -332,7 +332,8 @@
     "toggleBreakpoint": "Poser ou retirer un point d'arrêt",
     "conditionIgnored": "{file}:{line} : condition non gérée par ce débogueur, l'arrêt a toujours lieu",
     "copyConsole": "Copier la console",
-    "idleHint": "Choisissez une configuration puis « Déboguer » (F5).",
+    "header": "{name} · debug",
+    "startButton": "Démarrer",
     "noBreakpoints": "Cliquez dans la marge de l'éditeur, à côté des numéros de ligne, ou F9.",
     "notReady": "Le projet n'est pas encore prêt : réessayez dans un instant."
   },
