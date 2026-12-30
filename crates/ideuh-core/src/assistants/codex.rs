@@ -83,6 +83,12 @@ impl Assistant for Codex {
         vec![]
     }
 
+    fn installed(&self, settings: &Settings) -> bool {
+        let program = crate::codex_cli::program(&settings.tasks.codex_binary);
+        // Un chemin des réglages est rendu tel quel, ou un nom à chercher dans le PATH.
+        program.is_ok_and(|path| path.is_file() || crate::tasks::find_in_path(&path.to_string_lossy()).is_some())
+    }
+
     fn quota(&self, _settings: &Settings) -> Option<Result<crate::claude_cli::Usage>> {
         Some(crate::codex_sessions::usage())
     }

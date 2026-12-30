@@ -1,5 +1,6 @@
 //! Ce qui tient dans la barre d'état : à petite largeur, des éléments passent dans le menu de
-//! débordement et les quotas perdent leur jauge, jamais leur pourcentage.
+//! débordement, les quotas perdent leur jauge, jamais leur pourcentage, et la position du curseur perd le
+//! langage du fichier.
 
 /// Ce que la barre peut céder, dans l'ordre où elle le cède.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9,6 +10,8 @@ pub enum Part {
     Mcp,
     /// Les jauges des quotas : elles ne vont pas dans le menu, le pourcentage reste.
     Gauges,
+    /// Langage et fins de ligne du fichier : l'infobulle de la position les dit encore.
+    File,
 }
 
 /// Largeurs estimées, en pixels.
@@ -32,7 +35,7 @@ pub fn given_up(widths: &Widths, parts: &[(Part, f32)]) -> Vec<Part> {
         }
         needed -= width;
         out.push(*part);
-        if *part != Part::Gauges {
+        if !matches!(part, Part::Gauges | Part::File) {
             menu = widths.menu;
         }
     }

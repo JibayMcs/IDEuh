@@ -304,6 +304,11 @@ pub trait Assistant: Send + Sync {
         ladder_models(self.ladder(settings))
     }
 
+    /// Son outil est sur la machine (bloquant). Sans moyen de le savoir : oui.
+    fn installed(&self, _settings: &Settings) -> bool {
+        true
+    }
+
     /// Quota de l'abonnement (bloquant) ; `None` : l'assistant n'en a pas.
     fn quota(&self, _settings: &Settings) -> Option<Result<crate::claude_cli::Usage>> {
         None
@@ -503,6 +508,13 @@ pub fn for_conversations(registry: &AssistantRegistry) -> Vec<(AssistantId, Stri
         .filter(|a| a.interactive() && a.problem().is_none() && a.conversation_engine() == a.id())
         .map(|a| (a.id(), a.name().to_string()))
         .collect()
+}
+
+/// L'outil d'un assistant est sur la machine.
+pub async fn installed(core: &Core, id: AssistantId) -> Result<bool> {
+    let settings = core.settings.get();
+    let assistant = core.assistants.of(id);
+    crate::error::blocking(move || Ok(assistant.installed(&settings))).await
 }
 
 /// Quota de l'abonnement d'un assistant.

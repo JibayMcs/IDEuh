@@ -329,15 +329,7 @@ impl Layout {
         let before = std::mem::replace(&mut self.arrangement, found);
         // Un onglet du dock, choisi dans une zone qui était déjà ouverte.
         for view in View::ALL {
-            let mut zones = before
-                .place(view)
-                .and_then(|at| before.zone(at))
-                .into_iter();
-            if self.arrangement.is_shown(view)
-                && !before.is_shown(view)
-                && !before.is_hidden(view)
-                && zones.all(|zone| zone.open)
-            {
+            if before.tab_chosen(&self.arrangement, view) {
                 cx.emit(Chosen(view));
             }
         }
