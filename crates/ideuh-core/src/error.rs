@@ -1,5 +1,7 @@
 use serde::{Serialize, Serializer};
 
+use crate::i18n::{Lang, catalog};
+
 /// Erreur unique remontée au frontend : elle est sérialisée en simple chaîne,
 /// ce qui suffit pour l'afficher dans l'UI.
 #[derive(Debug, thiserror::Error)]
@@ -19,6 +21,22 @@ pub enum Error {
     Cancelled,
     #[error("{0}")]
     Msg(String),
+    /// Base d'un projet au schéma plus récent que celui de cette version d'IDEuh.
+    #[error("{}", newer_database(crate::i18n::ui_lang(), *.version, *.known))]
+    NewerDatabase { version: usize, known: usize },
+}
+
+/// Texte d'une base trop récente : `app.newerDatabase` dans la langue de l'interface. Sans langue
+/// déclarée, le détail en français, où la version Tauri reconnaît « version plus récente
+/// d'IDEuh » (`reportError`, `store.ts`).
+fn newer_database(lang: Option<Lang>, version: usize, known: usize) -> String {
+    match lang {
+        Some(lang) => catalog().translate(lang, "app.newerDatabase", &[]).into_owned(),
+        None => format!(
+            "base créée par une version plus récente d'IDEuh, mettez IDEuh à jour \
+             (schéma {version}, schéma connu {known})"
+        ),
+    }
 }
 
 impl Error {

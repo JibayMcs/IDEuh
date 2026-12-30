@@ -97,3 +97,35 @@ fn ideuh_core_ne_lit_pas_src_tauri() {
     }
     assert!(readers.is_empty(), "lisent src-tauri : {readers:?}");
 }
+
+/// La version native et les crates se passent de la version Tauri, qui va être retirée : ni
+/// `src/`, ni `src-tauri/`, ni `scripts/` de la racine, dans le code comme dans les tests. Seule
+/// exception, à retirer avec Tauri : la version native comparée à `tauri.conf.json`
+/// (`the_version_is_the_one_of_the_application`, `native/src/app/updates.rs`).
+#[test]
+fn la_version_native_et_les_crates_ne_lisent_pas_la_version_tauri() {
+    let needles = [
+        // Depuis un fichier source (`include_str!`), puis depuis le dossier d'une crate.
+        concat!("../../", "src/"),
+        concat!("join(\"../", "src"),
+        concat!("../", "src-tauri"),
+        concat!("../../", "scripts/"),
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut dirs = vec![root.join("native/src"), root.join("crates")];
+    let mut readers = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).expect("sources") {
+            let path = entry.expect("sources").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.ends_with("native/src/app/updates.rs")
+                && std::fs::read_to_string(&path).is_ok_and(|text| needles.iter().any(|n| text.contains(n)))
+            {
+                readers.push(path);
+            }
+        }
+    }
+    assert!(readers.is_empty(), "lisent la version Tauri : {readers:?}");
+}

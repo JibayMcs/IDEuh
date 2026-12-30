@@ -11,12 +11,37 @@ pub mod dates;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde_json::Value;
 
 use crate::settings::Language;
 
 include!(concat!(env!("OUT_DIR"), "/locales.rs"));
+
+/// Langue de l'hôte qui affiche les erreurs du cœur telles quelles (0 : aucune).
+static UI_LANG: AtomicU8 = AtomicU8::new(0);
+
+/// Déclare la langue de l'interface : les erreurs destinées à l'utilisateur
+/// ([`crate::error::Error::NewerDatabase`]) s'écrivent alors dans cette langue. La version Tauri
+/// ne la déclare pas, elle reconnaît le texte d'origine (`reportError`).
+pub fn set_ui_lang(lang: Lang) {
+    UI_LANG.store(
+        match lang {
+            Lang::Fr => 1,
+            Lang::En => 2,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+pub(crate) fn ui_lang() -> Option<Lang> {
+    match UI_LANG.load(Ordering::Relaxed) {
+        1 => Some(Lang::Fr),
+        2 => Some(Lang::En),
+        _ => None,
+    }
+}
 
 /// Langue affichée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

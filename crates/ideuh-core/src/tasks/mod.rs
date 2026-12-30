@@ -485,13 +485,10 @@ fn schema_version(db: &Connection) -> Result<usize> {
         .query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0))
         .map_err(sql)?;
     if version > MIGRATIONS.len() {
-        // L'interface reconnaît « version plus récente d'IDEuh » pour traduire le message
-        // (`reportError`, src/lib/store.ts).
-        return Err(Error::msg(format!(
-            "base créée par une version plus récente d'IDEuh, mettez IDEuh à jour \
-             (schéma {version}, schéma connu {})",
-            MIGRATIONS.len()
-        )));
+        return Err(Error::NewerDatabase {
+            version,
+            known: MIGRATIONS.len(),
+        });
     }
     Ok(version)
 }
@@ -1012,6 +1009,7 @@ mod tests {
 #[cfg(test)]
 mod db_tests {
     use super::*;
+    use crate::i18n::{Lang, catalog};
 
     fn project() -> PathBuf {
         let root = std::env::temp_dir().join(format!("ideuh-db-{}", uuid::Uuid::new_v4()));
@@ -1058,12 +1056,26 @@ mod db_tests {
             .execute_batch(&format!("CREATE TABLE futur (id); PRAGMA user_version = {newer}"))
             .unwrap();
         let before = std::fs::read(&path).unwrap();
-        for error in [open_db(&root).unwrap_err(), list(&root).unwrap_err()] {
-            let text = error.to_string();
+        let errors = [open_db(&root).unwrap_err(), list(&root).unwrap_err()];
+        for error in &errors {
             assert!(
-                text.contains("version plus récente d'IDEuh, mettez IDEuh à jour"),
-                "{text}"
+                matches!(error, Error::NewerDatabase { version, .. } if *version == newer),
+                "{error:?}"
             );
+        }
+        // Seul test qui déclare une langue d'interface : elle est commune au processus. Sans elle,
+        // le texte que la version Tauri reconnaît ; avec elle, `app.newerDatabase`.
+        let [error, _] = errors;
+        assert!(
+            error
+                .to_string()
+                .contains("version plus récente d'IDEuh, mettez IDEuh à jour")
+        );
+        for lang in [Lang::En, Lang::Fr] {
+            crate::i18n::set_ui_lang(lang);
+            let expected = catalog().translate(lang, "app.newerDatabase", &[]);
+            assert_ne!(expected, "app.newerDatabase");
+            assert_eq!(error.to_string(), expected);
         }
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(backups(&root).is_empty());

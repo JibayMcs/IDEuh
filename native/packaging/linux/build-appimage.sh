@@ -8,7 +8,7 @@ usage() {
 Usage : build-appimage.sh [--binary CHEMIN] [--version X.Y.Z] [--output DOSSIER]
 
   --binary CHEMIN   binaire ideuh-native déjà construit (sinon : cargo build --release)
-  --version X.Y.Z   version du nom du fichier (sinon : src-tauri/tauri.conf.json)
+  --version X.Y.Z   version du nom du fichier (sinon : native/Cargo.toml)
   --output DOSSIER  dossier de sortie (sinon : native/target/appimage)
 
 IDEUH_APPIMAGE_CACHE : cache des outils (sinon ~/.cache/ideuh-appimage).
@@ -63,7 +63,7 @@ native=$(cd "$here/../.." && pwd)
 repo=$(cd "$native/.." && pwd)
 
 if [ -z "$version" ]; then
-    version=$(sed -n 's/^  "version": *"\([^"]*\)".*/\1/p' "$repo/src-tauri/tauri.conf.json")
+    version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$native/Cargo.toml")
 fi
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.+-]+)?$ ]] || die "version invalide : « $version »"
 

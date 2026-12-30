@@ -45,6 +45,8 @@ pub fn set_language(language: Language) {
     let locale = sys_locale::get_locale().unwrap_or_default();
     let lang = Lang::from_setting(language, &locale);
     current::set(lang == Lang::Fr);
+    // Erreurs écrites par le cœur (base trop récente).
+    ideuh_core::i18n::set_ui_lang(lang);
     // Textes des composants de gpui-component.
     gpui_component::set_locale(lang.code());
 }

@@ -225,15 +225,13 @@ mod tests {
         }
     }
 
-    /// Table partagée avec `src/lib/nodeActions.test.ts` : les règles recopiées ici et dans
-    /// `src/lib/nodeActions.ts` doivent donner les mêmes réponses. « Refuser » n'existe qu'ici.
+    /// Table reprise de la version Tauri (`node_actions_parity.json`) : les règles recopiées ici
+    /// doivent donner les mêmes réponses. « Refuser » n'existe qu'ici.
     #[test]
     fn same_rules_as_the_tauri_version() {
         use serde_json::{Value, json};
 
-        let table: Value =
-            serde_json::from_str(include_str!("../../../../src/lib/nodeActions.parity.json"))
-                .unwrap();
+        let table: Value = serde_json::from_str(include_str!("node_actions_parity.json")).unwrap();
         let names = |key: &str| table[key].as_array().unwrap().clone();
         let parse = |v: &Value| -> (NodeKind, NodeState) {
             (
