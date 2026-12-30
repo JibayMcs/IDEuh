@@ -208,13 +208,20 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    /// `npm run release` change la version de l'application : la version native doit suivre, sinon
-    /// elle se verrait proposer sa propre version, ou jamais la suivante.
+    /// `scripts/release.sh` change la version de l'application : la version native doit suivre,
+    /// sinon elle se verrait proposer sa propre version, ou jamais la suivante.
     #[test]
     fn the_version_is_the_one_of_the_application() {
-        let tauri: Value =
-            serde_json::from_str(include_str!("../../../src-tauri/tauri.conf.json")).unwrap();
-        assert_eq!(tauri["version"], config().current_version.as_str());
+        let version = config().current_version;
+        let line = format!("version = \"{version}\"");
+        let core = include_str!("../../../crates/ideuh-core/Cargo.toml");
+        assert!(core.lines().any(|l| l == line), "cœur : {line} attendu");
+        // Tant que la version Tauri est là, la sienne suit aussi.
+        let tauri = concat!(env!("CARGO_MANIFEST_DIR"), "/../src-tauri/tauri.conf.json");
+        if let Ok(text) = std::fs::read_to_string(tauri) {
+            let tauri: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(tauri["version"], version.as_str());
+        }
     }
 
     /// Vecteurs signés par une clé de test (la clé de production n'est pas disponible ici) pour le
@@ -254,5 +261,20 @@ mod tests {
             serde_json::json!(config.endpoints)
         );
         assert_eq!(contract["cle_publique"]["base64"], config.pubkey.as_str());
+    }
+
+    /// Le cœur lance l'installateur avec `/P` (mode passif, voir ses tests) : le script NSIS de la
+    /// version native doit le comprendre.
+    #[test]
+    fn the_windows_installer_understands_the_mode_of_the_contract() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../crates/ideuh-core/tests/contracts/updater.json"
+        ))
+        .unwrap();
+        assert_eq!(contract["installation_windows"], "passive");
+        let script = include_str!("../../packaging/windows/installer.nsi");
+        for option in ["\"/P\"", "\"/UPDATE\"", "\"/R\""] {
+            assert!(script.contains(option), "installer.nsi ignore {option}");
+        }
     }
 }

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 
 /// Identifiant de l'application, nom de ses dossiers. Le même pour toutes les versions d'IDEuh :
-/// celui que Tauri donne à la sienne (vérifié par un test de `src-tauri/src/adapter.rs`).
+/// l'identifiant de la version Tauri, dont la version native retrouve ainsi les données (figé par
+/// le test `system_dirs_are_named_after_the_app`, ci-dessous).
 pub const APP_ID: &str = "fr.jibaymcs.ideuh";
 
 /// Dossiers propres à IDEuh. Absent : le système ne sait pas le dire (HOME manquant…) ; seules
@@ -145,12 +146,20 @@ mod tests {
         );
     }
 
-    /// Un autre nom donnerait d'autres dossiers à la version native.
+    /// Un autre identifiant, ou d'autres dossiers, et la version native ne retrouverait plus les
+    /// données d'une installation Tauri. Les chemins sont calculés, jamais lus ni créés.
     #[test]
     fn system_dirs_are_named_after_the_app() {
+        assert_eq!(APP_ID, "fr.jibaymcs.ideuh");
+        let app = |dir: Option<PathBuf>| dir.map(|d| d.join("fr.jibaymcs.ideuh"));
         let paths = AppPaths::system();
-        for dir in [&paths.data, &paths.config, &paths.cache].into_iter().flatten() {
-            assert!(dir.ends_with(APP_ID), "{}", dir.display());
-        }
+        assert_eq!(paths.data, app(dirs::data_dir()));
+        assert_eq!(paths.config, app(dirs::config_dir()));
+        assert_eq!(paths.cache, app(dirs::cache_dir()));
+        #[cfg(target_os = "macos")]
+        let log = app(dirs::home_dir().map(|d| d.join("Library/Logs")));
+        #[cfg(not(target_os = "macos"))]
+        let log = app(dirs::data_local_dir()).map(|d| d.join("logs"));
+        assert_eq!(paths.log, log);
     }
 }

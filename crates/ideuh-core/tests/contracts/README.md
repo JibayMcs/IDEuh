@@ -13,8 +13,8 @@ Les tests sont dans `crates/ideuh-core/src/contracts/mod.rs`, et non dans des fi
 | Configuration MCP | `mcp-config.json` | `mcpServers.ideuh` passé à Claude Code (commande, arguments, variables, cas AppImage), sa traduction pour Codex, les arguments de `claude mcp add` et le nom des variables `IDEUH_*`. |
 | Schéma SQLite | `schema.sql` | Tables et index de `.ideuh/ideuh.db` après toutes les migrations (voir « Base SQLite »). |
 | Modes de lancement | aucun (assertions) | `--hook`, `--mcp` et `--install` en premier argument ne lancent jamais l'interface : les hooks et les configurations MCP déjà écrites en dépendent. |
-| Hooks Claude Code | `hooks/*.json` (exemples, voir ci-dessous) | Entrée stdin, message du socket, sortie stdout et code de retour du relais `ideuh --hook`. Testés par `src-tauri/tests/hooks_contract.rs` (il lui faut le binaire), lancé par `cargo test -p ideuh --test hooks_contract`. |
-| Mises à jour | `updater.json` (voir ci-dessous) | Configuration du plugin, requêtes, noms des fichiers publiés, réponse du serveur et clé publique minisign. Testés dans `crates/ideuh-core/src/updater.rs` et `src-tauri/src/commands/updater.rs`. |
+| Hooks Claude Code | `hooks/*.json` (exemples, voir ci-dessous) | Entrée stdin, message du socket, sortie stdout et code de retour du relais `ideuh --hook`. Testés par `native/tests/hooks_contract.rs` (il lui faut le binaire `ideuh-native`), lancé depuis `native/` par `cargo test --test hooks_contract`. |
+| Mises à jour | `updater.json` (voir ci-dessous) | Configuration du plugin, requêtes, noms des fichiers publiés, réponse du serveur et clé publique minisign. Testés dans `crates/ideuh-core/src/updater.rs` et `native/src/app/updates.rs`. |
 
 Les descriptions des outils font partie du contrat : le modèle s'en sert pour les appeler. En
 revanche les `instructions` du serveur (réponse à `initialize`) ne sont pas figées.
@@ -73,9 +73,9 @@ Fichiers :
   - `stdout` : la ligne JSON attendue sur stdout (décision de permission), ou `null` si stdout
     doit rester vide.
   - `exit_code` : le code de retour attendu, toujours `0` (un hook ne bloque jamais Claude).
-- `src-tauri/tests/hooks_contract.rs` : le test qui lance le binaire `ideuh --hook` pour chaque exemple et
-  compare le socket, stdout et le code de retour. Il lance aussi les cas de socket absent et de
-  socket muet.
+- `native/tests/hooks_contract.rs` : le test qui lance le binaire `ideuh-native --hook` pour chaque
+  exemple et compare le socket, stdout et le code de retour. Il lance aussi les cas de socket
+  absent et de socket muet, sans affichage et avec un dossier personnel vide.
 
 Règles figées :
 
@@ -107,31 +107,33 @@ Fichiers :
   `SHA256SUMS`), la forme de la réponse du serveur (exemple fictif), l'identifiant et la clé
   publique minisign, le mode d'installation Windows.
 - La configuration est fournie au cœur par l'application (`Shared::set_update_config`) : le cœur
-  ne lit pas `src-tauri`. Le test `contracts_mise_a_jour_configuration` de
-  `src-tauri/src/commands/updater.rs` vérifie que `tauri.conf.json` donne bien la configuration de
-  l'instantané (points d'accès, clé publique, mode d'installation) ;
-  `cargo test -p ideuh --lib contracts_mise_a_jour`. Après un changement voulu de l'un d'eux, les
-  reporter à la main dans `updater.json`.
+  ne lit pas celle de l'application. Les tests de `native/src/app/updates.rs` vérifient que la
+  version native donne les points d'accès et la clé publique de l'instantané, sa propre version,
+  qu'elle exige une signature portant la version, et que l'installateur NSIS comprend le mode
+  d'installation ; depuis `native/`, `cargo test --lib app::updates`. Après un changement voulu de
+  l'un d'eux, les reporter à la main dans `updater.json`.
 - Tests dans `crates/ideuh-core/src/updater.rs` :
   - `contracts_mise_a_jour_*` compare l'instantané et vérifie que le cœur accepte la clé et la
     réponse ; `cargo test --lib contracts_mise_a_jour` ;
   - `signature_minisign_*` vérifie, par la fonction du cœur (`minisign-verify`), qu'une signature
     valide est acceptée et qu'une signature altérée, ou faite avec une autre clé, est refusée ;
-    `cargo test --lib signature_minisign`.
+    `cargo test --lib signature_minisign` ;
+  - `updater/install_tests.rs` vérifie que les arguments passés à l'installateur Windows
+    correspondent au mode d'installation de l'instantané.
 
 Règles figées :
 
 - La clé d'accès (secret `IDEUH_UPDATE_KEY`, injecté par la CI à la compilation) n'est jamais
   dans le dépôt ni dans l'instantané. Seuls le nom de l'en-tête (`Authorization`) et son format
   (`Bearer <clé>`) sont figés.
-- Requête `GET` vers les points d'accès de `tauri.conf.json`, avec les variables du plugin
+- Requête `GET` vers les points d'accès de l'instantané, avec les variables du format Tauri
   (`{{current_version}}`, `{{target}}`, `{{arch}}`, `{{bundle_type}}`).
 - Les noms publiés sont ceux que `release.yml` écrit : le test échoue si la CI les renomme.
   Le fichier de signature porte le nom du fichier suivi de `.sig`.
 - Réponse : `204 No Content` signifie qu'il n'y a pas de mise à jour. Sinon, un JSON au format
   dynamique (`version`, `notes`, `pub_date` en RFC 3339, `url`, `signature`). Le champ
   `signature` est le contenu, encodé en base64, du fichier `.sig` minisign produit par la CI.
-- Clé publique : une clé minisign (`Ed`), encodée en base64 comme `plugins.updater.pubkey`.
+- Clé publique : une clé minisign (`Ed`), encodée en base64 (le format `pubkey` du plugin Tauri).
 
 Ce que les tests ne couvrent pas : aucune requête n'est faite au vrai serveur
 (`recherche_et_telechargement_sans_tauri` en simule un). Le contrat fige la configuration et le
