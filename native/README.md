@@ -707,7 +707,7 @@ native/packaging/linux/build-appimage.sh --binary chemin/ideuh-native --version 
 - **Compatibilité** : l'AppImage demande au moins la glibc de la machine qui a construit le binaire
   (le script l'affiche). Une version publiée se construit sur Ubuntu 22.04.
 - **Signature** : aucune ici. La signature `.sig` de la mise à jour se fait après, sur le fichier
-  produit. La clé du serveur de mises à jour (`IDEUH_UPDATE_KEY`) est lue à la compilation.
+  produit, par `scripts/sign-release.sh` (voir [Publication](#publication)). La clé du serveur de mises à jour (`IDEUH_UPDATE_KEY`) est lue à la compilation.
 - **Bibliothèques** : seulement libxkbcommon, libxkbcommon-x11 et libxcb-xkb. glibc, pilotes
   graphiques, libvulkan, X11, Wayland et fontconfig sont ceux du système ; ni WebKit ni GStreamer.
   Une dépendance nouvelle arrête la construction : la classer dans `from_system` ou `to_bundle`.
@@ -750,6 +750,17 @@ case. **À essayer sous un vrai Windows** :
 - l'assistant interactif (dossier, case « bureau », case « lancer »), en anglais et en français, à
   150 % et 200 % d'échelle (placement de la case du désinstallateur) ;
 - la désinstallation depuis les Paramètres, SmartScreen et l'antivirus.
+
+## Publication
+
+`scripts/release.sh X.Y.Z` (ou `X.Y.Z-beta.N`) puis `git push --follow-tags` : la CI
+(`.github/workflows/release.yml`) lance les deux scripts ci-dessus, signe leurs fichiers et publie la
+release une fois complète (voir le README de la racine).
+
+`scripts/sign-release.sh --version X.Y.Z FICHIER...` écrit `FICHIER.sig` (Linux x86_64), avec
+`TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` dans l'environnement. Pour un
+essai, **une clé jetable**, jamais celle des releases : `tauri signer generate -w /tmp/essai/cle`,
+puis `IDEUH_UPDATE_PUBKEY="$(cat /tmp/essai/cle.pub)"` à la place de la clé de l'application.
 
 ## Pas encore là
 
