@@ -100,6 +100,8 @@ impl Project {
             env: BTreeMap::from([
                 ("CARGO_HOME".into(), tmp.join("cargo").slash()),
                 ("RUSTC_WRAPPER".into(), String::new()),
+                // Le journal est relu : pas de couleurs, même si la machine les demande (CI).
+                ("CARGO_TERM_COLOR".into(), "never".into()),
             ]),
             timeout: 60,
             ..Default::default()
