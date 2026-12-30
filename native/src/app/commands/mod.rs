@@ -202,6 +202,7 @@ pub static COMMANDS: &[Command] = commands![
     "theme.toggle", "native.frame.toggleTheme", View, ToggleTheme, true, [];
     "app.home", "native.frame.home", View, ShowHome, true, [];
     "app.help", "native.frame.help", View, ShowHelp, true, [];
+    "app.checkUpdate", "native.update.check", View, CheckUpdate, true, [];
     "analysis.start", "native.lsp.start", Analysis, StartAnalysis, false, [];
     "analysis.sleepAll", "palette.cmd.sleepAll", Analysis, SleepServers, true, [];
     "analysis.onDemand", "palette.cmd.analysisMode" {mode: "palette.analysisMode.on-demand"}, Analysis, SetAnalysisMode(AnalysisMode::OnDemand), true, [];

@@ -58,6 +58,8 @@ pub(super) struct Updates {
     pub found: UpdateState,
     phase: UpdatePhase,
     error: Option<SharedString>,
+    /// L'erreur vient d'une installation.
+    install_failed: bool,
     /// De quoi redémarrer, en phase `Ready`.
     restart: Option<Restart>,
 }
@@ -96,6 +98,11 @@ impl AppState {
         self.updates.error.as_ref()
     }
 
+    /// Vrai si [`Self::update_error`] vient d'une installation.
+    pub fn update_install_failed(&self) -> bool {
+        self.updates.install_failed
+    }
+
     /// Recherche demandée par l'utilisateur ; son résultat est dans [`Self::update_found`].
     pub fn check_update(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.updates.phase, UpdatePhase::Idle) {
@@ -111,6 +118,7 @@ impl AppState {
             let _ = this.update(cx, |this, cx| {
                 this.updates.phase = UpdatePhase::Idle;
                 this.updates.error = result.err();
+                this.updates.install_failed = false;
                 cx.notify();
             });
         })
@@ -160,6 +168,7 @@ impl AppState {
                 Err(e) => {
                     this.updates.phase = before;
                     this.updates.error = Some(e);
+                    this.updates.install_failed = true;
                     cx.notify();
                 }
             });

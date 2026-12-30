@@ -229,6 +229,18 @@
     "previous": "Projet précédent"
   },
   "update": {
+    "version": "v{version}",
+    "check": "Rechercher une mise à jour",
+    "retry": "Réessayer",
+    "unavailable": "Ce build ne peut pas se mettre à jour : seules les versions publiées le peuvent (AppImage sous Linux, installateur sous Windows).",
+    "downloadingShort": "Téléchargement {percent} %",
+    "installing": "Vérification et installation…",
+    "ready": "La mise à jour est installée. Redémarrez IDEuh pour l'utiliser.",
+    "restartToUpdate": "Redémarrer pour mettre à jour",
+    "checkFailed": "La recherche de mise à jour a échoué",
+    "installFailed": "L'installation de la mise à jour a échoué",
+    "installHint": "La signature est vérifiée avant le remplacement. Le redémarrage ferme les terminaux et sessions ; s'ils travaillent, IDEuh demande d'abord.",
+    "noNotes": "Aucune note pour cette version.",
     "restart": "Redémarrer",
     "restartBusy": "Redémarrer IDEuh arrête ce qui tourne encore dans les terminaux",
     "terminal": "Arrêté par le redémarrage : {name}"

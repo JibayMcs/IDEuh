@@ -14,10 +14,11 @@ mod tests;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use gpui::{App, ElementId, Entity, IntoElement, RenderOnce, SharedString, Window};
+use gpui::{App, ElementId, Entity, ImageSource, IntoElement, RenderOnce, SharedString, Window};
 use gpui_component::WindowExt;
 use gpui_component::notification::Notification;
 use gpui_component::text::{MarkdownExtensions, TextView};
+use ideuh_core::core::Core;
 use ideuh_core::guard;
 
 use crate::app::Workspace;
@@ -43,6 +44,19 @@ fn text_view(id: impl Into<ElementId>, text: SharedString) -> TextView {
     TextView::markdown(id, text)
         .markdown_extensions(extensions.clone())
         .selectable(true)
+}
+
+/// Notes de version, venues du serveur de mises à jour : seules les adresses web s'ouvrent, et
+/// aucune image n'est chargée.
+pub fn notes(id: impl Into<ElementId>, text: SharedString, core: Core) -> TextView {
+    text_view(id, text)
+        .image_source(|_| ImageSource::from(|_: &mut Window, _: &mut App| None))
+        .on_link_click(move |url: &SharedString, event, window, cx| {
+            let secure = url.starts_with("https://") || url.starts_with("http://");
+            if secure && !event.is_right_click() {
+                web::open(core.clone(), url.to_string(), window, cx);
+            }
+        })
 }
 
 /// Message d'un agent, préparé par [`blocks::hard_breaks`]. Ses liens relatifs partent de la racine
