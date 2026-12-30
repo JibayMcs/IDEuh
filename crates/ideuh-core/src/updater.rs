@@ -324,6 +324,18 @@ pub async fn download(core: &Core, release: &Release, progress: &StreamSink<Upda
     Ok(file.0)
 }
 
+/// Vérifie des octets téléchargés avec la configuration donnée, comme le fait [`fetch`] (sans
+/// réseau). La configuration de chaque version passe ici pour être testée.
+pub fn check_signature(config: &UpdateConfig, data: &[u8], signature: &str, announced: &str) -> Result<()> {
+    verify(
+        data,
+        signature,
+        &config.pubkey,
+        announced,
+        config.require_signed_version,
+    )
+}
+
 /// Ce qui permet à ce processus de se mettre à jour.
 struct Access {
     key: Option<String>,
