@@ -274,6 +274,10 @@ fn l_installateur_est_prive_verifie_et_nettoye() {
     drop(installateur);
     assert!(!path.parent().unwrap().exists(), "dossier temporaire laissé");
     assert_eq!(INSTALLER_ARGS, "/P /UPDATE /R");
+    // `/P` est le mode « passive » que fige le contrat des mises à jour.
+    let contrat: serde_json::Value = serde_json::from_str(include_str!("../../tests/contracts/updater.json")).unwrap();
+    assert_eq!(contrat["installation_windows"], "passive");
+    assert!(INSTALLER_ARGS.split(' ').any(|a| a == "/P"));
 }
 
 /// La relance lance bien le fichier installé, depuis un dossier qui ne disparaîtra pas.

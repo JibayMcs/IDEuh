@@ -487,8 +487,8 @@ mod tests {
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::{Value, json};
 
-    /// L'instantané : sa configuration est celle que `src-tauri` fournit au cœur, comme le vérifie
-    /// son test `contracts_mise_a_jour_configuration` (`src-tauri/src/commands/updater.rs`).
+    /// L'instantané : sa configuration est celle que la version native fournit au cœur, comme le
+    /// vérifient les tests de `native/src/app/updates.rs`.
     const INSTANTANE: &str = include_str!("../tests/contracts/updater.json");
 
     /// La CI de publication : les noms de fichiers qu'elle publie.
