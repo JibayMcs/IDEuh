@@ -679,6 +679,38 @@ sont à part : celles de JetBrains, `assets/icons/files/`, comme la version Taur
 
 Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIME_DIR` temporaires.
 
+## AppImage (Linux)
+
+`packaging/linux/build-appimage.sh` construit `IDEuh-{version}-x86_64.AppImage`, sans Tauri ni npm :
+
+```sh
+native/packaging/linux/build-appimage.sh                      # construit en release puis emballe
+native/packaging/linux/build-appimage.sh --binary chemin/ideuh-native --version 1.0.0 --output dist
+```
+
+- **Sortie** : `native/target/appimage/` par défaut. La version vient de `src-tauri/tauri.conf.json`,
+  comme celle de la version Tauri.
+- **À installer** : la toolchain et les paquets du job `native` de la CI (`.github/workflows/ci.yml`),
+  plus `curl` et `file`. Ni FUSE, ni appimagetool.
+- **Outils** (appimagetool, runtime, patchelf) : versions et empreintes sha256 en tête du script,
+  téléchargés dans `~/.cache/ideuh-appimage` (ou `IDEUH_APPIMAGE_CACHE`), jamais dans le dépôt, et
+  revérifiés à chaque usage.
+- **Compatibilité** : l'AppImage demande au moins la glibc de la machine qui a construit le binaire
+  (le script l'affiche). Une version publiée se construit sur Ubuntu 22.04.
+- **Signature** : aucune ici. La signature `.sig` de la mise à jour se fait après, sur le fichier
+  produit. La clé du serveur de mises à jour (`IDEUH_UPDATE_KEY`) est lue à la compilation.
+- **Bibliothèques** : seulement libxkbcommon, libxkbcommon-x11 et libxcb-xkb. glibc, pilotes
+  graphiques, libvulkan, X11, Wayland et fontconfig sont ceux du système ; ni WebKit ni GStreamer.
+  Une dépendance nouvelle arrête la construction : la classer dans `from_system` ou `to_bundle`.
+  `ldd` ne voit pas les bibliothèques ouvertes à l'exécution (libvulkan, Wayland).
+- **Environnement** : `AppRun` est un lien vers le binaire, qui trouve ses bibliothèques par RPATH ;
+  l'AppImage ne pose aucun `LD_LIBRARY_PATH`. Le runtime pose `APPIMAGE` (le fichier à remplacer lors
+  d'une mise à jour), `APPDIR`, `ARGV0` et `OWD`, que `process::child_env` du cœur retire des
+  terminaux, de git et des agents. Tout nouveau lancement de processus doit passer par lui.
+- **Entrée de menu** : `fr.jibaymcs.ideuh.desktop` et les icônes de `packaging/icons` (copiées de
+  `src-tauri/icons`). `StartupWMClass` est l'`app_id` de la fenêtre (`fr.jibaymcs.ideuh.native`) : les
+  changer ensemble.
+
 ## Pas encore là
 
 - Éditeur : au-delà de 20 000 lignes ou 2 Mo, ni coloration ni plis (voir « Gros fichiers »). Le
