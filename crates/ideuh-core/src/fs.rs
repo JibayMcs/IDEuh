@@ -136,7 +136,7 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> Result<()> {
 }
 
 /// Fichier que désigne `path`, au bout des liens symboliques ; il peut ne pas exister encore.
-fn follow_links(path: &Path) -> Result<PathBuf> {
+pub(crate) fn follow_links(path: &Path) -> Result<PathBuf> {
     let mut target = path.to_path_buf();
     // Même limite que Linux : au-delà, les liens tournent en rond.
     for _ in 0..40 {
@@ -162,7 +162,7 @@ fn write_in_place(target: &Path, content: &[u8]) -> Result<()> {
 
 /// Crée le fichier temporaire à côté de `target`, avec les droits de `existing` avant d'y écrire quoi
 /// que ce soit. `None` : pas possible ici sans rien perdre, il faut écrire en place.
-fn create_beside(target: &Path, existing: Option<&Metadata>) -> Result<Option<(PathBuf, File)>> {
+pub(crate) fn create_beside(target: &Path, existing: Option<&Metadata>) -> Result<Option<(PathBuf, File)>> {
     // Un nom par écriture : deux sauvegardes simultanées du même fichier ne se gênent pas.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
@@ -236,7 +236,7 @@ fn is_writable(_: &Path, metadata: &Metadata) -> bool {
 
 /// Rend le renommage durable. Au mieux : certains systèmes de fichiers le refusent, et le contenu est
 /// déjà en place. Windows n'ouvre pas les dossiers.
-fn sync_parent(target: &Path) {
+pub(crate) fn sync_parent(target: &Path) {
     #[cfg(unix)]
     if let Some(dir) = target.parent().and_then(|dir| File::open(dir).ok()) {
         let _ = dir.sync_all();

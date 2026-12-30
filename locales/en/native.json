@@ -228,6 +228,11 @@
     "next": "Next project",
     "previous": "Previous project"
   },
+  "update": {
+    "restart": "Restart",
+    "restartBusy": "Restarting IDEuh stops what is still running in the terminals",
+    "terminal": "Stopped by the restart: {name}"
+  },
   "workspace": {
     "failed": "Could not open: {reason}",
     "opening": "Opening the project"

@@ -4558,9 +4558,11 @@ mod tests {
             .unwrap()
         };
         start(&core, &root, id, &settings).unwrap();
+        // Au-delà de `MemoryHigh`, le noyau freine l'agent avant que `MemoryMax` ne le tue : de 20 à 60 s
+        // selon la charge de la machine.
         let t0 = Instant::now();
         while (node("gourmand").0 != NodeState::Blocked || node("sobre").0 != NodeState::Merged)
-            && t0.elapsed() < Duration::from_secs(60)
+            && t0.elapsed() < Duration::from_secs(240)
         {
             std::thread::sleep(Duration::from_millis(100));
         }

@@ -7,9 +7,17 @@
 //! La recherche, le téléchargement et la vérification de la signature sont ici, sans Tauri, avec
 //! le même comportement que le plugin de mise à jour. La version installée, les points d'accès et
 //! la clé publique ([`UpdateConfig`]) sont fournis au cœur par l'interface qui l'héberge
-//! (`Shared::set_update_config`) ; sans eux, pas de mise à jour. L'installation reste à
-//! l'adaptateur.
+//! (`Shared::set_update_config`) ; sans eux, pas de mise à jour.
+//!
+//! [`install`] remplace l'application et rend de quoi la relancer, pour la version native. La
+//! version Tauri installe par son plugin (`src-tauri/src/commands/updater.rs`), à partir de
+//! [`download`].
 
+mod install;
+#[cfg(test)]
+mod install_tests;
+
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,7 +30,8 @@ use semver::Version;
 use serde::Deserialize;
 
 use crate::core::{Core, CoreEvent, StreamSink, UpdateInfo, UpdateProgress, executor};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, blocking};
+pub use install::{Installer, Restart};
 
 /// Clé d'accès au serveur de mises à jour, fournie à la compilation par la CI (secret
 /// `IDEUH_UPDATE_KEY`) : jamais dans le dépôt. Sans elle (builds locaux), pas de mise à jour.
@@ -97,17 +106,17 @@ pub fn same_version(a: &str, b: &str) -> bool {
     matches!((version(a), version(b)), (Some(a), Some(b)) if a == b)
 }
 
-fn configured(core: &Core) -> Result<Source> {
-    source(core.update_config().ok_or_else(invalid_config)?)
+fn configured(core: &Core, key: Option<&str>) -> Result<Source> {
+    source(core.update_config().ok_or_else(invalid_config)?, key)
 }
 
-fn source(config: &UpdateConfig) -> Result<Source> {
+fn source(config: &UpdateConfig, key: Option<&str>) -> Result<Source> {
     Ok(Source {
         current: version(&config.current_version).ok_or_else(invalid_config)?,
         endpoints: config.endpoints.clone(),
         pubkey: config.pubkey.clone(),
         require_signed_version: config.require_signed_version,
-        key: ACCESS_KEY.map(str::to_string),
+        key: key.map(str::to_string),
     })
 }
 
@@ -182,6 +191,11 @@ impl UpdateState {
     /// Range la mise à jour trouvée (ou la remet après un échec d'installation).
     pub fn set(&self, release: Option<Release>) {
         *self.0.lock().unwrap() = release;
+    }
+
+    /// Remet une mise à jour non installée, sauf si une recherche en a trouvé une autre entre-temps.
+    fn put_back(&self, release: Release) {
+        self.0.lock().unwrap().get_or_insert(release);
     }
 }
 
@@ -275,7 +289,11 @@ fn verify(data: &[u8], signature: &str, pubkey: &str, announced: &str, require_v
     }
 }
 
-async fn fetch(source: &Source, release: &Release, progress: &StreamSink<UpdateProgress>) -> Result<Vec<u8>> {
+/// Fichier téléchargé dont la signature est valide : seul [`fetch`] en crée, et l'installation
+/// n'accepte rien d'autre.
+struct Verified(Vec<u8>);
+
+async fn fetch(source: &Source, release: &Release, progress: &StreamSink<UpdateProgress>) -> Result<Verified> {
     let interrupted = |e: reqwest::Error| Error::msg(format!("téléchargement : {e}"));
     let request = source.get(&client()?, &release.url, "application/octet-stream");
     let mut response = request.send().await.map_err(interrupted)?;
@@ -297,24 +315,73 @@ async fn fetch(source: &Source, release: &Release, progress: &StreamSink<UpdateP
         &release.info.version,
         source.require_signed_version,
     )?;
-    Ok(data)
+    Ok(Verified(data))
 }
 
 /// Télécharge une mise à jour ; ses octets ne sont rendus que si leur signature est valide.
 pub async fn download(core: &Core, release: &Release, progress: &StreamSink<UpdateProgress>) -> Result<Vec<u8>> {
-    fetch(&configured(core)?, release, progress).await
+    let file = fetch(&configured(core, ACCESS_KEY)?, release, progress).await?;
+    Ok(file.0)
 }
 
-/// Mises à jour possibles : build de la CI (clé d'accès). Sous Linux, lancé depuis son AppImage
-/// (le plugin remplace ce fichier ; un binaire de développement ne se remplace pas) ; sous
-/// Windows, le plugin lance l'installateur NSIS (mode passif), qui ferme et remplace IDEuh.
-fn enabled() -> bool {
-    ACCESS_KEY.is_some() && (cfg!(windows) || std::env::var_os("APPIMAGE").is_some())
+/// Ce qui permet à ce processus de se mettre à jour.
+struct Access {
+    key: Option<String>,
+    /// Fichier de l'AppImage d'où IDEuh a été lancé.
+    appimage: Option<PathBuf>,
+}
+
+impl Access {
+    fn of_process() -> Self {
+        Self {
+            key: ACCESS_KEY.map(str::to_string),
+            appimage: std::env::var_os("APPIMAGE").map(PathBuf::from),
+        }
+    }
+
+    /// Mises à jour possibles : build de la CI (clé d'accès). Sous Linux, lancé depuis son AppImage
+    /// (ce fichier est remplacé ; un binaire de développement ne se remplace pas) ; sous Windows,
+    /// l'installateur NSIS (mode passif) ferme et remplace IDEuh.
+    fn enabled(&self) -> bool {
+        self.key.is_some() && (cfg!(windows) || self.appimage.is_some())
+    }
+
+    fn ensure(&self, core: &Core) -> Result<()> {
+        if self.enabled() && core.update_config().is_some() {
+            return Ok(());
+        }
+        Err(Error::msg(
+            "mises à jour disponibles seulement pour une version publiée (pas pour un build local)",
+        ))
+    }
+}
+
+/// Vrai si cette application peut chercher et installer une mise à jour. Sinon, aucune requête
+/// n'est faite.
+pub fn available(core: &Core) -> bool {
+    Access::of_process().ensure(core).is_ok()
+}
+
+/// Vrai si l'exécutable en cours vient de l'AppImage que désigne `APPIMAGE`. La variable seule ne
+/// suffit pas : un programme lancé depuis une autre AppImage (un terminal, par exemple) en hérite,
+/// et c'est elle qu'IDEuh remplacerait.
+pub fn runs_from_appimage() -> bool {
+    let (Some(_), Some(mount)) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) else {
+        return false;
+    };
+    std::env::current_exe().is_ok_and(|exe| is_inside(&exe, Path::new(&mount)))
+}
+
+fn is_inside(exe: &Path, mount: &Path) -> bool {
+    match (exe.canonicalize(), mount.canonicalize()) {
+        (Ok(exe), Ok(mount)) => mount.parent().is_some() && exe.starts_with(mount),
+        _ => false,
+    }
 }
 
 /// Cherche une version plus récente, la garde et l'annonce.
-async fn check(core: &Core, state: &UpdateState) -> Result<Option<UpdateInfo>> {
-    let release = find(&configured(core)?)
+async fn check(access: &Access, core: &Core, state: &UpdateState) -> Result<Option<UpdateInfo>> {
+    let release = find(&configured(core, access.key.as_deref())?)
         .await
         .map_err(|e| Error::msg(format!("mises à jour : {e}")))?;
     let info = release.as_ref().map(|r| r.info.clone());
@@ -325,20 +392,27 @@ async fn check(core: &Core, state: &UpdateState) -> Result<Option<UpdateInfo>> {
     Ok(info)
 }
 
-/// Recherche au démarrage (après un délai, pour ne pas le ralentir) puis à intervalles.
+/// Recherche au démarrage (après un délai, pour ne pas le ralentir) puis à intervalles. À appeler
+/// une seule fois par application.
 pub fn spawn_checks(core: Core, state: UpdateState) {
-    if !enabled() || core.update_config().is_none() {
-        return;
+    spawn_checks_with(Access::of_process(), core, state, FIRST_CHECK);
+}
+
+/// Rend faux si aucune recherche n'aura lieu.
+fn spawn_checks_with(access: Access, core: Core, state: UpdateState, first: Duration) -> bool {
+    if access.ensure(&core).is_err() {
+        return false;
     }
     std::thread::spawn(move || {
-        std::thread::sleep(FIRST_CHECK);
+        std::thread::sleep(first);
         loop {
-            if let Err(e) = executor::block_on(check(&core, &state)) {
+            if let Err(e) = executor::block_on(check(&access, &core, &state)) {
                 eprintln!("[ideuh] {e}");
             }
             std::thread::sleep(PERIOD);
         }
     });
+    true
 }
 
 /// Mise à jour déjà trouvée (un onglet ouvert après la recherche la demande ici).
@@ -348,12 +422,43 @@ pub fn status(state: &UpdateState) -> Option<UpdateInfo> {
 
 /// Recherche demandée par l'utilisateur.
 pub async fn check_now(core: &Core, state: &UpdateState) -> Result<Option<UpdateInfo>> {
-    if !enabled() {
-        return Err(Error::msg(
-            "mises à jour disponibles seulement pour une version publiée (pas pour un build local)",
-        ));
+    check_now_with(&Access::of_process(), core, state).await
+}
+
+async fn check_now_with(access: &Access, core: &Core, state: &UpdateState) -> Result<Option<UpdateInfo>> {
+    access.ensure(core)?;
+    check(access, core, state).await
+}
+
+/// Télécharge la mise à jour trouvée, vérifie sa signature et l'installe. Rend de quoi redémarrer,
+/// à lancer une fois l'application fermée ; d'ici là, rien n'est arrêté. En cas d'échec, l'ancienne
+/// version est intacte et la mise à jour reste proposée.
+pub async fn install(core: &Core, state: &UpdateState, progress: &StreamSink<UpdateProgress>) -> Result<Restart> {
+    install_with(&Access::of_process(), core, state, progress).await
+}
+
+async fn install_with(
+    access: &Access,
+    core: &Core,
+    state: &UpdateState,
+    progress: &StreamSink<UpdateProgress>,
+) -> Result<Restart> {
+    access.ensure(core)?;
+    let release = state
+        .take()
+        .ok_or_else(|| Error::msg("aucune mise à jour à installer"))?;
+    let installed = async {
+        let file = fetch(&configured(core, access.key.as_deref())?, &release, progress).await?;
+        let (appimage, version) = (access.appimage.clone(), release.info.version.clone());
+        blocking(move || install::place(appimage.as_deref(), &version, &file)).await
+    };
+    match installed.await {
+        Ok(restart) => Ok(restart),
+        Err(e) => {
+            state.put_back(release);
+            Err(Error::msg(format!("installation de la mise à jour : {e}")))
+        }
     }
-    check(core, state).await
 }
 
 /// Contrat des mises à jour : configuration, requêtes, fichiers, réponse et clé publique.
@@ -461,7 +566,7 @@ mod tests {
     fn contracts_mise_a_jour_instantane() {
         let snap = snapshot();
         crate::contracts::check("updater.json", &snap);
-        let source = source(&UpdateConfig::from_plugin("0.4.37", &updater_config()).unwrap()).unwrap();
+        let source = source(&UpdateConfig::from_plugin("0.4.37", &updater_config()).unwrap(), None).unwrap();
         assert_eq!(source.endpoints.len(), 1);
         assert!(!source.require_signed_version);
 
@@ -495,13 +600,13 @@ mod tests {
     }
 
     /// Clé de test générée à la volée (aucune clé privée n'est versionnée).
-    struct CleDeTest {
+    pub(super) struct CleDeTest {
         paire: Ed25519KeyPair,
         identifiant: [u8; 8],
     }
 
     impl CleDeTest {
-        fn new() -> Self {
+        pub fn new() -> Self {
             let rng = SystemRandom::new();
             let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("clé de test");
             let paire = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("clé de test");
@@ -511,7 +616,7 @@ mod tests {
         }
 
         /// Fichier `.pub` minisign, encodé en base64 comme `plugins.updater.pubkey`.
-        fn pubkey_b64(&self) -> String {
+        pub fn pubkey_b64(&self) -> String {
             let mut bin = b"Ed".to_vec();
             bin.extend(self.identifiant);
             bin.extend(self.paire.public_key().as_ref());
@@ -520,7 +625,7 @@ mod tests {
         }
 
         /// Fichier `.sig` minisign, encodé en base64 comme le champ `signature` de la réponse.
-        fn sig_b64(&self, donnees: &[u8]) -> String {
+        pub fn sig_b64(&self, donnees: &[u8]) -> String {
             self.sig_commentee(donnees, "timestamp:0\tfile:test")
         }
 
@@ -582,7 +687,10 @@ mod tests {
     }
 
     /// Serveur HTTP local : répond à une requête par connexion, et rend les requêtes reçues.
-    fn serveur(listener: TcpListener, reponses: Vec<(u16, Vec<u8>)>) -> std::thread::JoinHandle<Vec<String>> {
+    pub(super) fn serveur(
+        listener: TcpListener,
+        reponses: Vec<(u16, Vec<u8>)>,
+    ) -> std::thread::JoinHandle<Vec<String>> {
         std::thread::spawn(move || {
             reponses
                 .into_iter()
@@ -642,7 +750,7 @@ mod tests {
             );
             let (tx, rx) = std::sync::mpsc::channel();
             let progres: StreamSink<UpdateProgress> = Arc::new(tx);
-            assert_eq!(fetch(&source, &release, &progres).await.unwrap(), b"paquet");
+            assert_eq!(fetch(&source, &release, &progres).await.unwrap().0, b"paquet");
             assert_eq!(rx.try_iter().last().map(|p| p.received), Some(6));
             assert!(
                 fetch(&source, &release, &progres).await.is_err(),
@@ -661,10 +769,13 @@ mod tests {
     fn la_configuration_vient_de_l_interface() {
         let tmp = std::env::temp_dir().join(format!("ideuh-update-{}", uuid::Uuid::new_v4()));
         let (core, _) = crate::core::testing::core_in(&tmp);
-        assert!(configured(&core).is_err(), "sans configuration, pas de mise à jour");
+        assert!(
+            configured(&core, None).is_err(),
+            "sans configuration, pas de mise à jour"
+        );
         let config = UpdateConfig::from_plugin("v1.2.3", &updater_config()).unwrap();
         core.set_update_config(config);
-        assert_eq!(configured(&core).unwrap().current, Version::new(1, 2, 3));
+        assert_eq!(configured(&core, None).unwrap().current, Version::new(1, 2, 3));
         assert!(UpdateConfig::from_plugin("1.0.0", &json!({})).is_err());
         crate::test_util::remove_dir(tmp);
     }

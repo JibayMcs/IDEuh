@@ -74,11 +74,14 @@ fn projects(state: &Entity<AppState>, closing: &Closing, cx: &App) -> impl IntoE
                 move |state, cx| state.go_to_busy(root.clone(), cx),
             ))
     });
+    let restart = closing.target == CloseTarget::Restart;
     let terminals = closing.terminals.iter().map(|name| {
-        div()
-            .text_sm()
-            .text_color(muted)
-            .child(t_with("native.close.terminal", &[("name", name)]))
+        let name = [("name", name.as_str())];
+        div().text_sm().text_color(muted).child(if restart {
+            t_with("native.update.terminal", &name)
+        } else {
+            t_with("native.close.terminal", &name)
+        })
     });
     v_flex()
         .id("projets-occupes")
@@ -90,7 +93,7 @@ fn projects(state: &Entity<AppState>, closing: &Closing, cx: &App) -> impl IntoE
 }
 
 fn actions(state: &Entity<AppState>, closing: &Closing) -> impl IntoElement + use<> {
-    let application = closing.target == CloseTarget::Application;
+    let application = closing.target.is_application();
     let cancel = || {
         button(
             "annuler-fermeture",
@@ -146,7 +149,7 @@ fn actions(state: &Entity<AppState>, closing: &Closing) -> impl IntoElement + us
 /// La boîte, ou rien quand aucune fermeture n'est refusée.
 pub fn overlay(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
     let closing = state.read(cx).closing()?;
-    let application = closing.target == CloseTarget::Application;
+    let application = closing.target.is_application();
     let title = match (closing.phase, application) {
         (ClosePhase::ConfirmingForce, _) => "native.close.force_title",
         (_, true) => "native.close.title_app",

@@ -228,6 +228,11 @@
     "next": "Projet suivant",
     "previous": "Projet précédent"
   },
+  "update": {
+    "restart": "Redémarrer",
+    "restartBusy": "Redémarrer IDEuh arrête ce qui tourne encore dans les terminaux",
+    "terminal": "Arrêté par le redémarrage : {name}"
+  },
   "workspace": {
     "failed": "Ouverture impossible : {reason}",
     "opening": "Ouverture du projet"
