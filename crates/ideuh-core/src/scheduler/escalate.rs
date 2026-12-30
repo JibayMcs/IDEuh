@@ -61,7 +61,10 @@ pub(super) fn escalate(ctx: &Ctx, node_id: &str, reason: &str, report: &str) -> 
 fn escalate_held(ctx: &Ctx, node_id: &str, reason: &str, report: &str) -> Result<bool> {
     let graph = ctx.graph()?;
     let node = node_of(&graph, node_id)?;
-    let Some((_, target)) = graft(&ctx.db()?, &graph, &node, &ctx.settings.assistants, reason, report)? else {
+    let grafted = crate::tasks::atomic(&ctx.db()?, |db| {
+        graft(db, &graph, &node, &ctx.settings.assistants, reason, report)
+    })?;
+    let Some((_, target)) = grafted else {
         return Ok(false);
     };
     let label = rung_label(&target);

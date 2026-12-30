@@ -160,7 +160,7 @@ pub(super) fn pause_if_reached(ctx: &Ctx, db: &Connection, graph: &Graph) -> Res
          reprendront là où ils en étaient.",
         titles.join(", ")
     );
-    let tx = db.unchecked_transaction().map_err(sql)?;
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(sql)?;
     // Plus en cours depuis la lecture (fermeture d'IDEuh, qui ne prend pas le plan) : rien n'est
     // écrit, la marque reste pour la reprise.
     if !switch_status(
