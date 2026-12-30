@@ -778,8 +778,7 @@ puis `IDEUH_UPDATE_PUBKEY="$(cat /tmp/essai/cle.pub)"` à la place de la clé de
   fil d'exécution.
 - Explorateur : les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) :
   replier puis déplier les relit.
-- Événements du cœur reçus mais ignorés : `update:available` (la recherche n'est pas lancée) et
-  `web:changed` (pas de pages web ici).
+- Événement du cœur reçu mais ignoré : `web:changed` (pas de pages web ici).
 - Symboles : ceux des serveurs de langage ne complètent pas l'index, et le plan du fichier vient
   toujours de tree-sitter.
 - Serveurs de langage : CodeLens, références, occurrences surlignées et choix entre plusieurs
@@ -788,7 +787,6 @@ puis `IDEUH_UPDATE_PUBKEY="$(cat /tmp/essai/cle.pub)"` à la place de la clé de
 - Médias : pas de lecture vidéo, audio ou PDF dans la fenêtre (l'application du système les ouvre).
 - Panneau de nœud : suivi en direct de l'agent, anciens messages de la conversation,
   et « Suivre la tâche » (l'onglet Fichiers en montre le diff, pas l'historique).
-- Mises à jour : la recherche n'est pas lancée, elle proposerait les versions Tauri.
 - Fermeture : une sortie imposée par le système (arrêt de session, signal, « Quitter » du Dock) ne
   passe pas par la fenêtre et n'est pas protégée.
 - Dialogue d'enregistrement : gpui ne permet ni titre ni filtre par type de fichier.

@@ -356,16 +356,48 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
+; Remplace l'exécutable installé par la copie complète. L'ancien est mis de côté jusqu'à la réussite,
+; puis supprimé ; en cas d'échec, il reprend sa place. Aucun fichier temporaire ne reste.
+Function ReplaceMainBinary
+  Delete "$INSTDIR\${MAINBINARY}.old"
+  ClearErrors
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARY}"
+    Rename "$INSTDIR\${MAINBINARY}" "$INSTDIR\${MAINBINARY}.old"
+    ${If} ${Errors}
+      Delete "$INSTDIR\${MAINBINARY}.new"
+      SetErrorLevel 1
+      Abort "$(copyFailed)"
+    ${EndIf}
+  ${EndIf}
+
+  ClearErrors
+  Rename "$INSTDIR\${MAINBINARY}.new" "$INSTDIR\${MAINBINARY}"
+  ${If} ${Errors}
+    ${If} ${FileExists} "$INSTDIR\${MAINBINARY}.old"
+      Rename "$INSTDIR\${MAINBINARY}.old" "$INSTDIR\${MAINBINARY}"
+    ${EndIf}
+    Delete "$INSTDIR\${MAINBINARY}.new"
+    SetErrorLevel 1
+    Abort "$(copyFailed)"
+  ${EndIf}
+
+  Delete "$INSTDIR\${MAINBINARY}.old"
+FunctionEnd
+
 Section Install
   Call EnsureClosed
   SetOutPath $INSTDIR
 
+  ; Extraction sous un nom temporaire : l'exécutable installé n'est pas touché tant que la copie
+  ; n'est pas complète.
   ClearErrors
-  File "/oname=${MAINBINARY}" "${EXE}"
+  File "/oname=${MAINBINARY}.new" "${EXE}"
   ${If} ${Errors}
+    Delete "$INSTDIR\${MAINBINARY}.new"
     SetErrorLevel 1
     Abort "$(copyFailed)"
   ${EndIf}
+  Call ReplaceMainBinary
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${MANUPRODUCTKEY}" "" $INSTDIR

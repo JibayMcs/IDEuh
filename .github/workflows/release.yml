@@ -133,7 +133,14 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" "release/IDEuh-${{ steps.version.outputs.version }}-x86_64.AppImage" --clobber
+        run: |
+          # Une release publiée ne se modifie plus : --clobber remplacerait un fichier sous un .sig
+          # qui ne lui correspond plus (relancer ce job seul, après publication, casserait la mise à jour).
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true || {
+            echo "::error::$GITHUB_REF_NAME n'est plus un brouillon : rien n'est envoyé"
+            exit 1
+          }
+          gh release upload "$GITHUB_REF_NAME" "release/IDEuh-${{ steps.version.outputs.version }}-x86_64.AppImage" --clobber
 
   # Installateur Windows (NSIS, par utilisateur, sans droits d'administrateur), construit en
   # parallèle de l'AppImage.
@@ -191,7 +198,13 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" "release/IDEuh-${{ steps.version.outputs.version }}-x64-setup.exe" --clobber
+        run: |
+          # Même contrôle que pour l'AppImage : jamais de --clobber sur une release publiée.
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true || {
+            echo "::error::$GITHUB_REF_NAME n'est plus un brouillon : rien n'est envoyé"
+            exit 1
+          }
+          gh release upload "$GITHUB_REF_NAME" "release/IDEuh-${{ steps.version.outputs.version }}-x64-setup.exe" --clobber
 
   # Signature, empreintes, puis publication du brouillon. Seul ce job a la clé de signature :
   # aucune compilation (et donc aucun script de dépendance) n'y a accès.
@@ -257,6 +270,11 @@ jobs:
           for OUT in "release/$APPIMAGE" "release/$SETUP"; do
             SIGS+=("$OUT.sig")
           done
+          # Même contrôle que dans les jobs de construction : rien ne se remplace dans une release publiée.
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true || {
+            echo "::error::$GITHUB_REF_NAME n'est plus un brouillon : rien n'est envoyé"
+            exit 1
+          }
           gh release upload "$GITHUB_REF_NAME" "${SIGS[@]}" release/SHA256SUMS --clobber
           # Dernier contrôle : les cinq fichiers sont dans le brouillon, entièrement envoyés.
           gh release view "$GITHUB_REF_NAME" --json assets \

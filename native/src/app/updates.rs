@@ -27,7 +27,9 @@ pub fn config() -> UpdateConfig {
         current_version: env!("CARGO_PKG_VERSION").into(),
         endpoints: vec![ENDPOINT.into()],
         pubkey: PUBKEY.into(),
-        require_signed_version: false,
+        // La réponse du serveur n'est pas signée : seule la signature dit la version. Toute release
+        // native en porte une (scripts/sign-release.sh), donc une signature sans version est refusée.
+        require_signed_version: true,
     }
 }
 
@@ -213,6 +215,31 @@ mod tests {
         let tauri: Value =
             serde_json::from_str(include_str!("../../../src-tauri/tauri.conf.json")).unwrap();
         assert_eq!(tauri["version"], config().current_version.as_str());
+    }
+
+    /// Vecteurs signés par une clé de test (la clé de production n'est pas disponible ici) pour le
+    /// contenu `contenu de test` : une signature sans `version:`, puis une avec `version:0.4.38`.
+    /// Signatures minisign déterministes, générées une fois par le cœur (`crates/ideuh-core`).
+    const CLE_DE_TEST: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkKUldSc3lrdGI3Y0Z2ZXlsa2dpdWF1cnRKY0NIYWE3K2VRSmdqMUtDaEtOUVVLdVh0Lzh2QTJiZ2IK";
+    const SANS_VERSION: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBkZSB0ZXN0ClJXUnN5a3RiN2NGdmUwbzVVZ0pmWktvczQ2dTk2YXF0K0lqUlNkdS9CemNZRHpVbjBZZnJDNHFXYkVYcUlHMmVpVGlGWFJMM1R4WU1JQnFxQUlRdkpqUlNOZU9IU2oyUlZnYz0KdHJ1c3RlZCBjb21tZW50OiB0aW1lc3RhbXA6MAlmaWxlOnRlc3QKejFYTjFtWFFHWkNsZitpNGRubVlzeUY2THNxWXhXWEJCaXdhQmxuMVlNQmpleHhLR2Jsd3NXZmRDSVAzSEtMeWc0TVIyY1ByWkw1QzA0MjJPbEhlQXc9PQo=";
+    const AVEC_VERSION: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBkZSB0ZXN0ClJXUnN5a3RiN2NGdmUwbzVVZ0pmWktvczQ2dTk2YXF0K0lqUlNkdS9CemNZRHpVbjBZZnJDNHFXYkVYcUlHMmVpVGlGWFJMM1R4WU1JQnFxQUlRdkpqUlNOZU9IU2oyUlZnYz0KdHJ1c3RlZCBjb21tZW50OiB0aW1lc3RhbXA6MAlmaWxlOnRlc3QJdmVyc2lvbjowLjQuMzgKem4zUCtDbGFnM2t3OUFpM3lkSWEyVytjclpxOTYvTXY4TFkyMU1pTjR5SDNmVThuYzVSTVRMUGloS0tHeXVqcllYUmJHcy9HdDYzdVFhSEdLdG9nQ3c9PQo=";
+
+    /// La configuration native refuse une signature valide qui ne dit pas de version : la réponse du
+    /// serveur n'étant pas signée, sans cela un ancien fichier signé pourrait être annoncé comme
+    /// plus récent.
+    #[test]
+    fn the_native_configuration_refuses_a_signature_without_version() {
+        let mut config = config();
+        assert!(config.require_signed_version);
+        // Seule la clé change : le reste de la configuration est celui de l'application.
+        config.pubkey = CLE_DE_TEST.into();
+        let data = b"contenu de test";
+        assert!(updater::check_signature(&config, data, SANS_VERSION, "0.4.38").is_err());
+        assert!(updater::check_signature(&config, data, AVEC_VERSION, "0.4.38").is_ok());
+        assert!(updater::check_signature(&config, data, AVEC_VERSION, "0.4.39").is_err());
+        // Même signature, configuration qui ne l'exige pas : c'est bien ce réglage qui la refuse.
+        config.require_signed_version = false;
+        assert!(updater::check_signature(&config, data, SANS_VERSION, "0.4.38").is_ok());
     }
 
     #[test]
