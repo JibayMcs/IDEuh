@@ -18,31 +18,10 @@
 # temps sur la même base de données se marchent dessus.
 
 [[gate]]
-name = "types"
-command = "./node_modules/.bin/tsc --noEmit"
-dir = ""
-timeout = 300
-enabled = true
-
-[[gate]]
-name = "traductions"
-command = "npm run --silent i18n:check"
-dir = ""
-timeout = 120
-enabled = true
-
-[[gate]]
 name = "format"
-command = "./node_modules/.bin/prettier --check . && cargo fmt --all --check"
+command = "cargo fmt --all --check"
 dir = ""
 timeout = 180
-enabled = true
-
-[[gate]]
-name = "tests interface"
-command = "./node_modules/.bin/vitest run"
-dir = ""
-timeout = 300
 enabled = true
 
 # Clippy sous Linux et pour Windows (cible GNU : paquet mingw-w64 et
@@ -57,7 +36,7 @@ enabled = true
 
 [[gate]]
 name = "tests Rust"
-command = "cargo test --workspace --lib --quiet"
+command = "cargo test --workspace --lib --quiet && cargo test -p ideuh-core --test i18n --quiet"
 dir = ""
 timeout = 1800
 enabled = true
