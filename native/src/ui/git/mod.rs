@@ -40,6 +40,7 @@ use smol::lock::Mutex;
 
 use self::focus::TaskTree;
 use super::graph::flatten;
+use super::graph::pages::PageShown;
 use super::i18n::{lang, t, t_count};
 use crate::app::{Status, Workspace};
 
@@ -47,6 +48,8 @@ actions!(ideuh_git, [CloseForm]);
 
 /// Contexte d'un nom à saisir (branche, tag) : Échap l'abandonne, sans fermer ce qui l'entoure.
 const FORM_CONTEXT: &str = "IdeuhGitForm";
+/// Contexte du message de commit : le raccourci par défaut de « Commit et push » n'est écouté que là.
+pub const MESSAGE_CONTEXT: &str = "IdeuhCommitMessage";
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", CloseForm, Some(FORM_CONTEXT))]);
@@ -113,8 +116,11 @@ pub struct GitProject {
     applied: u64,
     fetched: Instant,
     last_fetch: Option<LastFetch>,
+    /// Clé de la page affichée au centre, et fichier que montre celle des conflits.
+    page: Option<String>,
+    resolving: Option<String>,
     _background: Task<()>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 /// Ce qu'une lecture rapporte.
@@ -183,6 +189,10 @@ impl GitProject {
                     this.schedule_refresh(cx);
                 }
             }),
+            cx.subscribe(&workspace, |this, _, shown: &PageShown, cx| {
+                this.page = shown.0.clone();
+                cx.notify();
+            }),
         ];
         let background = cx.spawn(async move |this, cx| {
             loop {
@@ -214,6 +224,8 @@ impl GitProject {
             applied: 0,
             fetched: Instant::now(),
             last_fetch: None,
+            page: None,
+            resolving: None,
             _background: background,
             _subscriptions: subscriptions,
         };
@@ -290,6 +302,22 @@ impl GitProject {
 
     pub fn last_fetch(&self) -> Option<&LastFetch> {
         self.last_fetch.as_ref()
+    }
+
+    /// Fichier modifié que montre l'onglet affiché (diff, conflit) : sa ligne est repérée.
+    pub fn viewed(&self) -> Option<&str> {
+        match self.page.as_deref()? {
+            conflicts::KEY => self.resolving.as_deref(),
+            key => key.strip_prefix(diff::WORKING),
+        }
+    }
+
+    /// La page des conflits montre ce fichier ; `None` : elle est fermée.
+    fn resolve_in_page(&mut self, path: Option<&str>, cx: &mut Context<Self>) {
+        if self.resolving.as_deref() != path {
+            self.resolving = path.map(String::from);
+            cx.notify();
+        }
     }
 
     pub fn workspace(&self) -> &Entity<Workspace> {

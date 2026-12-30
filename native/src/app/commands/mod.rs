@@ -15,6 +15,7 @@ use ideuh_core::settings::{AnalysisMode, Theme};
 
 use crate::app::Workspace;
 use crate::ui::commands::*;
+use crate::ui::git::MESSAGE_CONTEXT;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::workspace::View as Panel;
 
@@ -63,6 +64,12 @@ impl Command {
         (self.action)()
     }
 
+    /// Contexte hors duquel ses combinaisons par défaut ne sont pas écoutées ; celles que
+    /// l'utilisateur choisit le sont partout.
+    pub fn scope(&self) -> Option<&'static str> {
+        (self.id == "git.commitAndPush").then_some(MESSAGE_CONTEXT)
+    }
+
     /// Titre traduit. La palette en montre un plus précis pour les commandes qui dépendent de
     /// l'état (`ui/palette/offer.rs`).
     pub fn label(&self) -> SharedString {
@@ -90,7 +97,7 @@ macro_rules! commands {
 #[rustfmt::skip]
 pub static COMMANDS: &[Command] = commands![
     "view.files", "prefs.keys.cmd.view.files", View, ToggleFiles, true, ["Alt+1"];
-    "view.claude", "prefs.keys.cmd.view.claude", View, ToggleClaude, true, ["Alt+2"];
+    "view.claude", "native.frame.viewConversations", View, ToggleClaude, true, ["Alt+2"];
     "view.terminal", "prefs.keys.cmd.view.terminal", View, ToggleTerminal, true, ["Alt+3", "Alt+F12"];
     "claude.new", "prefs.keys.cmd.claude.new", Claude, NewConversation, true, ["Ctrl+Shift+N"];
     // Écoutée par l'éditeur, sur un texte affiché. La version Tauri la laisse à Monaco.
@@ -141,6 +148,10 @@ pub static COMMANDS: &[Command] = commands![
     "run.edit", "run.edit", Debug, EditRunConfigs, false, [];
     // Propre au natif, sans raccourci par défaut : la version Tauri n'en a pas.
     "tab.new", "native.tab.new", File, NewTab, false, [];
+    // Écoutées quand il y a plus d'un onglet de projet. Dans un terminal, ces touches sont à son
+    // programme (les onglets de Vim).
+    "tab.next", "native.tab.next", File, NextProject, false, ["Ctrl+PageDown"];
+    "tab.previous", "native.tab.previous", File, PreviousProject, false, ["Ctrl+PageUp"];
     // Passe par la fermeture protégée. Ctrl+Q seul appartient aux programmes des terminaux.
     "app.quit", "native.close.quit", File, Quit, true,
         [if cfg!(target_os = "macos") { "Meta+Q" } else { "Ctrl+Shift+Q" }];
@@ -155,7 +166,8 @@ pub static COMMANDS: &[Command] = commands![
     "claude.bypass", "native.bypass.toggle", Claude, ToggleBypass, true, [];
     "git.commit", "palette.cmd.commit", Git, FocusCommit, true, [];
     "git.generateMessage", "palette.cmd.generateMessage", Git, GenerateCommitMessage, true, [];
-    "git.commitAndPush", "palette.cmd.commitAndPush", Git, CommitAndPush, true, [];
+    "git.commitAndPush", "palette.cmd.commitAndPush", Git, CommitAndPush, true,
+        [if cfg!(target_os = "macos") { "Shift+Meta+Enter" } else { "Ctrl+Shift+Enter" }];
     "git.push", "git.branchMenu.push", Git, GitPush, true, [];
     "git.pull", "git.branchMenu.pull", Git, GitPull, true, [];
     "git.fetch", "git.branchMenu.fetch", Git, GitFetch, true, [];
@@ -172,7 +184,7 @@ pub static COMMANDS: &[Command] = commands![
     "view.changes.hide", "palette.cmd.hideView" {view: "common.views.changes"}, View, HideView(Panel::Changes), true, [];
     "view.history.hide", "palette.cmd.hideView" {view: "common.views.history"}, View, HideView(Panel::History), true, [];
     "view.tasks.hide", "palette.cmd.hideView" {view: "common.views.tasks"}, View, HideView(Panel::Tasks), true, [];
-    "view.claude.hide", "palette.cmd.hideView" {view: "common.views.claude"}, View, HideView(Panel::Claude), true, [];
+    "view.claude.hide", "palette.cmd.hideView" {view: "claude.conversations.title"}, View, HideView(Panel::Claude), true, [];
     "view.terminal.hide", "palette.cmd.hideView" {view: "common.views.terminal"}, View, HideView(Panel::Terminal), true, [];
     "view.problems.hide", "palette.cmd.hideView" {view: "common.views.problems"}, View, HideView(Panel::Problems), true, [];
     "view.debug.hide", "palette.cmd.hideView" {view: "common.views.debug"}, View, HideView(Panel::Debug), true, [];
@@ -181,15 +193,26 @@ pub static COMMANDS: &[Command] = commands![
     "layout.left", "palette.cmd.toggleLeft", View, ToggleLeft, true, [];
     "layout.bottom", "palette.cmd.toggleBottom", View, ToggleBottom, true, [];
     "layout.right", "palette.cmd.toggleRight", View, ToggleRight, true, [];
+    // Propre au natif : le centre n'a pas de barre du dock, donc pas son bouton.
+    "layout.zoomCenter", "native.frame.zoomCenter", View, ZoomCenter, true, [];
     "theme.dark", "palette.cmd.theme" {theme: "palette.theme.dark"}, View, SetTheme(Theme::Dark), true, [];
     "theme.light", "palette.cmd.theme" {theme: "palette.theme.light"}, View, SetTheme(Theme::Light), true, [];
     "theme.system", "palette.cmd.theme" {theme: "palette.theme.system"}, View, SetTheme(Theme::System), true, [];
+    // Propres au natif, sans raccourci par défaut : la barre d'activité et la barre de titre.
+    "theme.toggle", "native.frame.toggleTheme", View, ToggleTheme, true, [];
+    "app.home", "native.frame.home", View, ShowHome, true, [];
+    "app.help", "native.frame.help", View, ShowHelp, true, [];
     "analysis.start", "native.lsp.start", Analysis, StartAnalysis, false, [];
     "analysis.sleepAll", "palette.cmd.sleepAll", Analysis, SleepServers, true, [];
     "analysis.onDemand", "palette.cmd.analysisMode" {mode: "palette.analysisMode.on-demand"}, Analysis, SetAnalysisMode(AnalysisMode::OnDemand), true, [];
     "analysis.auto", "palette.cmd.analysisMode" {mode: "palette.analysisMode.auto"}, Analysis, SetAnalysisMode(AnalysisMode::Auto), true, [];
     "analysis.off", "palette.cmd.analysisMode" {mode: "palette.analysisMode.off"}, Analysis, SetAnalysisMode(AnalysisMode::Off), true, [];
 ];
+
+/// La commande de cet identifiant.
+pub fn find(id: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|command| command.id == id)
+}
 
 /// Fichier à montrer dans l'éditeur, demandé par Ctrl+P ou la recherche : émis par le
 /// [`Workspace`] du projet, auquel la vue de l'éditeur s'abonne.
@@ -248,6 +271,13 @@ mod tests {
     fn identifiers_are_unique() {
         let ids: HashSet<_> = COMMANDS.iter().map(|c| c.id).collect();
         assert_eq!(ids.len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn project_tabs_leave_their_keys_to_the_terminal() {
+        for id in ["tab.next", "tab.previous"] {
+            assert!(!find(id).unwrap().terminal, "{id}");
+        }
     }
 
     #[test]

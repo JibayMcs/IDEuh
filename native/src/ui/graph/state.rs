@@ -21,13 +21,12 @@ use ideuh_core::media::MediaItem;
 use ideuh_core::orchestrator::{
     Graph, GraphNode, GraphStatus, Landing, NodeKind, NodeState, NodeWarning, Planned,
 };
-use serde::{Deserialize, Serialize};
 
+pub use super::camera::{At, Camera};
+use super::camera::{FIT_MIN, TITLE_SIZE, ZOOM_MAX, read_zoom, readable_zoom, touches};
 use super::links::{self, Anchor, FileLink, Step, Zones};
 use super::view::{CardView, Look, SavedView};
 
-pub const ZOOM_MIN: f64 = 0.2;
-pub const ZOOM_MAX: f64 = 2.;
 /// Pas de la grille sur laquelle une carte déplacée s'aligne.
 const GRID: f64 = 8.;
 /// Déplacement, en pixels, au-delà duquel un appui sur une carte la déplace.
@@ -36,59 +35,30 @@ const DRAG_THRESHOLD: f64 = 3.;
 const LINK_REACH: f64 = 7.;
 /// Taille d'une carte dépliée, sans ses vignettes.
 pub const NODE_H_OPEN: f64 = 184.;
+/// Largeur de l'objectif et de la fusion : des repères, plus étroits qu'une tâche.
+const END_W: f64 = 132.;
 /// Tailles permises d'une carte, sans ses vignettes.
 const MIN_SIZE: At = (200., NODE_H);
 const MAX_SIZE: At = (640., 520.);
 /// Coin d'une carte qui la redimensionne.
 pub const GRIP: f64 = 12.;
-/// Chevron qui déplie une carte : distance au bord droit, au bord haut, et côté.
-pub const FOLD: (f64, f64, f64) = (22., 8., 13.);
+/// Chevron qui déplie une carte : distance au bord droit, au bas du corps, et côté.
+const FOLD: (f64, f64) = (24., 28.);
+pub const FOLD_SIDE: f64 = 13.;
 /// Hauteur de l'étiquette d'un lien de fichiers.
 pub const LABEL_H: f64 = 16.;
-/// Marge laissée autour du graphe par « Tout afficher ».
-const FIT_MARGIN: f64 = 40.;
 
 /// Hauteur que la bande de vignettes ajoute à une carte.
 pub const THUMBS_H: f64 = 48.;
 pub const THUMB_W: f64 = 50.;
 pub const THUMB_H: f64 = 38.;
-/// Sous ce zoom, les vignettes ne se distinguent plus : ni dessinées, ni cliquables.
-pub const MIN_THUMB_ZOOM: f64 = 0.35;
+/// Sous ce zoom, un titre ferait moins de 9 pixels : la carte n'est plus qu'une silhouette, avec
+/// l'icône de son état et son identifiant. Ses vignettes et ses outils ne se cliquent plus.
+pub const OVERVIEW_ZOOM: f64 = 0.7;
 /// Vignettes montrées sur une carte ; les suivantes sont comptées.
 pub const THUMBS: usize = 4;
 /// Rayon de la poignée d'où se tire un lien.
 pub const HANDLE_R: f64 = 6.;
-
-pub type At = (f64, f64);
-
-/// Position et zoom de la vue : écran = (x, y) + monde * zoom.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Camera {
-    pub x: f64,
-    pub y: f64,
-    pub zoom: f64,
-}
-
-impl Camera {
-    pub fn to_screen(self, (x, y): At) -> At {
-        (self.x + x * self.zoom, self.y + y * self.zoom)
-    }
-
-    pub fn to_world(self, (x, y): At) -> At {
-        ((x - self.x) / self.zoom, (y - self.y) / self.zoom)
-    }
-
-    /// Zoom qui laisse immobile le point `at` de l'écran.
-    fn zoomed(self, factor: f64, at: At) -> Self {
-        let zoom = (self.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
-        let (x, y) = self.to_world(at);
-        Self {
-            x: at.0 - x * zoom,
-            y: at.1 - y * zoom,
-            zoom,
-        }
-    }
-}
 
 /// Lien entre deux cartes, prêt à dessiner (coordonnées du monde).
 #[derive(Debug, Clone, PartialEq)]
@@ -245,6 +215,26 @@ pub fn is_end(id: &str) -> bool {
     id == OBJECTIVE || id == MERGE
 }
 
+/// Taille permise d'une carte, sans ses vignettes.
+fn allowed(id: &str, (w, h): At) -> At {
+    let least = if is_end(id) { END_W } else { MIN_SIZE.0 };
+    (w.clamp(least, MAX_SIZE.0), h.clamp(MIN_SIZE.1, MAX_SIZE.1))
+}
+
+fn rect(card: &CardBox) -> Rect {
+    Rect {
+        x1: card.x,
+        y1: card.y,
+        x2: card.x + card.w,
+        y2: card.y + card.h,
+    }
+}
+
+/// Le nœud attend une décision de l'utilisateur.
+fn waits(state: NodeState) -> bool {
+    matches!(state, NodeState::Blocked | NodeState::Failed)
+}
+
 pub struct Board {
     graph: Graph,
     /// Rang de chaque nœud dans `graph.nodes`, reconstruit à chaque changement du graphe.
@@ -281,8 +271,12 @@ pub struct Board {
     layout: Layout,
     links: Vec<Link>,
     camera: Option<Camera>,
-    /// Taille du canevas, en pixels.
+    /// Taille du canevas, en pixels : la dernière qui n'était pas nulle.
     size: At,
+    /// Taille du texte de l'interface : elle donne le zoom de lecture.
+    text: f64,
+    /// Vue posée par « Lecture », et celle d'avant, où la redemander ramène.
+    back: Option<(Camera, Camera)>,
     selected: Vec<String>,
     selected_link: Option<(String, String)>,
     gesture: Option<Gesture>,
@@ -317,6 +311,8 @@ impl Board {
             links: Vec::new(),
             camera: None,
             size: (0., 0.),
+            text: TITLE_SIZE,
+            back: None,
             selected: Vec::new(),
             selected_link: None,
             gesture: None,
@@ -647,7 +643,7 @@ impl Board {
             merged: count(NodeState::counts_as_merged),
             total: self.server.len(),
             active: count(NodeState::is_active),
-            blocked: count(|s| matches!(s, NodeState::Blocked | NodeState::Failed)),
+            blocked: count(waits),
         }
     }
 
@@ -661,7 +657,8 @@ impl Board {
     pub fn body(&self, id: &str) -> At {
         let view = self.views.get(id).copied().unwrap_or_default();
         let h = if view.open { NODE_H_OPEN } else { NODE_H };
-        (view.w.unwrap_or(NODE_W), view.h.unwrap_or(h))
+        let w = if is_end(id) { END_W } else { NODE_W };
+        (view.w.unwrap_or(w), view.h.unwrap_or(h))
     }
 
     /// Hauteur d'une carte, vignettes comprises.
@@ -720,11 +717,19 @@ impl Board {
 
     /// Partie du monde visible dans le canevas.
     pub fn view(&self) -> Option<Rect> {
-        let camera = self.camera?;
-        Some(rect_between(
-            camera.to_world((0., 0.)),
-            camera.to_world(self.size),
-        ))
+        Some(self.camera?.view(self.size))
+    }
+
+    /// Coin haut gauche du chevron d'une carte.
+    pub fn fold_at(&self, card: &CardBox) -> At {
+        let (right, bottom) = FOLD;
+        let body = self.body(&card.id).1;
+        (card.x + card.w - right, card.y + body - bottom)
+    }
+
+    /// Carte sous le pointeur, quelle qu'en soit la partie.
+    pub fn card_at(&self, at: At) -> Option<String> {
+        self.hit(at).card()
     }
 
     /// Place d'une vignette dans une carte haute de `body` sans elles.
@@ -770,22 +775,23 @@ impl Board {
         let inside = |c: &&CardBox| x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h;
         if let Some(card) = cards.iter().rev().find(inside) {
             // Les vignettes pas dessinées ne se cliquent pas.
-            let small = camera.zoom < MIN_THUMB_ZOOM;
+            let small = camera.zoom < OVERVIEW_ZOOM;
             let shown = if small {
                 0
             } else {
                 self.thumbs_shown(&card.id, card.w)
             };
             let id = card.id.clone();
+            let fold = self.fold_at(card);
+            let on_fold = x >= fold.0 - 3. && (fold.1 - 5.0..=fold.1 + FOLD_SIDE + 3.).contains(&y);
             let (x, y) = (x - card.x, y - card.y);
-            let (right, top, side) = FOLD;
             if small {
                 return Hit::Card(id);
             }
             if x >= card.w - GRIP && y >= card.h - GRIP {
                 return Hit::Grip(id);
             }
-            if !is_end(&id) && x >= card.w - right - 3. && y >= top - 5. && y <= top + side + 3. {
+            if !is_end(&id) && on_fold {
                 return Hit::Fold(id);
             }
             let body = self.body(&id).1;
@@ -812,45 +818,148 @@ impl Board {
     // Vue
     // -----------------------------------------------------------------------
 
-    /// Taille du canevas ; la première cadre tout le graphe.
+    /// Taille du texte de l'interface, avant la première vue.
+    pub fn set_text_size(&mut self, text: f64) {
+        self.text = text;
+    }
+
+    /// Taille du canevas. La première donne la vue d'ouverture ; ensuite, le milieu du monde reste au
+    /// milieu, et une carte sélectionnée qu'on voyait ne sort pas de l'écran.
     pub fn resize(&mut self, size: At) {
-        self.size = size;
-        if size.0 <= 0. || size.1 <= 0. {
+        if size.0 <= 0. || size.1 <= 0. || (size == self.size && !self.restored) {
             return;
         }
+        let selected = self.selected.last().and_then(|id| self.rect_of(id));
+        let seen = selected.filter(|card| self.view().is_some_and(|view| touches(*card, view)));
+        let before = std::mem::replace(&mut self.size, size);
+        let restored = std::mem::take(&mut self.restored);
+        let Some(camera) = self.camera else {
+            self.open();
+            return;
+        };
+        // Sous un geste, rien ne bouge que ce qu'il déplace.
+        if self.gesture.is_some() {
+            return;
+        }
+        // Une vue enregistrée sans la taille de son canevas est reprise telle quelle.
+        if before.0 > 0. && before.1 > 0. {
+            self.camera = Some(camera.resized(before, size));
+            let both =
+                |(a, b): (Camera, Camera)| (a.resized(before, size), b.resized(before, size));
+            self.back = self.back.map(both);
+        }
+        if let Some(card) = seen {
+            self.camera = self.camera.map(|camera| camera.showing(card, size));
+        }
         // Une vue reprise d'un autre écran peut ne plus rien montrer.
-        let lost = std::mem::take(&mut self.restored) && !self.shows_a_card();
-        if self.camera.is_none() || lost {
-            self.frame();
+        if restored && !self.shows_a_card() {
+            self.open();
         }
     }
 
     fn shows_a_card(&self) -> bool {
-        self.view().is_some_and(|view| {
-            let mut cards = self.cards.iter();
-            cards.any(|c| {
-                c.x < view.x2 && c.x + c.w > view.x1 && c.y < view.y2 && c.y + c.h > view.y1
-            })
-        })
+        let shown = |view: Rect| self.cards.iter().any(|card| touches(rect(card), view));
+        self.view().is_some_and(shown)
+    }
+
+    fn rect_of(&self, id: &str) -> Option<Rect> {
+        self.cards.iter().find(|card| card.id == id).map(rect)
+    }
+
+    /// Cadre de tout le graphe.
+    fn world(&self) -> Rect {
+        let layout = &self.layout;
+        Rect {
+            x1: layout.min_x,
+            y1: layout.min_y,
+            x2: layout.min_x + layout.width,
+            y2: layout.min_y + layout.height,
+        }
+    }
+
+    /// Ce qu'il faut lire d'abord : la sélection, sinon la première décision, sinon le premier nœud
+    /// au travail, sinon le début du graphe. « Premier » dans le sens des dépendances.
+    fn important(&self) -> &str {
+        if let Some(id) = self.selected.last() {
+            return id;
+        }
+        let first = |check: fn(NodeState) -> bool| {
+            let nodes = self.graph.nodes.iter().filter(|n| check(n.state));
+            nodes.min_by_key(|n| self.layout.nodes.get(&n.id).map_or(usize::MAX, |p| p.layer))
+        };
+        let found = first(waits).or_else(|| first(NodeState::is_active));
+        found.map_or(OBJECTIVE, |node| &node.id)
+    }
+
+    /// Première vue : elle n'est pas un choix de l'utilisateur, et ne s'enregistre pas.
+    fn open(&mut self) {
+        let world = self.world();
+        let target = self.rect_of(self.important()).unwrap_or(world);
+        self.camera = Some(Camera::opening(target, world, self.size, self.text));
     }
 
     /// « Tout afficher ».
     pub fn fit(&mut self) {
-        self.frame();
+        self.camera = Some(Camera::overall(self.world(), self.size, 1.));
         self.view_revision += 1;
     }
 
-    fn frame(&mut self) {
-        let layout = &self.layout;
-        let (width, height) = (layout.width.max(1.), layout.height.max(1.));
-        let zoom = ((self.size.0 - 2. * FIT_MARGIN) / width)
-            .min((self.size.1 - 2. * FIT_MARGIN) / height)
-            .clamp(ZOOM_MIN, 1.);
-        self.camera = Some(Camera {
-            x: self.size.0 / 2. - (layout.min_x + width / 2.) * zoom,
-            y: self.size.1 / 2. - (layout.min_y + height / 2.) * zoom,
-            zoom,
-        });
+    /// Les cartes sont à la taille de lecture.
+    pub fn is_reading(&self) -> bool {
+        let read = read_zoom(self.text);
+        self.camera.is_some_and(|c| (c.zoom - read).abs() < 0.005)
+    }
+
+    /// « Lecture » : la taille de lecture, autour de ce qu'il faut lire d'abord. Redemandée sans
+    /// avoir bougé depuis, elle ramène à la vue d'avant.
+    pub fn read(&mut self) {
+        let Some(camera) = self.camera else { return };
+        self.view_revision += 1;
+        if let Some((reading, before)) = self.back.take()
+            && reading == camera
+        {
+            self.camera = Some(before);
+            return;
+        }
+        let world = self.world();
+        let target = self.rect_of(self.important()).unwrap_or(world);
+        let reading = Camera::around(target, world, self.size, read_zoom(self.text));
+        if reading != camera {
+            self.back = Some((reading, camera));
+            self.camera = Some(reading);
+        }
+    }
+
+    /// Sélectionne un nœud et le met au milieu, à une taille où il se lit.
+    pub fn read_node(&mut self, id: &str) {
+        self.select(vec![id.to_string()]);
+        if let (Some(camera), Some(card)) = (self.camera, self.rect_of(id)) {
+            let zoom = if camera.zoom < readable_zoom(self.text) {
+                read_zoom(self.text)
+            } else {
+                camera.zoom
+            };
+            self.camera = Some(Camera::around(card, self.world(), self.size, zoom));
+            self.view_revision += 1;
+        }
+    }
+
+    /// Sélectionne un nœud et ne bouge que ce qu'il faut pour le montrer, au même zoom.
+    pub fn walk_to(&mut self, id: &str) {
+        self.select(vec![id.to_string()]);
+        if let (Some(camera), Some(card)) = (self.camera, self.rect_of(id)) {
+            let shown = camera.showing(card, self.size);
+            if shown != camera {
+                self.camera = Some(shown);
+                self.view_revision += 1;
+            }
+        }
+    }
+
+    /// Un cran de zoom, autour du milieu du canevas.
+    pub fn zoom_step(&mut self, more: bool) {
+        self.camera = self.camera.map(|camera| camera.stepped(more, self.size));
+        self.view_revision += 1;
     }
 
     pub fn center_on(&mut self, id: &str) {
@@ -887,6 +996,7 @@ impl Board {
         SavedView {
             created_at: self.graph.created_at,
             camera: self.camera,
+            size: self.camera.map(|_| self.size),
             look: self.look,
             cards: cards.map(|(id, view)| (id.clone(), *view)).collect(),
         }
@@ -899,14 +1009,15 @@ impl Board {
         }
         self.look = saved.look;
         self.views = saved.cards;
-        for view in self.views.values_mut() {
-            view.w = view.w.map(|w| w.clamp(MIN_SIZE.0, MAX_SIZE.0));
-            view.h = view.h.map(|h| h.clamp(MIN_SIZE.1, MAX_SIZE.1));
+        for (id, view) in &mut self.views {
+            view.w = view.w.map(|w| allowed(id, (w, 0.)).0);
+            view.h = view.h.map(|h| allowed(id, (0., h)).1);
         }
         self.camera = saved.camera.map(|camera| Camera {
-            zoom: camera.zoom.clamp(ZOOM_MIN, ZOOM_MAX),
+            zoom: camera.zoom.clamp(FIT_MIN, ZOOM_MAX),
             ..camera
         });
+        self.size = saved.size.unwrap_or_default();
         self.restored = self.camera.is_some();
         self.relayout();
     }
@@ -939,11 +1050,11 @@ impl Board {
     /// Donne leur taille à des cartes (sans les vignettes), bornée et alignée sur la grille.
     pub fn resize_cards(&mut self, sizes: impl IntoIterator<Item = (String, At)>) {
         for (id, (w, h)) in sizes {
+            let (w, h) = allowed(&id, (w, h));
             let view = self.views.entry(id).or_default();
             // Vers le haut : un contenu ajusté tient toujours.
             let snap = |v: f64| (v / GRID).ceil() * GRID;
-            view.w = Some(snap(w.clamp(MIN_SIZE.0, MAX_SIZE.0)));
-            view.h = Some(snap(h.clamp(MIN_SIZE.1, MAX_SIZE.1)));
+            (view.w, view.h) = (Some(snap(w)), Some(snap(h)));
         }
         self.view_revision += 1;
         self.relayout();
@@ -973,7 +1084,28 @@ impl Board {
             let list = self.media.entry(item.node_id.clone()).or_default();
             list.push(item);
         }
+        // Les vignettes agrandissent des cartes et en décalent d'autres : ce qu'on regarde reste sous
+        // les yeux.
+        let watched = self.watched();
         self.relayout();
+        let Some((id, before)) = watched.filter(|_| self.gesture.is_none()) else {
+            return;
+        };
+        if let (Some(camera), Some(after)) = (&mut self.camera, self.layout.nodes.get(&id)) {
+            camera.x += (before.0 - after.x) * camera.zoom;
+            camera.y += (before.1 - after.y) * camera.zoom;
+        }
+    }
+
+    /// Carte que l'on regarde (la sélection, sinon la plus proche du milieu) et sa place.
+    fn watched(&self) -> Option<(String, At)> {
+        let view = self.view()?;
+        let middle = ((view.x1 + view.x2) / 2., (view.y1 + view.y2) / 2.);
+        let away = |c: &CardBox| (c.x + c.w / 2. - middle.0).hypot(c.y + c.h / 2. - middle.1);
+        let shown = || self.cards.iter().filter(|c| touches(rect(c), view));
+        let selected = shown().find(|c| self.selected.last() == Some(&c.id));
+        let card = selected.or_else(|| shown().min_by(|a, b| away(a).total_cmp(&away(b))))?;
+        Some((card.id.clone(), (card.x, card.y)))
     }
 
     // -----------------------------------------------------------------------
@@ -1095,9 +1227,9 @@ impl Board {
                     return false;
                 }
                 let (w, h) = (start.0 + dx / camera.zoom, start.1 + dy / camera.zoom);
+                let (w, h) = allowed(id, (w, h));
                 let view = self.views.entry(id.clone()).or_default();
-                view.w = Some(w.clamp(MIN_SIZE.0, MAX_SIZE.0));
-                view.h = Some(h.clamp(MIN_SIZE.1, MAX_SIZE.1));
+                (view.w, view.h) = (Some(w), Some(h));
                 // Les autres cartes ne se rangent qu'au relâchement.
                 self.relink();
                 self.recard();

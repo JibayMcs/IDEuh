@@ -126,10 +126,15 @@ impl ChangesView {
         matches!(self.git.read(cx).busy(), Some(GitOp::Commit | GitOp::Amend))
     }
 
-    /// Pourquoi l'état du dépôt empêche tout commit ; affiché au-dessus des boutons.
+    /// Pourquoi l'état du dépôt empêche tout commit ; affiché à côté des boutons.
     pub(super) fn blocked(&self, cx: &Context<Self>) -> Option<Refusal> {
         let draft = self.draft.as_ref()?;
         draft.can_commit(self.git.read(cx).status()).err()
+    }
+
+    /// Ouvre la page qui explique ce qui bloque le commit.
+    pub fn explain(&mut self, cx: &mut Context<Self>) {
+        conflicts::explain(&self.git, &self.editor, cx);
     }
 
     pub(super) fn can_commit(&self, cx: &Context<Self>) -> bool {

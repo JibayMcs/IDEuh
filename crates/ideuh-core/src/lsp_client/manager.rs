@@ -312,10 +312,21 @@ impl LanguageServers {
 
     /// Langage dont l'installation est à proposer pour un document (bandeau de l'éditeur).
     pub fn offer_for(&self, editor_language: &str) -> Option<&'static Language> {
+        let language = self.missing_for(editor_language)?;
+        (!self.state().dismissed.contains(language.id)).then_some(language)
+    }
+
+    /// Langage d'un document dont aucun serveur n'est disponible, même après « Pas maintenant » :
+    /// rien ne l'analyse.
+    pub fn missing_for(&self, editor_language: &str) -> Option<&'static Language> {
         let language = language_for(editor_language)?;
-        let state = self.state();
-        let refused = state.available.contains(language.id) || state.dismissed.contains(language.id);
-        (!refused && self.0.backend.analysis().mode != AnalysisMode::Off).then_some(language)
+        let available = self.state().available.contains(language.id);
+        (!available && self.0.backend.analysis().mode != AnalysisMode::Off).then_some(language)
+    }
+
+    /// Propose à nouveau un langage écarté par « Pas maintenant ». N'installe rien.
+    pub fn restore_offer(&self, id: &str) {
+        self.state().dismissed.remove(id);
     }
 
     /// « Pas maintenant » : ne plus proposer ce langage jusqu'à la fermeture du projet.

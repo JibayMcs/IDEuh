@@ -21,7 +21,7 @@ use resvg::usvg::{self, ImageHrefResolver, ImageKind, Tree};
 
 use super::links::Step;
 use super::paint::{Colors, Fonts, LINE_HEIGHT};
-use super::scene::{Area, Item, Scene, Text, tile_icon};
+use super::scene::{Align, Area, Item, Scene, Text, tile_icon};
 use super::{GraphView, flatten, media};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::{Assets, IconName};
@@ -51,8 +51,8 @@ pub struct Picture {
     area: Area,
     scale: f64,
     background: Hsla,
-    /// Famille de la police de l'interface.
-    family: String,
+    /// Familles des polices de l'interface : ordinaire, chasse fixe.
+    families: (String, String),
 }
 
 /// Échelle de l'image d'un graphe de cette étendue, sur un écran de densité `density`.
@@ -88,7 +88,7 @@ impl Picture {
             area,
             scale: scale(area, f64::from(window.scale_factor())),
             background: scene.colors.bg,
-            family: fonts.family(window),
+            families: fonts.families(window),
         })
     }
 
@@ -99,10 +99,13 @@ impl Picture {
             Error::msg(reason.to_string())
         };
         let mut images = HashMap::new();
-        let svg = self.svg(&mut images);
         let mut fonts = usvg::fontdb::Database::new();
         fonts.load_system_fonts();
-        let family = family(&self.family, &fonts);
+        let (plain, mono) = &self.families;
+        let family = family(plain, &fonts);
+        // Sans la police à chasse fixe, celle de l'interface.
+        let mono = Some(mono).filter(|name| known(name, &fonts));
+        let svg = self.svg(mono.map_or(&family, |mono| mono), &mut images);
         // Ce que gpui prendrait pour un caractère absent de sa police est choisi par usvg.
         let options = usvg::Options {
             font_family: family,
@@ -124,7 +127,7 @@ impl Picture {
         pixels.encode_png().map_err(|e| failed(&e.to_string()))
     }
 
-    fn svg(&self, images: &mut HashMap<String, Arc<Vec<u8>>>) -> String {
+    fn svg(&self, mono: &str, images: &mut HashMap<String, Arc<Vec<u8>>>) -> String {
         let Area { x, y, w, h } = self.area;
         let (width, height) = ((w * self.scale).ceil(), (h * self.scale).ceil());
         let mut out = format!(
@@ -136,12 +139,17 @@ impl Picture {
         for (rank, piece) in self.pieces.iter().enumerate() {
             match piece {
                 Piece::Item(item) => draw(item, rank, images, &mut out),
-                Piece::Line(line) => write_text(line, &mut out),
+                Piece::Line(line) => write_text(line, mono, &mut out),
             }
         }
         out.push_str("</svg>");
         out
     }
+}
+
+fn known(name: &str, fonts: &usvg::fontdb::Database) -> bool {
+    let mut families = fonts.faces().flat_map(|face| &face.families);
+    families.any(|(family, _)| family.eq_ignore_ascii_case(name))
 }
 
 /// La famille demandée si le système l'a, sinon une police d'interface courante, sinon la première.
@@ -155,12 +163,8 @@ fn family(wanted: &str, fonts: &usvg::fontdb::Database) -> String {
         "Liberation Sans",
         "Arial",
     ];
-    let known = |name: &str| {
-        let mut families = fonts.faces().flat_map(|face| &face.families);
-        families.any(|(family, _)| family.eq_ignore_ascii_case(name))
-    };
     let mut names = std::iter::once(wanted).chain(USUAL);
-    let found = names.find(|name| known(name)).map(str::to_string);
+    let found = names.find(|name| known(name, fonts)).map(str::to_string);
     let first = || {
         let face = fonts.faces().next()?;
         face.families.first().map(|(family, _)| family.clone())
@@ -212,25 +216,31 @@ fn path(steps: &[Step]) -> String {
     out
 }
 
-fn write_text(line: &Line, out: &mut String) {
+fn write_text(line: &Line, family: &str, out: &mut String) {
     let Text {
         content,
         at,
         width,
         size,
         bold,
+        mono,
         color,
-        right,
+        align,
     } = &line.text;
-    let (x, anchor) = if *right {
-        (at.0 + width, "end")
+    let (x, anchor) = match align {
+        Align::Left => (at.0, "start"),
+        Align::Center => (at.0 + width / 2., "middle"),
+        Align::Right => (at.0 + width, "end"),
+    };
+    let family = if *mono {
+        format!("font-family=\"'{}'\" ", escape(&family.replace('\'', "")))
     } else {
-        (at.0, "start")
+        String::new()
     };
     let _ = write!(
         out,
         "<text x=\"{x}\" y=\"{}\" font-size=\"{size}\" font-weight=\"{}\" \
-         text-anchor=\"{anchor}\" {}>{}</text>",
+         text-anchor=\"{anchor}\" {family}{}>{}</text>",
         line.baseline,
         if *bold { 600 } else { 400 },
         paint("fill", *color),
@@ -294,26 +304,6 @@ fn draw(item: &Item, rank: usize, images: &mut HashMap<String, Arc<Vec<u8>>>, ou
                     paint("stroke", border.color)
                 );
             }
-        }
-        Item::Edge {
-            area,
-            radius,
-            width,
-            color,
-        } => {
-            // La carte arrondie, coupée à `width` de son bord gauche.
-            let Area { x, y, h, .. } = *area;
-            let (r, right, bottom) = (*radius, x + width, y + h);
-            let top = r - (r * r - (r - width).powi(2)).max(0.).sqrt();
-            let _ = write!(
-                out,
-                "<path d=\"M{right} {} A{r} {r} 0 0 0 {x} {} V{} A{r} {r} 0 0 0 {right} {} Z\" {}/>",
-                y + top,
-                y + r,
-                bottom - r,
-                bottom - top,
-                paint("fill", *color)
-            );
         }
         Item::Stroke {
             steps,
@@ -460,6 +450,7 @@ impl GraphView {
             colors: &colors,
             zoom: 1.,
             visible: None,
+            hovered: None,
         };
         Picture::new(&scene, &Fonts::new(cx), window)
     }
@@ -517,7 +508,7 @@ mod tests {
             area: Area::new(-10., -10., 120., 60.),
             scale: 2.,
             background: gpui::black(),
-            family: String::new(),
+            families: Default::default(),
         }
     }
 
@@ -545,12 +536,6 @@ mod tests {
                     color: gpui::green(),
                     dashed: false,
                 }),
-            }),
-            Piece::Item(Item::Edge {
-                area,
-                radius: 6.,
-                width: 3.,
-                color: gpui::red(),
             }),
             Piece::Item(Item::Stroke {
                 steps: vec![Step::Move((50., 20.)), Step::Line((60., 20.))],
@@ -585,7 +570,6 @@ mod tests {
             Rgba::from(gpui::green()).into_bytes(),
             "bordure"
         );
-        assert_eq!(at(1., 20.), [255, 0, 0, 255], "liseré");
         assert_eq!(at(0.2, 0.2), [0, 0, 0, 255], "coin arrondi");
         assert_eq!(at(55., 20.), [255, 0, 0, 255], "lien");
         assert_eq!(at(67., 12.), [255; 4], "icône");
@@ -612,14 +596,24 @@ mod tests {
             width: 100.,
             size: 13.,
             bold: true,
+            mono: false,
             color: gpui::white(),
-            right: false,
+            align: Align::Left,
         };
-        let line = Line {
-            text,
-            baseline: 12.,
+        let line = |mono, align| {
+            let text = Text {
+                mono,
+                align,
+                ..text.clone()
+            };
+            Piece::Line(Line {
+                text,
+                baseline: 12.,
+            })
         };
-        assert_eq!(pixels(&picture(vec![Piece::Line(line)])).width(), 240);
+        let lines = [Align::Left, Align::Center, Align::Right].map(|align| line(true, align));
+        let lines = lines.into_iter().chain([line(false, Align::Left)]);
+        assert_eq!(pixels(&picture(lines.collect())).width(), 240);
     }
 
     #[test]

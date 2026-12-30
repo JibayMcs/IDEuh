@@ -5,46 +5,26 @@ use std::collections::HashMap;
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, FillOptions, FillRule, Font, FontWeight, Hsla,
-    PathBuilder, PathStyle, Pixels, Point, Rgba, ShapedLine, SharedString, TextAlign, TextRun,
+    PathBuilder, PathStyle, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun,
     TransformationMatrix, Window, fill, point, px, quad, size,
 };
 use gpui_component::ActiveTheme;
 use ideuh_core::graph_model::layout::{Dir, MERGE, OBJECTIVE};
 use ideuh_core::graph_model::selection::rect_between;
-use ideuh_core::orchestrator::{NodeKind, NodeState};
+use ideuh_core::orchestrator::NodeKind;
 
 use super::links::Step;
 use super::media::Thumbs;
-use super::scene::{Area, CardText, Item, Scene, Text, Wraps, tile_icon};
+use super::scene::{Align, Area, CardText, Item, Scene, Text, Wraps, tile_icon};
 use super::state::{At, Board, Camera, Gesture};
-use crate::theme;
+use crate::theme::{self, color};
 use crate::ui::icons::IconName;
+use crate::ui::state_style::Tone;
 
 /// Sous cette taille à l'écran (en pixels), un texte est illisible : il n'est pas dessiné.
 const MIN_FONT: f32 = 4.;
 /// Hauteur d'une ligne, en corps.
 pub const LINE_HEIGHT: f32 = 1.3;
-
-/// Ton d'un état : le même partout où un nœud est montré.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Idle,
-    Run,
-    /// Attend l'utilisateur.
-    Wait,
-    Ok,
-    Error,
-}
-
-pub fn tone(state: NodeState) -> Tone {
-    match state {
-        NodeState::Merged => Tone::Ok,
-        NodeState::Failed => Tone::Error,
-        NodeState::Blocked => Tone::Wait,
-        state if state.is_active() => Tone::Run,
-        _ => Tone::Idle,
-    }
-}
 
 pub fn kind_icon(kind: NodeKind) -> IconName {
     match kind {
@@ -60,58 +40,52 @@ pub fn kind_icon(kind: NodeKind) -> IconName {
     }
 }
 
-/// Une couleur de la palette du thème.
-fn color(hex: &str) -> Hsla {
-    Rgba::try_from(hex).unwrap_or_default().into()
-}
-
 /// Couleurs du canevas, prises au thème.
 pub struct Colors {
     pub bg: Hsla,
+    /// Points du fond.
+    pub dots: Hsla,
     pub panel: Hsla,
+    pub raised: Hsla,
+    pub selection: Hsla,
     pub hover: Hsla,
     pub border: Hsla,
     pub text: Hsla,
+    pub soft: Hsla,
     pub dim: Hsla,
     pub accent: Hsla,
     pub ok: Hsla,
     pub wait: Hsla,
     pub danger: Hsla,
-    pub shadow: Hsla,
+    tones: [(Tone, Hsla); Tone::ALL.len()],
 }
 
 impl Colors {
     pub fn new(cx: &App) -> Self {
-        let p = theme::palette(cx);
+        let r = theme::roles(cx);
         Self {
-            bg: color(p.bg),
-            panel: color(p.bg_panel),
-            hover: color(p.bg_hover),
-            border: color(p.border_soft),
-            text: color(p.text),
-            dim: color(p.text_dim),
-            accent: color(p.accent),
-            ok: color(p.git_added),
-            wait: color(p.warning),
-            danger: color(p.danger),
-            shadow: color(p.shadow),
+            bg: color(r.canvas),
+            dots: color(r.canvas_dots),
+            panel: color(r.panel),
+            raised: color(r.raised),
+            selection: color(r.selection),
+            hover: color(r.hover),
+            border: color(r.outline),
+            text: color(r.text),
+            soft: color(r.text_soft),
+            dim: color(r.text_dim),
+            accent: color(r.focus),
+            ok: Tone::Ok.color(cx),
+            wait: Tone::Wait.color(cx),
+            danger: Tone::Error.color(cx),
+            tones: Tone::ALL.map(|tone| (tone, tone.color(cx))),
         }
     }
 
     pub fn tone(&self, tone: Tone) -> Hsla {
-        match tone {
-            Tone::Idle => self.dim,
-            Tone::Run => self.accent,
-            Tone::Wait => self.wait,
-            Tone::Ok => self.ok,
-            Tone::Error => self.danger,
-        }
+        let found = self.tones.iter().find(|(known, _)| *known == tone);
+        found.map_or(self.dim, |(_, color)| *color)
     }
-}
-
-/// Couleur d'un ton hors du canevas (listes, onglets).
-pub fn tone_color(tone: Tone, cx: &App) -> Hsla {
-    Colors::new(cx).tone(tone)
 }
 
 /// Outils de dessin d'une image.
@@ -122,50 +96,50 @@ struct Brush<'a> {
     fonts: Fonts,
 }
 
-/// Police de l'interface, ordinaire et grasse.
+/// Polices de l'interface : ordinaire, grasse, à chasse fixe.
 pub(super) struct Fonts {
     plain: Font,
     bold: Font,
+    mono: Font,
 }
 
 impl Fonts {
     pub fn new(cx: &App) -> Self {
         let plain = gpui::font(cx.theme().font_family.clone());
+        let mono = gpui::font(cx.theme().mono_font_family.clone());
         let mut bold = plain.clone();
         bold.weight = FontWeight::SEMIBOLD;
-        Self { plain, bold }
+        Self { plain, bold, mono }
     }
 
-    /// Famille réellement employée, celles de remplacement comprises.
-    pub fn family(&self, window: &Window) -> String {
+    /// Familles réellement employées, celles de remplacement comprises : ordinaire, chasse fixe.
+    pub fn families(&self, window: &Window) -> (String, String) {
         let system = window.text_system();
-        let used = system.get_font_for_id(system.resolve_font(&self.plain));
-        let family = used.map_or_else(|| self.plain.family.clone(), |font| font.family);
-        // Nom de gpui pour la police du système.
-        if family.as_ref() != ".SystemUIFont" {
-            family.to_string()
-        } else if cfg!(target_os = "linux") {
-            "IBM Plex Sans".into()
-        } else {
-            String::new()
-        }
-    }
-
-    fn get(&self, bold: bool) -> &Font {
-        if bold { &self.bold } else { &self.plain }
+        let family = |font: &Font| {
+            let used = system.get_font_for_id(system.resolve_font(font));
+            let family = used.map_or_else(|| font.family.clone(), |font| font.family);
+            // Nom de gpui pour la police du système.
+            if family.as_ref() != ".SystemUIFont" {
+                family.to_string()
+            } else if cfg!(target_os = "linux") {
+                "IBM Plex Sans".into()
+            } else {
+                String::new()
+            }
+        };
+        (family(&self.plain), family(&self.mono))
     }
 
     fn shape(
-        &self,
         text: SharedString,
         size: Pixels,
-        bold: bool,
+        font: &Font,
         color: Hsla,
         window: &Window,
     ) -> ShapedLine {
         let run = TextRun {
             len: text.len(),
-            font: self.get(bold).clone(),
+            font: font.clone(),
             color,
             background_color: None,
             underline: None,
@@ -176,21 +150,27 @@ impl Fonts {
 
     /// Largeur d'un texte, dans le monde.
     pub fn measure(&self, text: &SharedString, size: f64, bold: bool, window: &Window) -> f64 {
+        let font = if bold { &self.bold } else { &self.plain };
         let color = gpui::transparent_black();
-        let line = self.shape(text.clone(), pixels(size), bold, color, window);
+        let line = Self::shape(text.clone(), pixels(size), font, color, window);
         f64::from(f32::from(line.width()))
     }
 
     /// Une ligne coupée à `room`, avec des points de suspension.
     pub fn cut(&self, text: &Text, size: Pixels, room: Pixels, window: &Window) -> ShapedLine {
-        let line = self.shape(text.content.clone(), size, text.bold, text.color, window);
+        let font = match (text.mono, text.bold) {
+            (true, _) => &self.mono,
+            (false, true) => &self.bold,
+            (false, false) => &self.plain,
+        };
+        let line = Self::shape(text.content.clone(), size, font, text.color, window);
         if line.width() <= room {
             return line;
         }
         let cut = line.closest_index_for_x((room - size).max(px(0.)));
         let kept = text.content.get(..cut).unwrap_or_default().trim_end();
         let kept = format!("{kept}…").into();
-        self.shape(kept, size, text.bold, text.color, window)
+        Self::shape(kept, size, font, text.color, window)
     }
 }
 
@@ -224,9 +204,12 @@ impl Brush<'_> {
         let room = self.len(text.width);
         let line = self.fonts.cut(text, size, room, window);
         let mut origin = self.at(text.at.0, text.at.1);
-        if text.right {
-            origin.x += (room - line.width()).max(px(0.));
-        }
+        let left = (room - line.width()).max(px(0.));
+        origin.x += match text.align {
+            Align::Left => px(0.),
+            Align::Center => left / 2.,
+            Align::Right => left,
+        };
         let height = size * LINE_HEIGHT;
         if let Err(error) = line.paint(origin, height, TextAlign::Left, None, window, cx) {
             eprintln!("[ideuh] graphe : texte impossible : {error:#}");
@@ -294,20 +277,6 @@ impl Brush<'_> {
                     None => fill(area, *color).corner_radii(radius),
                 });
             }
-            Item::Edge {
-                area,
-                radius,
-                width,
-                color,
-            } => {
-                let radius = self.len(*radius);
-                let edge = self.block(area.x, area.y, *width, area.h);
-                window.paint_quad(fill(edge, *color).corner_radii(Corners {
-                    top_left: radius,
-                    bottom_left: radius,
-                    ..Default::default()
-                }));
-            }
             Item::Stroke {
                 steps,
                 width,
@@ -371,6 +340,8 @@ pub struct Drawn<'a> {
     pub activity: &'a HashMap<String, SharedString>,
     pub thumbs: &'a Thumbs,
     pub wraps: &'a Wraps,
+    /// Carte sous le pointeur.
+    pub hovered: Option<&'a str>,
 }
 
 /// Dessine le graphe et rend les miniatures visibles qui restent à charger.
@@ -405,6 +376,7 @@ pub fn paint(
             view.x2 - view.x1,
             view.y2 - view.y1,
         )),
+        hovered: drawn.hovered,
     };
     let measured: &Window = window;
     let items =
@@ -436,7 +408,7 @@ fn dots(brush: &Brush, window: &mut Window) {
         while x < width {
             let origin = brush.bounds.origin + point(pixels(x), pixels(y));
             let dot = Bounds::new(origin, size(px(1.5), px(1.5)));
-            window.paint_quad(fill(dot, brush.colors.border));
+            window.paint_quad(fill(dot, brush.colors.dots));
             x += step;
         }
         y += step;
@@ -495,31 +467,5 @@ pub fn end_label(id: &str) -> Option<&'static str> {
         OBJECTIVE => Some("orchestrator.objective"),
         MERGE => Some("orchestrator.merge"),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_state_has_its_tone() {
-        assert_eq!(tone(NodeState::Pending), Tone::Idle);
-        assert_eq!(tone(NodeState::Escalated), Tone::Idle);
-        for state in NodeState::ACTIVE {
-            assert_eq!(tone(state), Tone::Run, "{state:?}");
-        }
-        assert_eq!(tone(NodeState::Blocked), Tone::Wait);
-        assert_eq!(tone(NodeState::Failed), Tone::Error);
-        assert_eq!(tone(NodeState::Merged), Tone::Ok);
-    }
-
-    #[test]
-    fn theme_colors_are_read() {
-        for palette in [&theme::DARK, &theme::LIGHT] {
-            for hex in [palette.bg, palette.shadow, palette.git_added] {
-                assert!(Rgba::try_from(hex).is_ok(), "{hex}");
-            }
-        }
     }
 }

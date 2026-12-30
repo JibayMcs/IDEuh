@@ -2,12 +2,15 @@
 //! sert au clavier, aux boutons et à la palette. Identifiants, titres et raccourcis sont au
 //! registre (`app::commands`), que `[keys]` de `settings.toml` permet de personnaliser.
 
-use gpui::{Action, App, KeyBinding, KeystrokeEvent, Window, actions};
+use gpui::{Action, App, KeyBinding, KeystrokeEvent, SharedString, Window, actions};
+use gpui_component::ActiveTheme;
 use gpui_component::input::{GoToDefinition, ShowCompletions, ShowSignatureHelp};
 use ideuh_core::settings::{AnalysisMode, Theme};
 
+use super::i18n::t;
 use super::settings;
 use super::workspace::View;
+use crate::app::commands;
 use crate::app::commands::keymap::{Keymap, Layout, combo_of};
 use crate::app::{self, CloseTarget};
 
@@ -16,6 +19,8 @@ actions!(
     [
         OpenFolder,
         NewTab,
+        NextProject,
+        PreviousProject,
         CloseTab,
         ShowPalette,
         QuickOpen,
@@ -78,11 +83,22 @@ actions!(
         ToggleLeft,
         ToggleBottom,
         ToggleRight,
+        ZoomCenter,
         StartAnalysis,
         SleepServers,
         Orchestrate,
+        ToggleTheme,
+        ShowHome,
+        ShowHelp,
     ]
 );
+
+/// Appel direct, pas d'action renvoyée : la fenêtre qui en traite déjà une ne la recevrait pas.
+fn set_theme(theme: Theme, cx: &mut App) {
+    app::state(cx).update(cx, |state, _| {
+        state.update_settings(move |settings| settings.appearance.theme = theme)
+    });
+}
 
 /// Affiche un panneau, ou replie sa zone s'il est déjà à l'écran.
 #[derive(Clone, PartialEq, Action)]
@@ -131,12 +147,16 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &CloseSettings, cx| {
         app::state(cx).update(cx, |state, cx| state.show_settings(false, cx))
     });
-    cx.on_action(|SetTheme(theme): &SetTheme, cx| {
-        let theme = *theme;
-        app::state(cx).update(cx, |state, _| {
-            state.update_settings(move |settings| settings.appearance.theme = theme)
-        })
+    cx.on_action(|SetTheme(theme): &SetTheme, cx| set_theme(*theme, cx));
+    // Le contraire de ce qui est affiché, même quand le thème suit celui du bureau.
+    cx.on_action(|_: &ToggleTheme, cx| {
+        let theme = match cx.theme().is_dark() {
+            true => Theme::Light,
+            false => Theme::Dark,
+        };
+        set_theme(theme, cx);
     });
+    cx.on_action(|_: &ShowHome, cx| app::state(cx).update(cx, |state, cx| state.show_home(cx)));
     cx.on_action(|SetAnalysisMode(mode): &SetAnalysisMode, cx| {
         let mode = *mode;
         app::state(cx).update(cx, |state, _| {
@@ -164,6 +184,43 @@ pub fn keymap(cx: &App) -> Keymap {
     Keymap::new(&state.read(cx).core().settings.get().keys)
 }
 
+/// Lance une commande du registre, comme son raccourci ou la palette.
+pub fn run(id: &str, window: &mut Window, cx: &mut App) {
+    if let Some(command) = commands::find(id) {
+        window.dispatch_action(command.action(), cx);
+    }
+}
+
+/// Combinaison du registre (« Ctrl+Shift+Enter »), ses touches nommées dans la langue de
+/// l'interface.
+pub fn shown_keys(combo: &str) -> String {
+    combo
+        .replace("Shift", &t("native.frame.shift"))
+        .replace("Enter", &t("native.frame.enter"))
+}
+
+/// Raccourcis en vigueur, tels qu'on les montre dans une infobulle ou à côté d'un libellé.
+pub struct Shortcuts(Keymap);
+
+impl Shortcuts {
+    pub fn now(cx: &App) -> Self {
+        Self(keymap(cx))
+    }
+
+    /// Touches du premier raccourci d'une commande, dans la langue de l'interface.
+    pub fn keys(&self, id: &str) -> Option<String> {
+        self.0.combos(id).first().map(|combo| shown_keys(combo))
+    }
+
+    /// `label`, suivi du raccourci s'il y en a un.
+    pub fn hint(&self, label: SharedString, id: &str) -> SharedString {
+        match self.keys(id) {
+            Some(keys) => format!("{label} ({keys})").into(),
+            None => label,
+        }
+    }
+}
+
 fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let layout = Layout::from_name(cx.keyboard_layout().name());
     let Some(combo) = combo_of(&event.keystroke, layout) else {
@@ -174,16 +231,11 @@ fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
         cx.stop_propagation();
         return;
     }
-    let Some(command) = keymap(cx).command_for(&combo) else {
+    let inside = |context: &str| window.context_stack().iter().any(|c| c.contains(context));
+    let Some(command) = keymap(cx).command_for(&combo, inside) else {
         return;
     };
-    let in_terminal = || {
-        window
-            .context_stack()
-            .iter()
-            .any(|c| c.contains("Terminal"))
-    };
-    if !command.terminal && in_terminal() {
+    if !command.terminal && inside("Terminal") {
         return;
     }
     let action = command.action();

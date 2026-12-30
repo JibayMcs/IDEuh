@@ -348,6 +348,15 @@ impl AppState {
             .on_done(cx, |_, _, _| {});
     }
 
+    /// Montre l'accueil : son onglet s'il y en a un, sinon un nouveau.
+    pub fn show_home(&mut self, cx: &mut Context<Self>) {
+        let mut tabs = self.tabs.tabs.iter();
+        match tabs.find(|tab| tab.root.is_none()) {
+            Some(tab) => self.activate(tab.label.clone(), cx),
+            None => self.new_tab(cx),
+        }
+    }
+
     /// Déplace l'onglet de la position `from` à la position `to` (glisser-déposer).
     pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         let mut labels: Vec<WorkspaceId> =

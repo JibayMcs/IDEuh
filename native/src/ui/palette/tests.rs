@@ -17,6 +17,7 @@ use ideuh_core::tabs;
 use crate::app::commands::OpenFile;
 use crate::app::{self, AppState, Status};
 use crate::ui;
+use crate::ui::i18n::{t, t_with};
 use crate::ui::main_window::MainWindow;
 use crate::ui::search::tests::restart_cancelled;
 
@@ -141,12 +142,13 @@ fn shortcuts_drive_palette_quick_open_search_and_docks(cx: &mut TestAppContext) 
     let labels = palette.read_with(cx, |p, _| p.labels());
     let sends = |id: &String| id == "claude.sendActiveFile";
     assert!(labels.iter().any(sends), "{labels:?}");
-    cx.simulate_input("claude");
+    let name = t("claude.conversations.title");
+    cx.simulate_input(&t_with("palette.cmd.showView", &[("view", &name)]));
     cx.simulate_keystrokes("down up enter");
     cx.run_until_parked();
     assert!(picker(cx).is_none());
     let right = dock.read_with(cx, |dock, _| dock.is_dock_open(DockPlacement::Right));
-    assert!(!right, "volet de Claude replié par la palette");
+    assert!(right, "volet des conversations déplié par la palette");
 
     // Ctrl+Maj+F : résultats, puis Échap.
     cx.simulate_keystrokes("ctrl-shift-f");

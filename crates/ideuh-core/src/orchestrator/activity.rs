@@ -7,13 +7,14 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::core::Core;
-use crate::error::Result;
+use crate::error::{Result, blocking};
+use crate::graph_model::tab_status::{GraphTabState, graph_tab_state};
 use crate::orchestrator::{GraphStatus, planner};
 use crate::tasks::{open_db, sql};
-use crate::{integration, scheduler};
+use crate::{guard, integration, scheduler};
 
 /// Graphe qui tourne dans cette instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +64,46 @@ fn verifications(root: &Path) -> Vec<String> {
         .filter(|(id, _)| crate::tasks::verify::is_running(std::slice::from_ref(id)))
         .map(|(_, title)| title)
         .collect()
+}
+
+/// Un graphe du projet attend une décision, pour un onglet que rien n'a encore ouvert. La base est
+/// seulement lue : ni reprise des graphes interrompus, ni Git, ni création, ni migration. Sans base,
+/// ou avec celle d'une autre version d'IDEuh qui ne se lit pas, rien n'est signalé.
+pub async fn awaits_decision(core: &Core, root: &str) -> Result<bool> {
+    let root = guard::check(core, root)?;
+    blocking(move || decision_pending(&root)).await
+}
+
+fn decision_pending(root: &Path) -> Result<bool> {
+    let path = root.join(crate::tasks::STATE_DIR).join("ideuh.db");
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sql)?;
+    db.execute_batch("PRAGMA busy_timeout = 5000;").map_err(sql)?;
+    let version: usize = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(sql)?;
+    match read_decision(&db) {
+        Err(_) if version != crate::tasks::schema() => Ok(false),
+        read => read.map_err(sql),
+    }
+}
+
+/// Même règle que l'indicateur d'un projet affiché, qui ne connaît que les nœuds dont la tâche
+/// existe encore.
+fn read_decision(db: &Connection) -> rusqlite::Result<bool> {
+    let mut nodes = db.prepare(
+        "SELECT g.status, n.state FROM graph_nodes n
+         JOIN graphs g ON g.id = n.graph_id
+         JOIN tasks t ON t.id = n.task_id
+         WHERE g.status != 'deleted' AND t.removed_at IS NULL",
+    )?;
+    let mut rows = nodes.query([])?;
+    while let Some(row) = rows.next()? {
+        if graph_tab_state(Some(row.get(0)?), &[row.get(1)?]) == GraphTabState::Decision {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Travail en cours du projet `root`.
@@ -236,6 +277,86 @@ mod tests {
         assert_eq!(of_project(&root).verifications, ["Tâche"]);
         drop(registration);
         assert!(of_project(&root).is_idle());
+    }
+
+    /// Projet dont un graphe « en cours », sans exécution ici, a deux nœuds : l'un tourne, l'autre
+    /// est bloqué.
+    fn blocked_project(base: &Path) -> PathBuf {
+        let root = project(base, "restaure");
+        open_db(&root)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO graphs (id, title, objective, summary, status, config, created_at)
+                 VALUES (1, 'G', '', '', 'running', '{}', 0);
+                 INSERT INTO tasks (id, slug, title, prompt, base_sha, autonomy, session_id, created_at)
+                 VALUES ('a', 'a', 'A', '', '', 'auto', '', 0), ('b', 'b', 'B', '', '', 'auto', '', 0);
+                 INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, task_id)
+                 VALUES (1, 'a', 0, '{}', 'running', 'a'), (1, 'b', 1, '{}', 'blocked', 'b');",
+            )
+            .unwrap();
+        root
+    }
+
+    fn asks(core: &Core, root: &Path) -> bool {
+        let root = root.to_str().unwrap();
+        crate::core::executor::block_on(awaits_decision(core, root)).unwrap()
+    }
+
+    #[test]
+    fn looking_for_a_decision_leaves_the_graph_running() {
+        let base = Temp::new();
+        let (core, _) = core_in(base.path());
+        let root = blocked_project(base.path());
+        open_tab(&core, &root);
+        assert!(asks(&core, &root));
+
+        let db = open_db(&root).unwrap();
+        let read = |query: &str| -> String { db.query_row(query, [], |r| r.get(0)).unwrap() };
+        assert_eq!(read("SELECT status FROM graphs"), "running");
+        assert_eq!(read("SELECT state FROM graph_nodes WHERE node_id = 'a'"), "running");
+
+        // Plus rien à décider : tâche supprimée, graphe annulé ou supprimé, nœud reparti.
+        for (change, back) in [
+            ("UPDATE tasks SET removed_at = 1", "UPDATE tasks SET removed_at = NULL"),
+            (
+                "UPDATE graphs SET status = 'cancelled'",
+                "UPDATE graphs SET status = 'paused'",
+            ),
+            (
+                "UPDATE graphs SET status = 'deleted'",
+                "UPDATE graphs SET status = 'done'",
+            ),
+        ] {
+            db.execute(change, []).unwrap();
+            assert!(!asks(&core, &root), "{change}");
+            db.execute(back, []).unwrap();
+            assert!(asks(&core, &root), "{back}");
+        }
+        db.execute("UPDATE graph_nodes SET state = 'running'", []).unwrap();
+        assert!(!asks(&core, &root));
+    }
+
+    #[test]
+    fn looking_for_a_decision_neither_creates_nor_migrates_a_base() {
+        let base = Temp::new();
+        let (core, _) = core_in(base.path());
+        let root = project(base.path(), "vierge");
+        open_tab(&core, &root);
+        assert!(!asks(&core, &root));
+        assert!(!root.join(crate::tasks::STATE_DIR).exists());
+
+        for version in [1, crate::tasks::schema() + 1] {
+            let root = project(base.path(), &format!("v{version}"));
+            open_tab(&core, &root);
+            let path = crate::tasks::ensure_state_dir(&root).unwrap().join("ideuh.db");
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(&format!("CREATE TABLE autre (id); PRAGMA user_version = {version}"))
+                .unwrap();
+            drop(db);
+            let before = std::fs::read(&path).unwrap();
+            assert!(!asks(&core, &root));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
     }
 
     #[test]

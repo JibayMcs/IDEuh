@@ -1,10 +1,11 @@
-//! Un graphe de tâches ouvert dans l'éditeur : son en-tête (titre, objectif, réglages, actions) et
-//! son canevas.
+//! Un graphe de tâches ouvert dans l'éditeur : son en-tête (titre, avancement, décisions, actions),
+//! son canevas et le panneau de ses réglages.
 //!
 //! [`state::Board`] porte l'état et les gestes, sans affichage. Cette vue le lit et l'enregistre
 //! par le cœur, hors du fil principal, et le tient à jour des événements du projet. Les onglets
 //! sont dans [`tabs`].
 
+mod camera;
 mod canvas;
 mod export;
 mod header;
@@ -18,6 +19,7 @@ mod paint;
 mod panel;
 mod revision;
 mod scene;
+mod settings;
 pub mod state;
 #[cfg(test)]
 pub(super) mod state_tests;
@@ -28,6 +30,7 @@ mod view;
 #[cfg(test)]
 mod view_tests;
 mod waiting;
+mod zoombar;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,7 +38,8 @@ use std::path::{Path, PathBuf};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable,
-    IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
+    Styled, Subscription, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::notification::Notification;
@@ -46,16 +50,17 @@ use ideuh_core::core::{Core, CoreEvent, ProjectEvent};
 use ideuh_core::graph_model::edit::{EditNode, LinkRefusal};
 use ideuh_core::graph_model::layout::{MERGE, OBJECTIVE};
 use ideuh_core::integration::MergeStep;
-use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, NodeState, read_only_dirs};
+use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, read_only_dirs};
 use ideuh_core::platform::Slash;
 
-pub(super) use self::header::{AUTONOMIES, autonomy_key, tab_icon};
+pub(super) use self::header::{AUTONOMIES, autonomy_key};
 pub(super) use self::models::model_menu;
 pub(super) use self::node_work::find_task;
-pub use self::paint::{Tone, kind_icon, tone, tone_color};
+pub use self::paint::kind_icon;
 use self::panel::{Detached, PanelState};
 use self::revision::Revision;
 use self::scene::{CardText, Wraps};
+use self::settings::Aside;
 use self::state::{Board, Change, Refusal};
 use self::stats::Stats;
 use self::sync::Sync;
@@ -63,10 +68,12 @@ pub(super) use self::sync::flatten;
 pub(super) use self::waiting::translate_wait;
 use super::i18n::{t, t_with};
 use super::media::lightbox::{self, Lightbox};
+use super::node::actions::NodeActionId;
 use super::node::form::to_lines;
-use super::node::{Draft, NodeData, NodePanel, Place};
+use super::node::{Depend, Draft, NodeData, NodePanel, PanelTab, Place};
 use super::orchestrate::planner::Planner;
 use crate::app::{Status, Workspace};
+use crate::ui::state_style;
 
 pub struct GraphView {
     workspace: Entity<Workspace>,
@@ -90,8 +97,6 @@ pub struct GraphView {
     objective: Entity<TextareaState>,
     /// Titre et objectif lus du cœur, à recopier dans leurs champs.
     names_stale: bool,
-    /// L'objectif est affiché en entier.
-    unfolded: bool,
     assistants: Vec<AssistantInfo>,
     /// Dépôts du projet.
     repos: Vec<String>,
@@ -105,9 +110,18 @@ pub struct GraphView {
     area: Bounds<Pixels>,
     /// Pointeur montré au-dessus du canevas.
     hovered: Option<CursorStyle>,
+    /// Carte sous le pointeur.
+    hovered_card: Option<String>,
+    /// Ce que le dernier clic a touché : le suivant d'un double-clic vise la même chose, même si le
+    /// canevas a bougé entre les deux.
+    pressed: Option<canvas::Press>,
     focus: FocusHandle,
     /// Panneau du nœud sélectionné, quand il n'y en a qu'un.
     panel: Option<Entity<NodePanel>>,
+    /// Le focus passe au panneau au prochain dessin.
+    enter_panel: bool,
+    /// Réglages ou liste des décisions, par-dessus le canevas.
+    aside: Aside,
     /// Fenêtre à part où ce panneau s'est ouvert.
     detached: Option<Detached>,
     /// Saisie d'un panneau qui change de fenêtre, jusqu'à ce que le suivant la reprenne.
@@ -129,7 +143,7 @@ pub struct GraphView {
     stats: Stats,
     /// Passer en édition dès que le graphe est lu.
     edit_wanted: bool,
-    _subscriptions: [Subscription; 9],
+    _subscriptions: [Subscription; 10],
 }
 
 impl GraphView {
@@ -146,7 +160,16 @@ impl GraphView {
         let read_only_dirs = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder(t("native.graph.readOnlyExample"))
         });
+        let aside = Aside::new(window, cx);
         let subscriptions = [
+            cx.subscribe(
+                &aside.filter,
+                |this, _, event: &InputEvent, cx| match event {
+                    InputEvent::Change => this.filtered(cx),
+                    InputEvent::PressEnter { .. } => this.accept_decision(cx),
+                    _ => {}
+                },
+            ),
             cx.subscribe(&read_only_dirs, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Blur) {
                     this.commit_read_only(cx);
@@ -196,7 +219,6 @@ impl GraphView {
             title,
             objective,
             names_stale: false,
-            unfolded: false,
             assistants,
             repos: Vec::new(),
             repo: String::new(),
@@ -205,8 +227,12 @@ impl GraphView {
             window: window.window_handle(),
             area: Bounds::default(),
             hovered: None,
+            hovered_card: None,
+            pressed: None,
             focus: cx.focus_handle(),
             panel: None,
+            enter_panel: false,
+            aside,
             detached: None,
             moving: None,
             working: Vec::new(),
@@ -357,6 +383,7 @@ impl GraphView {
             applied: board.known(id),
             busy: self.working(id),
             editable: board.editing() && board.node_editable(id),
+            can_edit: board.node_editable(id),
             status: graph.status,
             config: graph.config.clone(),
             dismissed: graph.dismissed.clone(),
@@ -365,9 +392,30 @@ impl GraphView {
             activity: self.activity.get(id).map(translate_wait),
             taken: self.taken.get(id).cloned(),
             media: board.media(id).len(),
+            depends: node
+                .depends
+                .iter()
+                .map(|id| Depend {
+                    id: id.clone(),
+                    known: board.node(id).map(|n| (n.title.clone().into(), n.state)),
+                })
+                .collect(),
             fresh_media: board.media(id).iter().filter(|item| !item.seen).count(),
             node,
         })
+    }
+
+    /// Entrée sur le canevas : le clavier passe au panneau du nœud sélectionné.
+    fn enter_node(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.key == "enter"
+            && !key.modifiers.modified()
+            && self.focus.is_focused(window)
+            && let Some(panel) = &self.panel
+        {
+            cx.stop_propagation();
+            panel.focus_handle(cx).focus(window, cx);
+        }
     }
 
     pub(in crate::ui) fn taken_over(
@@ -390,6 +438,45 @@ impl GraphView {
         }
     }
 
+    /// Va à un nœud : sélectionné, amené au milieu à une taille lisible, le focus dans son panneau.
+    pub(in crate::ui) fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.aside.dismiss();
+        if let Some(board) = self.board.as_mut().filter(|b| b.node(id).is_some()) {
+            board.read_node(id);
+            self.enter_panel = true;
+            let panel = self.panel.clone();
+            if let Some(panel) = panel.filter(|panel| panel.read(cx).node_id() == id) {
+                panel.update(cx, |panel, cx| panel.show_tab(PanelTab::Detail, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Revient d'une page ouverte depuis ce nœud : la vue n'a pas bougé, le focus y retourne.
+    pub(super) fn back_to(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(board) = self.board.as_mut().filter(|b| b.node(id).is_some()) {
+            if board.selected_nodes() != [id] {
+                board.select(vec![id.to_string()]);
+            }
+            self.enter_panel = true;
+            cx.notify();
+        }
+    }
+
+    /// L'action est encore permise par l'état du nœud ; sinon, c'est dit et rien ne part.
+    pub(in crate::ui) fn still(
+        &self,
+        node: &str,
+        action: NodeActionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let allowed = self.node_data(node).is_some_and(|data| data.allows(action));
+        if !allowed {
+            self.show(Notification::warning(t("native.node.changed")), cx);
+        }
+        allowed
+    }
+
     /// Ouvre, change ou retire le panneau selon la sélection. Pas pendant un geste : le canevas
     /// changerait de taille sous le pointeur.
     fn follow_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -400,6 +487,7 @@ impl GraphView {
         // La fenêtre à part suit elle-même la sélection.
         if self.detached.is_some() {
             self.panel = None;
+            self.enter_panel = false;
             return;
         }
         let selected = board.selected_nodes();
@@ -430,6 +518,12 @@ impl GraphView {
         if let Some(panel) = &self.panel {
             panel.update(cx, |panel, cx| panel.set_place(place, cx));
         }
+        if std::mem::take(&mut self.enter_panel)
+            && let Some(panel) = &self.panel
+        {
+            let focus = panel.focus_handle(cx);
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
     }
 
     /// Prépare les textes des cartes après un changement du graphe.
@@ -442,26 +536,26 @@ impl GraphView {
             .iter()
             .map(|node| (node.id.clone(), self.card_text(node, board)))
             .collect();
-        let end = |id: &str, title: SharedString, detail: SharedString| {
-            let state = paint::end_label(id).map(t).unwrap_or_default();
+        let end = |id: &str, detail: SharedString| {
+            let title = paint::end_label(id).map(t).unwrap_or_default();
             let text = CardText {
-                state,
                 title,
-                long: detail.clone(),
                 detail,
                 ..Default::default()
             };
             (id.to_string(), text)
         };
+        let named = [&graph.objective, &graph.title];
+        let goal = named.into_iter().find(|text| !text.trim().is_empty());
         let objective = end(
             OBJECTIVE,
-            one_line(&graph.title),
-            one_line(&graph.objective),
+            goal.map(|text| one_line(text)).unwrap_or_default(),
         );
         let landed = graph.landings.last();
-        let target = landed.map(|landing| landing.target.clone());
-        let title = target.unwrap_or_default().into();
-        let merge = end(MERGE, title, t("orchestrator.mergeHint"));
+        let merge = match landed.map(|landing| landing.target.clone()) {
+            Some(target) if !target.is_empty() => end(MERGE, target.into()),
+            _ => end(MERGE, t("native.graphView.integration")),
+        };
         self.texts.extend([objective, merge]);
         // L'activité d'un nœud arrêté n'est plus d'actualité.
         let active = |id: &String| board.node(id).is_some_and(|n| n.state.is_active());
@@ -485,21 +579,19 @@ impl GraphView {
             .map(|message| translate_wait(&message.into()).to_string())
             .or_else(|| text(&node.command))
             .unwrap_or_else(|| node.goal.clone());
-        let mut foot = format!(
-            "{} · {}",
-            node.id,
-            t(&format!("orchestrator.kind.{}", kind_key(node.kind)))
-        );
+        let mut foot = model;
         if node.attempts > 1 {
             let attempts = t("orchestrator.card.attempts");
-            foot = format!("{foot} · {attempts} {}", node.attempts);
+            let gap = if foot.is_empty() { "" } else { " · " };
+            foot = format!("{foot}{gap}{attempts} {}", node.attempts);
         }
+        let kind = t(&format!("orchestrator.kind.{}", kind_key(node.kind)));
         CardText {
-            state: state_label(node.state),
-            model: one_line(&model),
+            kind: state_style::capitalized(&kind),
+            id: node.id.clone().into(),
+            state: state_style::node_of(node.kind, node.state).label(),
             title: one_line(&node.title),
-            detail: one_line(&detail),
-            long: excerpt(&detail, 2000),
+            detail: excerpt(&detail, 2000),
             foot: one_line(&foot),
         }
     }
@@ -746,10 +838,6 @@ fn excerpt(text: &str, length: usize) -> SharedString {
         .into()
 }
 
-pub fn state_label(state: NodeState) -> SharedString {
-    t(&format!("orchestrator.state.{}", state.as_str()))
-}
-
 /// Nom d'un type de nœud dans les clés de traduction.
 pub(super) fn kind_key(kind: NodeKind) -> &'static str {
     match kind {
@@ -808,21 +896,32 @@ impl Render for GraphView {
         self.follow_view(cx);
         let docked = self.panel.clone();
         let docked = docked.filter(|_| !PanelState::prefs(cx).floating);
-        body.children(self.header(cx))
+        // L'en-tête et les alertes sont au-dessus du canevas seul : le panneau du nœud prend toute la
+        // hauteur, ses actions restent à l'écran dans une fenêtre basse.
+        let graph = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .children(self.header(cx))
+            .children(self.alerts(cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .on_key_down(cx.listener(Self::enter_node))
+                    .child(self.canvas(cx))
+                    .child(self.corner(cx))
+                    .children(self.floating(cx))
+                    .children(self.aside(cx)),
+            );
+        body.text_base()
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.canvas(cx))
-                            .children(self.legend(cx))
-                            .children(self.floating(cx)),
-                    )
+                    .child(graph)
                     .when_some(docked, |row, panel| row.child(panel)),
             )
             .children(

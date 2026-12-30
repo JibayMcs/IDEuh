@@ -1,5 +1,5 @@
 //! Dessin de l'éditeur : barre des onglets, bandeau de conflit, aller à la ligne, texte et sa
-//! colonne d'annotations, barre d'état.
+//! colonne d'annotations, barre d'état. L'en-tête du fichier est dans `header.rs`.
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -20,13 +20,13 @@ use ideuh_core::documents::Status as DocStatus;
 use ideuh_core::fs::FileContent;
 use ideuh_core::platform::Slash;
 
-use super::area::{EditorEvent, EditorView};
+use super::area::{EditorEvent, EditorView, Requested};
 use super::gutter::GutterArea;
 use super::markdown::Leader;
 use super::tabs::Side;
 use super::text;
 use crate::ui::commands::{
-    self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, SendToClaude, keymap,
+    self, FindInFile, FormatDocument, ReplaceInFile, SaveFile, SendToClaude, Shortcuts,
 };
 use crate::ui::conversations::mention::{Mention, selected_lines};
 use crate::ui::explorer::{RevealInTree, file_icon};
@@ -43,7 +43,7 @@ const ANNOTATION_CHARS: usize = 40;
 /// Raccourcis rappelés quand aucun fichier n'est ouvert.
 const WELCOME_KEYS: &[(&str, &str)] = &[
     ("view.files", "editor.shortcuts.explorer"),
-    ("view.claude", "common.views.claude"),
+    ("view.claude", "claude.conversations.title"),
     ("view.terminal", "common.views.terminal"),
     ("file.quickOpen", "editor.shortcuts.findFile"),
     ("symbol.search", "editor.shortcuts.findSymbol"),
@@ -160,20 +160,30 @@ impl EditorView {
     // Onglets
     // -----------------------------------------------------------------------
 
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Onglets des fichiers, posés par le volet central à côté de ceux des graphes. `shown` : un
+    /// fichier est à l'écran, et non un graphe ou une page.
+    pub fn tab_bar(&self, shown: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let (dark, dirty, conflict) = (theme.is_dark(), theme.muted_foreground, theme.warning);
+        let (dark, dirty, conflict) = (theme.is_dark(), theme.foreground, theme.warning);
         let mut items = Vec::new();
         for tab in self.tabs.iter() {
             let id = tab.id;
             let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
             let icon = img(file_icon(&name, dark)).size(px(14.));
-            // Pastille d'un fichier modifié ; en couleur d'alerte s'il l'est aussi sur le disque.
-            // Un fichier supprimé du disque garde son onglet en couleur d'alerte.
+            // Pastille d'un fichier modifié ; un triangle d'alerte s'il l'est aussi sur le disque,
+            // ou s'il en a été supprimé : la forme le dit, pas seulement la couleur.
             let mark = (tab.data.dirty || tab.data.gone).then(|| {
                 match tab.data.gone || self.has_conflict(&tab.path) {
-                    true => conflict,
-                    false => dirty,
+                    true => Icon::new(IconName::TriangleAlert)
+                        .xsmall()
+                        .text_color(conflict)
+                        .into_any_element(),
+                    false => div()
+                        .size(px(8.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(dirty)
+                        .into_any_element(),
                 }
             });
             let close = Button::new(("fermer-fichier", id))
@@ -190,29 +200,21 @@ impl EditorView {
                 Tab::new()
                     .label(name.into_owned())
                     .prefix(h_flex().pl_2().child(icon))
-                    .suffix(
-                        h_flex()
-                            .pr_1()
-                            .gap_1()
-                            .children(mark.map(|color| {
-                                div().size(px(6.)).flex_none().rounded_full().bg(color)
-                            }))
-                            .child(close),
-                    )
+                    .suffix(h_flex().pr_1().gap_1().children(mark).child(close))
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(move |this, _, window, cx| this.close(vec![id], window, cx)),
                     ),
             );
         }
-        let shown = self.tabs.active().and_then(|tab| self.tabs.index(tab.id));
+        let active = self.tabs.active().filter(|_| shown);
+        let active = active.and_then(|tab| self.tabs.index(tab.id));
         let menu = cx.weak_entity();
         TabBar::new("fichiers-ouverts")
-            .selected_index(shown.unwrap_or(0))
+            .when_some(active, |bar, index| bar.selected_index(index))
             .max_width(px(TAB_WIDTH))
             .track_scroll(&self.bar_scroll)
             .menu(true)
-            .when_some(self.mode_buttons(cx), |bar, modes| bar.suffix(modes))
             .children(items)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 if let Some(id) = this.tabs.at(*index).map(|tab| tab.id) {
@@ -220,6 +222,8 @@ impl EditorView {
                     this.asked(id, cx);
                     this.activate(id, window, cx);
                     this.focus_active(window, cx);
+                    // Un graphe pouvait être à l'écran.
+                    cx.emit(Requested);
                 }
             }))
             .on_reorder({
@@ -601,32 +605,24 @@ impl EditorView {
         let text = self
             .active_state()
             .filter(|_| self.active_media().is_none());
-        let server = self.path().and_then(|path| lsp::chip(&self.lsp, path, cx));
-        let mut parts = Vec::new();
-        if let Some(tab) = self.tabs.active() {
-            let modified = match tab.data.dirty {
-                true => format!(" ({})", t("native.editor.modified")),
-                false => String::new(),
-            };
-            parts.push(format!("{}{modified}", self.relative(&tab.path, cx)));
-        }
+        let mut parts: Vec<String> = Vec::new();
         if let (Some(tab), Some(state)) = (self.tabs.active(), text) {
             let cursor = state.read(cx).cursor_position();
             let line = (cursor.line + 1).to_string();
             let column = (cursor.character + 1).to_string();
             let position = [("line", line.as_str()), ("column", column.as_str())];
             parts.push(t_with("native.editor.position", &position).into());
-            parts.push(tab.data.language.to_string());
+            let language = lsp::language_of(&tab.path).map_or(tab.data.language, |l| l.name);
+            parts.push(language.to_string());
             if tab.data.large {
                 parts.push(t("native.editor.largeFile").into());
             }
             let crlf = self.docs.is_crlf(&tab.path.slash());
             parts.push(if crlf { "CRLF" } else { "LF" }.to_string());
         }
-        let mut parts = parts.into_iter();
-        let path = parts.next().unwrap_or_default();
         h_flex()
             .flex_none()
+            .justify_end()
             .gap_4()
             .px_2()
             .py_0p5()
@@ -634,10 +630,8 @@ impl EditorView {
             .border_color(cx.theme().border)
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(div().flex_1().min_w_0().truncate().child(path))
             .children(choice)
-            .children(server)
-            .children(parts.map(|part| div().flex_none().child(part)))
+            .children(parts.into_iter().map(|part| div().flex_none().child(part)))
     }
 }
 
@@ -687,10 +681,10 @@ pub(super) fn unreadable(content: &FileContent) -> Option<SharedString> {
 
 /// Aucun fichier ouvert : les raccourcis utiles.
 fn welcome(cx: &App) -> impl IntoElement + use<> {
-    let map = keymap(cx);
+    let shortcuts = Shortcuts::now(cx);
     let theme = cx.theme();
     let keys = WELCOME_KEYS.iter().filter_map(|(command, label)| {
-        let combo = map.combos(command).first()?.to_string();
+        let combo = shortcuts.keys(command)?;
         Some(
             h_flex()
                 .w(px(340.))
@@ -843,9 +837,7 @@ impl Render for EditorView {
                     this.find(true, window, cx);
                 }))
             })
-            .when(self.tabs.iter().len() > 0, |view| {
-                view.child(self.tab_bar(cx))
-            })
+            .children(self.file_header(cx))
             .children(
                 self.path()
                     .and_then(|path| lsp::banner(&self.lsp, path, cx)),

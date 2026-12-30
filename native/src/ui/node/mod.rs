@@ -15,21 +15,24 @@ mod records;
 #[cfg(test)]
 mod tests;
 mod window;
+mod work_diff;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyWindowHandle, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, ScrollHandle, SharedString, Size,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::diff::{DiffFile, DiffState};
-use gpui_component::input::{InputState, TextareaState};
+use gpui_component::input::{Escape, InputState, TextareaState};
 use gpui_component::spinner::Spinner;
 use gpui_component::tab::{Tab, TabBar};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use ideuh_core::core::{Core, CoreEvent, ProjectEvent, executor};
 use ideuh_core::error::{Error, Result};
@@ -40,23 +43,22 @@ use ideuh_core::platform::Slash;
 use ideuh_core::reviewer;
 use ideuh_core::scheduler::{self, ChatEntry, NodeAction, interact};
 
-use self::actions::{ActionNode, NodeActionId, can_pause_after, run_actions};
+use self::actions::{ActionNode, NodeActionId, allowed, can_pause_after, run_actions};
 use self::fix::{FindingChoice, default_choice, fix_request};
 use self::form::NodeForm;
 use self::live::{LivePhase, parse_live};
 pub use self::window::NodeWindow;
 use self::window::place_buttons;
-use super::graph::{
-    GraphView, find_task, flatten, kind_icon, kind_key, state_label, tone, tone_color,
-};
+use self::work_diff::{Origin, RunReview, Work};
+use super::graph::{GraphView, flatten, kind_icon, kind_key};
 use super::i18n::{t, t_count, t_with};
 use super::markdown::blocks::hard_breaks;
-use super::run;
 use super::tasks::confirm;
 use crate::app::terminals::TerminalRequest;
 use crate::app::{Status, Workspace};
+use crate::ui::state_style;
+use crate::ui::style::{Frame, SPACE_LG, SPACE_SM, SPACE_XS};
 
-const WIDTH: f32 = 440.;
 /// Attente avant de relire le journal : l'agent s'annonce à chaque outil.
 const CHAT_DELAY: Duration = Duration::from_millis(400);
 /// Rythme de lecture des vérifications d'un nœud en cours.
@@ -96,6 +98,54 @@ pub struct NodeData {
     /// Médias de l'agent, et ceux qui n'ont pas encore été regardés.
     pub media: usize,
     pub fresh_media: usize,
+    /// Ce nœud pourrait changer, si l'on passait en édition.
+    pub can_edit: bool,
+    pub depends: Vec<Depend>,
+}
+
+/// Nœud dont celui-ci dépend.
+pub struct Depend {
+    pub id: String,
+    /// Titre et état ; `None` s'il n'existe pas.
+    pub known: Option<(SharedString, NodeState)>,
+}
+
+impl NodeData {
+    /// Titre du nœud, ou son type s'il n'en a pas.
+    fn title(&self) -> SharedString {
+        if self.node.title.trim().is_empty() {
+            t(&format!("orchestrator.kind.{}", kind_key(self.node.kind)))
+        } else {
+            self.node.title.clone().into()
+        }
+    }
+
+    /// L'état du nœud propose encore cette action.
+    pub fn allows(&self, action: NodeActionId) -> bool {
+        allowed(ActionNode::of(&self.node), self.run_open, action)
+    }
+
+    /// Pourquoi rien ne peut être décidé ici.
+    fn refusal(&self) -> Option<&'static str> {
+        if self.read_only {
+            Some("native.node.readOnly")
+        } else if !self.applied {
+            Some("native.node.unapplied")
+        } else {
+            None
+        }
+    }
+
+    /// Changements à regarder : ceux de la tâche du nœud, ou de tout le run pour une validation.
+    fn work(&self) -> Option<Work> {
+        if let Some(task) = &self.node.task_id {
+            Some(Work::Task(task.clone()))
+        } else if self.allows(NodeActionId::SeeChanges) {
+            Some(Work::Run(self.node.repo.clone()))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,16 +240,26 @@ pub struct NodePanel {
     toggled: HashSet<(u64, String)>,
     live: Vec<LivePhase>,
     files: Files,
+    /// Run d'une validation, lu hors du fil principal ; `None` tant qu'il n'est pas lu ou s'il ne
+    /// l'est pas.
+    review: Option<RunReview>,
+    /// Numéro de la dernière lecture du run : une plus ancienne est ignorée.
+    review_ticket: u64,
     /// État et tentatives au dernier dessin : un changement fait relire l'onglet.
     seen: Option<(NodeState, u32)>,
     scroll: ScrollHandle,
+    focus: FocusHandle,
+    /// La décision et ses boutons, et leur rang dans le détail : le focus qui y entre les ramène à
+    /// l'écran, quelle que soit la hauteur de la fenêtre.
+    decision_focus: FocusHandle,
+    decision_at: usize,
     form: Option<Entity<NodeForm>>,
     /// Lecture du journal en cours ; `true` : à refaire.
     chat_reading: Option<bool>,
     chat_timer: Option<Task<()>>,
     live_reading: bool,
     live_timer: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 /// Rang à partir duquel redemander le journal : le premier outil sans résultat parmi les derniers
@@ -246,7 +306,12 @@ impl NodePanel {
             let state = TextareaState::new(window, cx);
             state.placeholder(t(placeholder))
         });
+        let decision_focus = cx.focus_handle();
         let subscriptions = [
+            cx.on_focus_in(&decision_focus, window, |this, _, cx| {
+                this.scroll.scroll_to_item(this.decision_at);
+                cx.notify();
+            }),
             cx.observe(view, |_, _, cx| cx.notify()),
             cx.subscribe(&workspace, |this, _, event: &CoreEvent, cx| {
                 if let CoreEvent::Project { event, .. } = event {
@@ -272,8 +337,13 @@ impl NodePanel {
             toggled: HashSet::new(),
             live: Vec::new(),
             files: Files::Unread,
+            review: None,
+            review_ticket: 0,
             seen: None,
             scroll: ScrollHandle::new(),
+            focus: cx.focus_handle().tab_stop(true),
+            decision_focus,
+            decision_at: 0,
             form: None,
             chat_reading: None,
             chat_timer: None,
@@ -533,6 +603,30 @@ impl NodePanel {
         }
     }
 
+    /// Relit le run d'une validation, en tâche de fond : la dernière lecture seule compte.
+    fn load_review(&mut self, data: &NodeData, cx: &mut Context<Self>) {
+        let Some(Work::Run(repo)) = data.work() else {
+            self.review = None;
+            return;
+        };
+        let Some((core, root)) = self.project(cx) else {
+            return;
+        };
+        self.review_ticket += 1;
+        let ticket = self.review_ticket;
+        let reading = executor::spawn(work_diff::read_review(core, root, repo));
+        cx.spawn(async move |this, cx| {
+            let result = flatten(reading.await);
+            let _ = this.update(cx, |this, cx| {
+                if this.review_ticket == ticket {
+                    this.review = result.ok();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn load_files(&mut self, cx: &mut Context<Self>) {
         if matches!(self.files, Files::Reading) {
             return;
@@ -545,27 +639,11 @@ impl NodePanel {
         if matches!(self.files, Files::Unread | Files::Missing(_)) {
             self.files = Files::Reading;
         }
-        let reading = executor::spawn(async move {
-            let task = find_task(&core, &root, &task).await?;
-            if !task.exists {
-                return Err(Error::msg(t("native.node.noWorktree").to_string()));
-            }
-            let read = move || read_diff(&task.worktree, &task.base_sha);
-            executor::spawn_blocking(read)
-                .await
-                .map_err(|e| Error::msg(e.to_string()))?
-        });
+        let reading = executor::spawn(work_diff::read(core, root, Work::Task(task)));
         cx.spawn(async move |this, cx| {
             let result = flatten(reading.await);
             let _ = this.update(cx, |this, cx| {
-                this.files = match result {
-                    Ok((files, truncated)) => Files::Ready {
-                        count: files.len(),
-                        diff: cx.new(|cx| DiffState::new(files, cx)),
-                        truncated,
-                    },
-                    Err(error) => Files::Missing(error.into()),
-                };
+                this.files = work_diff::shown(result, cx);
                 cx.notify();
             });
         })
@@ -597,6 +675,7 @@ impl NodePanel {
     /// a été remplacé pendant la question.
     fn ask_first(
         &self,
+        action: NodeActionId,
         question: &str,
         accept: &str,
         window: &mut Window,
@@ -610,7 +689,12 @@ impl NodePanel {
             view,
             window,
             cx,
-            move |view, window, cx| done(view, node.clone(), window.window_handle(), cx),
+            move |view, window, cx| {
+                // L'état a pu changer pendant la question.
+                if view.still(&node, action, cx) {
+                    done(view, node.clone(), window.window_handle(), cx);
+                }
+            },
         );
     }
 
@@ -651,7 +735,15 @@ impl NodePanel {
         use NodeActionId as A;
         let Some(data) = self.data(cx) else { return };
         let reads = matches!(action, A::Session | A::Watch | A::SeeChanges);
-        if (data.read_only || !data.applied) && !reads {
+        if (data.read_only || !data.applied || data.busy) && !reads {
+            return;
+        }
+        // Le bouton a pu être dessiné avant un changement d'état.
+        let node = self.node.clone();
+        let still = self
+            .view
+            .update(cx, |view, cx| view.still(&node, action, cx));
+        if !still.unwrap_or(false) {
             return;
         }
         let task = data.node.task_id.clone();
@@ -664,6 +756,7 @@ impl NodePanel {
             A::Reject => self.decide(NodeAction::Reject, window, cx),
             A::CancelClimb => self.decide(NodeAction::CancelClimb, window, cx),
             A::Reset => self.ask_first(
+                action,
                 "orchestrator.node.resetConfirm",
                 "orchestrator.node.reset",
                 window,
@@ -671,6 +764,7 @@ impl NodePanel {
                 |view, node, from, cx| view.decide(node, NodeAction::Reset, from, cx),
             ),
             A::Stop => self.ask_first(
+                action,
                 "orchestrator.node.stopConfirm",
                 "orchestrator.node.stop",
                 window,
@@ -680,6 +774,7 @@ impl NodePanel {
             A::TakeOver => {
                 if let Some(task) = task {
                     self.ask_first(
+                        action,
                         "orchestrator.node.takeOverConfirm",
                         "orchestrator.node.takeOver",
                         window,
@@ -696,8 +791,22 @@ impl NodePanel {
                 }
             }
             A::Watch => self.show_tab(PanelTab::Journal, cx),
-            A::SeeChanges => run::review(&self.workspace, data.node.repo.clone(), window, cx),
+            A::SeeChanges => self.see_changes(cx),
         }
+    }
+
+    /// Montre les changements dans le centre ; Échap y ramène à ce nœud.
+    pub(in crate::ui) fn see_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = self.data(cx) else { return };
+        let Some(work) = data.work() else { return };
+        let origin = Origin {
+            graph: self.graph,
+            node: self.node.clone(),
+            title: data.title(),
+        };
+        // La page est dans la fenêtre du projet.
+        self.raise(cx);
+        work_diff::open(&self.workspace, origin, work, cx);
     }
 
     pub(in crate::ui) fn toggle_pause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -747,25 +856,15 @@ impl NodePanel {
     // Cadre
     // -----------------------------------------------------------------------
 
+    /// Identifiant et type, puis l'état et le titre.
     fn head(&self, data: &NodeData, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let node = &data.node;
         let theme = cx.theme();
-        let color = tone_color(tone(node.state), cx);
-        let title = if node.title.trim().is_empty() {
-            t(&format!("orchestrator.kind.{}", kind_key(node.kind)))
-        } else {
-            node.title.clone().into()
-        };
-        let mut facts = vec![node.id.clone()];
-        if node.kind == NodeKind::Agent {
-            let model = node.agent_model(&data.config).unwrap_or_else(|| {
-                let executor = node.executor_in(&data.config);
-                executor.assistant().name().to_string()
-            });
-            facts.push(model);
-        } else {
-            facts.push(t(&format!("orchestrator.kind.{}", kind_key(node.kind))).to_string());
-        }
+        let muted = theme.muted_foreground;
+        let state = state_style::node_of(node.kind, node.state);
+        let kind = t(&format!("orchestrator.kind.{}", kind_key(node.kind)));
+        let title = data.title();
+        let mut facts = Vec::new();
         if node.risk != Risk::Low {
             let risk = match node.risk {
                 Risk::Medium => "medium",
@@ -777,33 +876,55 @@ impl NodePanel {
             let count = node.attempts.to_string();
             facts.push(t_with("native.node.attempts", &[("count", &count)]).to_string());
         }
-        h_flex()
-            .items_start()
-            .gap_2()
-            .px_3()
-            .py_2()
+        let whole = title.clone();
+        v_flex()
+            .flex_none()
+            .gap(SPACE_XS)
+            .px(SPACE_LG)
+            .py(SPACE_SM)
             .border_b_1()
             .border_color(theme.border)
-            .child(Icon::new(kind_icon(node.kind)).text_color(color))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                h_flex()
+                    .gap(SPACE_SM)
+                    .text_xs()
+                    .text_color(muted)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(node.id.clone()),
+                    )
+                    .child(Icon::new(kind_icon(node.kind)).small())
+                    .child(div().flex_1().min_w_0().truncate().child(kind))
+                    .children(place_buttons(self.place, &self.view, &self.node)),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(SPACE_SM)
                     .child(
                         h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .text_xs()
-                            .child(div().text_color(color).child(state_label(node.state)))
-                            .child(
-                                div()
-                                    .text_color(theme.muted_foreground)
-                                    .child(facts.join(" · ")),
-                            ),
-                    ),
+                            .gap(SPACE_XS)
+                            .text_color(state.color(cx))
+                            .child(state.icon(cx).small())
+                            .child(state.label()),
+                    )
+                    .children((!facts.is_empty()).then(|| {
+                        let facts = facts.join(" · ");
+                        div().text_xs().text_color(muted).child(facts)
+                    })),
             )
-            .children(place_buttons(self.place, &self.view, &self.node))
+            .child(
+                div()
+                    .id("titre-noeud")
+                    .line_clamp(3)
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title)
+                    .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx)),
+            )
     }
 
     /// Onglets qui ont un sens pour ce nœud.
@@ -870,7 +991,7 @@ impl NodePanel {
     }
 
     /// Pied : suivre la session, prendre la main, arrêter, point de pause.
-    fn foot(&self, data: &NodeData, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn foot(&self, data: &NodeData, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         use NodeActionId as A;
         let node = &data.node;
         let actions = run_actions(ActionNode::of(node), node.task_id.is_some());
@@ -924,17 +1045,106 @@ impl NodePanel {
                 .disabled(data.busy || data.read_only || !data.applied)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_pause(window, cx)))
         });
-        h_flex()
-            .flex_wrap()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .when(data.busy, |foot| foot.child(Spinner::new().small()))
-            .children(buttons)
-            .children(give_back)
-            .children(pause)
+        if !data.busy && buttons.is_empty() && give_back.is_none() && pause.is_none() {
+            return None;
+        }
+        // Une décision explique déjà, au-dessus de ses boutons, pourquoi ils sont grisés.
+        let refusal = data.refusal().filter(|_| !ActionNode::of(node).waiting());
+        Some(
+            v_flex()
+                .debug_selector(|| "pied-noeud".into())
+                .flex_none()
+                .gap(SPACE_SM)
+                .px(SPACE_LG)
+                .py(SPACE_SM)
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .children(refusal.map(|key| detail::refused(key, cx)))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(SPACE_SM)
+                        .when(data.busy, |foot| foot.child(Spinner::new().small()))
+                        .children(buttons)
+                        .children(give_back)
+                        .children(pause),
+                ),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // Clavier
+    // -----------------------------------------------------------------------
+
+    /// Un champ du panneau a le focus.
+    fn writing(&self, window: &Window, cx: &gpui::App) -> bool {
+        let reasons = self.choices.reasons.iter();
+        self.instruction.focus_handle(cx).is_focused(window)
+            || reasons
+                .map(|reason| reason.focus_handle(cx))
+                .any(|focus| focus.is_focused(window))
+    }
+
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Le formulaire a ses propres champs, et ne se quitte pas d'une touche.
+        if self.form.is_some() {
+            return false;
+        }
+        match leave(self.writing(window, cx), self.tab, self.place) {
+            Leave::Field => self.focus.focus(window, cx),
+            Leave::Tab => {
+                self.show_tab(PanelTab::Detail, cx);
+                self.focus.focus(window, cx);
+            }
+            Leave::Node => {
+                let canvas = self.view.update(cx, |view, cx| {
+                    view.deselect(cx);
+                    view.focus_handle(cx)
+                });
+                if let Ok(canvas) = canvas {
+                    canvas.focus(window, cx);
+                }
+            }
+            Leave::Nothing => return false,
+        }
+        true
+    }
+}
+
+/// Ce que quitte Échap dans le panneau.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leave {
+    /// Le champ : ce qui y est écrit reste.
+    Field,
+    /// L'onglet, pour revenir au détail du même nœud.
+    Tab,
+    /// Le nœud, pour revenir au canevas.
+    Node,
+    Nothing,
+}
+
+fn leave(writing: bool, tab: PanelTab, place: Place) -> Leave {
+    if writing {
+        Leave::Field
+    } else if tab != PanelTab::Detail {
+        Leave::Tab
+    } else if place == Place::Window {
+        // Sa fenêtre se ferme par sa croix.
+        Leave::Nothing
+    } else {
+        Leave::Node
+    }
+}
+
+/// Largeur du panneau ancré : celle du cadre, un peu plus pour un texte agrandi.
+fn width(window: Size<Pixels>, text: Pixels) -> Pixels {
+    let scale = (f32::from(text) / 13.).clamp(1., 1.3);
+    Frame::of(window).right * scale
+}
+
+impl Focusable for NodePanel {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -944,14 +1154,29 @@ impl Render for NodePanel {
             .id("panneau-noeud")
             .map(|panel| match self.place {
                 Place::Docked => panel
-                    .w(px(WIDTH))
+                    .w(width(window.viewport_size(), cx.theme().font_size))
                     .flex_none()
                     .h_full()
                     .border_l_1()
                     .border_color(cx.theme().border),
                 Place::Floating | Place::Window => panel.size_full(),
             })
-            .text_sm();
+            .debug_selector(|| "panneau-noeud".into())
+            .track_focus(&self.focus)
+            .text_base()
+            .text_color(cx.theme().foreground)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.key == "escape" && !key.modifiers.modified() && this.escape(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // Avant un champ de saisie, qui garderait la touche.
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.escape(window, cx) {
+                    cx.stop_propagation();
+                }
+            }));
         if std::mem::take(&mut self.sent) {
             self.instruction
                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -971,9 +1196,13 @@ impl Render for NodePanel {
         self.form = None;
         self.follow_review(&data, window, cx);
         let now = (data.node.state, data.node.attempts);
+        let first = self.seen.is_none();
         let changed = self.seen.replace(now).is_some_and(|seen| seen != now);
         if std::mem::take(&mut self.unread) || changed {
             self.refresh(cx);
+        }
+        if data.node.kind == NodeKind::Approval && (first || changed) {
+            self.load_review(&data, cx);
         }
         let tabs = Self::tabs(&data);
         if !tabs.contains(&self.tab) {
@@ -1002,23 +1231,11 @@ impl Render for NodePanel {
                     .child(Spinner::new().xsmall())
                     .child(div().flex_1().min_w_0().truncate().child(text))
             });
-        let message = data.node.message.clone().map(|message| {
-            div()
-                .id("message-noeud")
-                .max_h(px(120.))
-                .overflow_y_scroll()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .bg(theme.muted)
-                .child(SharedString::from(message))
-        });
         panel
             .child(self.head(&data, cx))
             .children(activity)
-            .children(message)
             .child(self.tab_bar(tabs, &data, cx))
             .child(div().flex_1().min_h_0().child(body))
-            .child(self.foot(&data, cx))
+            .children(self.foot(&data, cx))
     }
 }

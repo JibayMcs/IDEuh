@@ -4,15 +4,23 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{App, Context, Entity, Window, px};
+use gpui::{App, Context, Entity, EventEmitter, Window, px};
 use gpui_component::dock::{
-    BasePanelView, DockArea, DockEvent, DockLayout, DockPlacement, PanelInfo, PanelState,
+    BasePanelView, DockArea, DockEvent, DockLayout, DockPlacement, NodeId, PanelInfo, PanelState,
 };
 
 use super::arrangement::{Arrangement, Tree, View, ZONES};
 use crate::app;
+use crate::ui::style::Frame;
 
 pub type Panels = HashMap<View, Arc<dyn BasePanelView>>;
+
+/// L'utilisateur a demandé ce panneau (icône, commande, onglet du dock), déjà à l'écran ou non.
+/// Rouvrir la zone où il est rangé n'est pas le demander.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chosen(pub View);
+
+impl EventEmitter<Chosen> for Layout {}
 
 pub struct Layout {
     area: Entity<DockArea>,
@@ -21,6 +29,10 @@ pub struct Layout {
     arrangement: Arrangement,
     /// Zone dessinée à la place du centre, quand il est vide.
     fill: Option<DockPlacement>,
+    /// Première ouverture : rien n'est enregistré, et l'utilisateur n'a encore rien changé.
+    untouched: bool,
+    /// Le projet a des conversations.
+    has_sessions: bool,
 }
 
 impl Layout {
@@ -36,12 +48,16 @@ impl Layout {
             }
         })
         .detach();
-        let arrangement = Arrangement::from_file(app::state(cx).read(cx).layout());
+        let saved = Arrangement::from_file(app::state(cx).read(cx).layout());
+        let untouched = saved.is_none();
+        let frame = Frame::of(window.viewport_size());
         let mut this = Self {
             area,
             panels,
-            arrangement,
+            arrangement: saved.unwrap_or_else(|| Arrangement::first(frame)),
             fill: None,
+            untouched,
+            has_sessions: false,
         };
         this.apply(window, cx);
         this
@@ -51,12 +67,26 @@ impl Layout {
         &self.arrangement
     }
 
+    /// Le projet a des conversations. À la première ouverture, leur zone se déplie ; ensuite, ce que
+    /// l'utilisateur a choisi prime. Rien n'est enregistré : ce n'est pas un choix.
+    pub fn found_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.has_sessions = true;
+        if !self.untouched || self.arrangement.is_shown(View::Claude) {
+            return;
+        }
+        let before = self.arrangement.clone();
+        self.arrangement.show(View::Claude);
+        self.toggle_docks(&before, window, cx);
+        cx.notify();
+    }
+
     /// Met un panneau à l'écran, où qu'il soit rangé.
     pub fn show(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         self.unzoom_for(view, window, cx);
         if !self.arrangement.is_shown(view) {
             self.edit(window, cx, |arrangement| arrangement.show(view));
         }
+        cx.emit(Chosen(view));
     }
 
     /// Masque un panneau jusqu'à ce qu'on le redemande.
@@ -93,30 +123,77 @@ impl Layout {
 
     /// Lève le zoom d'un groupe qui masque `view` ; vrai s'il y en avait un.
     fn unzoom_for(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(panel) = self.panels.get(&view) else {
+        let Some(zoomed) = self.area.read(cx).zoomed_group() else {
             return false;
         };
-        let panel = panel.panel_id(cx);
-        let area = self.area.read(cx);
-        let Some(zoomed) = area.zoomed_group() else {
-            return false;
-        };
-        let mut placements = ZONES.into_iter().chain([DockPlacement::Center]);
-        let group = placements.find_map(|p| area.layout(p)?.find_panel_node(panel));
-        if group == Some(zoomed) {
+        if !self.panels.contains_key(&view) || self.group_of(view, cx) == Some(zoomed) {
             return false;
         }
-        self.area
-            .update(cx, |area, cx| area.set_zoomed_out(window, cx));
+        self.unzoom(window, cx);
         true
     }
 
+    fn unzoom(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.area
+            .update(cx, |area, cx| area.set_zoomed_out(window, cx));
+    }
+
+    /// Groupe d'onglets du dock où est un panneau ; `None` s'il est masqué.
+    fn group_of(&self, view: View, cx: &App) -> Option<NodeId> {
+        let panel = self.panels.get(&view)?.panel_id(cx);
+        let area = self.area.read(cx);
+        let mut placements = ZONES.into_iter().chain([DockPlacement::Center]);
+        placements.find_map(|p| area.layout(p)?.find_panel_node(panel))
+    }
+
+    /// Agrandit l'éditeur et les graphes à toute la place du projet, ou les remet à la leur.
+    pub fn toggle_center_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let zoomed = self.area.read(cx).zoomed_group();
+        if zoomed.is_some() && zoomed == self.group_of(View::Editor, cx) {
+            return self.unzoom(window, cx);
+        }
+        self.show(View::Editor, window, cx);
+        if let Some(group) = self.group_of(View::Editor, cx) {
+            self.area
+                .update(cx, |area, cx| area.set_zoomed_in(group, window, cx));
+        }
+    }
+
+    /// Range un panneau dans une autre zone, comme le ferait un glisser-déposer.
+    #[cfg(test)]
+    pub fn move_to(
+        &mut self,
+        view: View,
+        placement: DockPlacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(window, cx, |arrangement| {
+            arrangement.move_to(view, placement)
+        });
+    }
+
+    /// Ouvre une zone, ou la replie. Un zoom se lève d'abord : la vue agrandie d'une zone repliée ne
+    /// montrerait plus rien.
     pub fn toggle_zone(
         &mut self,
         placement: DockPlacement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(zoomed) = self.area.read(cx).zoomed_group() {
+            let drawn = match self.fill == Some(placement) {
+                true => DockPlacement::Center,
+                false => placement,
+            };
+            let tree = self.area.read(cx).layout(drawn);
+            let inside = tree.is_some_and(|tree| tree.find_node(zoomed).is_some());
+            self.unzoom(window, cx);
+            // Ouverte, mais cachée par la vue agrandie : on la demande, pas de la replier.
+            if !inside && self.arrangement.zone(placement).is_some_and(|z| z.open) {
+                return;
+            }
+        }
         self.edit(window, cx, |arrangement| {
             if let Some(zone) = arrangement.zone_mut(placement) {
                 zone.open = !zone.open;
@@ -124,11 +201,14 @@ impl Layout {
         });
     }
 
-    /// Positions, tailles et panneaux masqués par défaut.
+    /// Positions, tailles et panneaux masqués de la première ouverture, dans la fenêtre d'aujourd'hui.
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(window, cx, |arrangement| {
-            *arrangement = Arrangement::default()
-        });
+        self.unzoom(window, cx);
+        let mut first = Arrangement::first(Frame::of(window.viewport_size()));
+        if self.has_sessions {
+            first.show(View::Claude);
+        }
+        self.edit(window, cx, |arrangement| *arrangement = first);
     }
 
     fn edit(
@@ -246,7 +326,21 @@ impl Layout {
         if found == self.arrangement {
             return;
         }
-        self.arrangement = found;
+        let before = std::mem::replace(&mut self.arrangement, found);
+        // Un onglet du dock, choisi dans une zone qui était déjà ouverte.
+        for view in View::ALL {
+            let mut zones = before
+                .place(view)
+                .and_then(|at| before.zone(at))
+                .into_iter();
+            if self.arrangement.is_shown(view)
+                && !before.is_shown(view)
+                && !before.is_hidden(view)
+                && zones.all(|zone| zone.open)
+            {
+                cx.emit(Chosen(view));
+            }
+        }
         // Une zone ouverte ou fermée alors que le centre est vide : sa place change de main.
         if self.arrangement.fill() != self.fill {
             self.apply(window, cx);
@@ -255,7 +349,8 @@ impl Layout {
         cx.notify();
     }
 
-    fn save(&self, cx: &mut Context<Self>) {
+    fn save(&mut self, cx: &mut Context<Self>) {
+        self.untouched = false;
         // Échec impossible : des noms, des nombres et des booléens.
         if let Ok(native) = serde_json::to_value(&self.arrangement) {
             app::state(cx).update(cx, |state, cx| state.save_layout(native, cx));

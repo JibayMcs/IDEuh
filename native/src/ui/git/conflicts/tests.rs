@@ -6,12 +6,14 @@ use gpui_component::WindowExt;
 use ideuh_core::git_model::conflicts::{Choice, RegionKind, parse_conflicts};
 use ideuh_core::platform::Slash;
 
+use super::render::Stage;
 use super::{ConflictsPage, Side, ask_abort, side_lines};
 use crate::editor::Layer;
 use crate::ui::git::changes::tests::{
     Opened, accept, confirm, frame, git, idle, lines, open, press, repository, wait,
 };
 use crate::ui::graph::tabs::CenterTabs;
+use crate::ui::i18n::{t, t_with};
 
 /// Fusion arrêtée : `a.txt` change des deux côtés aux lignes 2 et 8, `b.txt` est supprimé par la
 /// branche fusionnée.
@@ -281,4 +283,237 @@ fn a_resolution_survives_a_change_of_folder(cx: &mut TestAppContext) {
     wait(cx, "résolution commencée", in_progress);
     select("front", cx);
     assert!(in_progress(cx));
+}
+
+/// `main.rs` et `lib.rs` changent des deux côtés ; `un.txt` seulement dans la branche fusionnée.
+fn merge_of(root: &Path, conflicted: &[&str]) {
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    let body = |call: &str| format!("fn main() {{\n    {call}();\n}}\n");
+    repository(root);
+    for name in conflicted {
+        write(name, &body("départ"));
+    }
+    write("un.txt", "un\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "fichiers"]);
+    git(root, &["checkout", "-q", "-b", "autre"]);
+    for name in conflicted {
+        write(name, &body("salut"));
+    }
+    write("un.txt", "un, modifié\n");
+    git(root, &["commit", "-q", "-am", "eux"]);
+    git(root, &["checkout", "-q", "main"]);
+    for name in conflicted {
+        write(name, &body("hello"));
+    }
+    git(root, &["commit", "-q", "-am", "nous"]);
+    let merge = Command::new("git")
+        .current_dir(root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["merge", "autre"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "la fusion s'arrête");
+}
+
+fn stage(page: &Entity<ConflictsPage>, cx: &mut VisualTestContext) -> Stage {
+    page.read_with(cx, |p, cx| p.stage(p.shown.as_ref().unwrap(), cx))
+}
+
+/// Un seul conflit, et un fichier modifié sans conflit : plus de marqueur ne termine rien, seul
+/// l'état relu par Git permet de continuer.
+#[gpui::test]
+fn one_conflict_is_settled_by_git_only(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| merge_of(root, &["main.rs"]));
+    let project = opened.git.clone();
+    let main = root.join("main.rs");
+    let step = |cx: &mut VisualTestContext| {
+        project.read_with(cx, |g, _| super::ops::next_step(g).unwrap().to_string())
+    };
+    let why = |cx: &mut VisualTestContext| {
+        project.read_with(cx, |g, _| super::blocked::reasons(g)[0].to_string())
+    };
+    assert!(step(cx).contains("main.rs") && why(cx).contains("main.rs"));
+    let locked = project.read_with(cx, |g, _| super::commit_locked(g));
+    assert!(locked.is_some());
+
+    let page = shown(&opened, &main.slash(), cx);
+    wait(cx, "conflit compté", |cx| {
+        stage(&page, cx) == Stage::Conflicts(1)
+    });
+    assert_eq!(
+        page.read_with(cx, |p, _| p.shown.as_ref().unwrap().incoming.clone()),
+        Some("autre".into())
+    );
+    assert_eq!(
+        project.read_with(cx, |g, _| g.resolving.clone()),
+        Some(main.slash())
+    );
+    frame(cx);
+
+    page.update_in(cx, |p, window, cx| p.accept(Choice::Both, window, cx));
+    assert_eq!(stage(&page, cx), Stage::ToConfirm);
+    assert!(step(cx).contains("main.rs"), "Git le voit toujours");
+    project.update_in(cx, |g, window, cx| g.resume(window, cx));
+    assert!(project.read_with(cx, |g, _| g.busy().is_none()));
+    frame(cx);
+
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| p.mark_resolved(window, cx));
+    wait(cx, "résolu d'après Git", |cx| {
+        stage(&page, cx) == Stage::Settled
+    });
+    assert_eq!(
+        std::fs::read_to_string(&main).unwrap(),
+        "fn main() {\n    hello();\n    salut();\n}\n"
+    );
+    assert!(!step(cx).contains("main.rs"));
+    // Le commit attend encore « Continuer ».
+    assert!(
+        project
+            .read_with(cx, |g, _| super::commit_locked(g))
+            .is_some()
+    );
+    frame(cx);
+    wait(cx, "dépôt libre", |cx| {
+        project.read_with(cx, |g, _| g.busy().is_none())
+    });
+    project.update_in(cx, |g, window, cx| g.resume(window, cx));
+    wait(cx, "fusion terminée", |cx| {
+        operation(&opened, cx).is_none()
+    });
+    assert!(
+        project
+            .read_with(cx, |g, _| super::commit_locked(g))
+            .is_none()
+    );
+    frame(cx);
+}
+
+/// Deux conflits à la fois : le premier résolu mène au second, et ne permet pas de continuer.
+#[gpui::test]
+fn two_conflicted_files_are_resolved_one_after_the_other(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| merge_of(root, &["lib.rs", "main.rs"]));
+    let project = opened.git.clone();
+    let (lib, main) = (root.join("lib.rs").slash(), root.join("main.rs").slash());
+    let page = shown(&opened, &lib, cx);
+    wait(cx, "conflit compté", |cx| {
+        stage(&page, cx) == Stage::Conflicts(1)
+    });
+    frame(cx);
+    page.update_in(cx, |p, window, cx| p.accept(Choice::Ours, window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| p.mark_resolved(window, cx));
+    wait(cx, "fichier suivant", |cx| {
+        page.read_with(cx, |p, _| p.shown.as_ref().unwrap().path == main)
+            && stage(&page, cx) == Stage::Conflicts(1)
+    });
+    assert_eq!(
+        project.read_with(cx, |g, _| g.resolving.clone()),
+        Some(main)
+    );
+    wait(cx, "dépôt libre", |cx| {
+        project.read_with(cx, |g, _| g.busy().is_none())
+    });
+    project.update_in(cx, |g, window, cx| g.resume(window, cx));
+    assert!(project.read_with(cx, |g, _| g.busy().is_none()));
+    assert_eq!(operation(&opened, cx).as_deref(), Some("merge"));
+}
+
+/// Enregistrement impossible : le fichier n'est pas marqué résolu, et le texte reste.
+#[gpui::test]
+fn a_failed_save_resolves_nothing(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| merge_of(root, &["main.rs"]));
+    let main = root.join("main.rs");
+    let page = shown(&opened, &main.slash(), cx);
+    wait(cx, "conflit compté", |cx| {
+        stage(&page, cx) == Stage::Conflicts(1)
+    });
+    page.update_in(cx, |p, window, cx| p.accept(Choice::Theirs, window, cx));
+    cx.run_until_parked();
+    // Un dossier à la place du fichier : l'écriture échoue, quels que soient les droits.
+    std::fs::remove_file(&main).unwrap();
+    std::fs::create_dir(&main).unwrap();
+    std::fs::write(main.join("x"), "x").unwrap();
+    page.update_in(cx, |p, window, cx| p.mark_resolved(window, cx));
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let staged = git(&root, &["ls-files", "--unmerged", "main.rs"]);
+    assert!(!staged.is_empty(), "toujours en conflit pour Git");
+    assert_eq!(operation(&opened, cx).as_deref(), Some("merge"));
+    let editor = opened.editor(cx);
+    assert!(editor.read_with(cx, |e, _| e.is_dirty(&main)));
+}
+
+/// La page qui explique le blocage suit l'état Git.
+#[gpui::test]
+fn the_blocked_commit_is_explained(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| merge_of(root, &["lib.rs", "main.rs"]));
+    let editor = opened.editor(cx);
+    let workspace = opened.git.read_with(cx, |g, _| g.workspace().clone());
+    let tabs = cx.update(|window, cx| cx.new(|cx| CenterTabs::new(workspace, editor, window, cx)));
+    opened.view.update(cx, |v, cx| v.explain(cx));
+    cx.run_until_parked();
+    let page = tabs.read_with(cx, |t, _| t.active_page().map(String::from));
+    assert_eq!(page.as_deref(), Some("commit-bloque"));
+    let title = |cx: &mut VisualTestContext| tabs.read_with(cx, |t, _| t.active_title().unwrap());
+    assert_eq!(title(cx), t("native.git.operation.title.merge"));
+    let reasons =
+        |cx: &mut VisualTestContext| opened.git.read_with(cx, |g, _| super::blocked::reasons(g));
+    assert_eq!(reasons(cx).len(), 3);
+    assert!(reasons(cx)[0].contains('2'));
+    git(&root, &["merge", "--abort"]);
+    wait(cx, "fusion abandonnée", |cx| {
+        operation(&opened, cx).is_none()
+    });
+    assert_eq!(reasons(cx).len(), 1);
+    // Son onglet suit : la fusion n'est plus en cours.
+    assert_eq!(title(cx), t("native.git.operation.none"));
+}
+
+/// L'onglet des conflits nomme le fichier montré, et la ligne repérée est celle de l'onglet affiché.
+#[gpui::test]
+fn the_tab_names_the_file_and_the_row_follows_the_tab(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| merge_of(root, &["lib.rs", "main.rs"]));
+    let editor = opened.editor(cx);
+    let workspace = opened.git.read_with(cx, |g, _| g.workspace().clone());
+    let tabs =
+        cx.update(|window, cx| cx.new(|cx| CenterTabs::new(workspace, editor.clone(), window, cx)));
+    let [lib, main, un] = ["lib.rs", "main.rs", "un.txt"].map(|name| root.join(name).slash());
+    let viewed = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        opened
+            .git
+            .read_with(cx, |g, _| g.viewed().map(String::from))
+    };
+    let title = |cx: &mut VisualTestContext| tabs.read_with(cx, |t, _| t.active_title().unwrap());
+    let conflict = |name: &str| t_with("native.git.conflicts.tab", &[("name", name)]);
+    let show = |path: &str, cx: &mut VisualTestContext| {
+        opened.view.update(cx, |v, cx| v.show(path, cx));
+    };
+    for (path, name) in [(&main, "main.rs"), (&lib, "lib.rs")] {
+        show(path, cx);
+        assert_eq!(viewed(cx).as_ref(), Some(path));
+        assert_eq!(title(cx), conflict(name));
+    }
+    show(&un, cx);
+    assert_eq!(viewed(cx), Some(un.clone()));
+    // Un autre onglet, sans rien ouvrir ni fermer.
+    editor.update_in(cx, |e, window, cx| {
+        e.request_open(root.join("un.txt"), window, cx);
+    });
+    assert_eq!(viewed(cx), None);
+    show(&un, cx);
+    assert_eq!(viewed(cx), Some(un));
+    tabs.update_in(cx, |t, window, cx| t.close_active(window, cx));
+    assert_eq!(viewed(cx), Some(lib), "l'onglet voisin prend la place");
+    show(&main, cx);
+    cx.run_until_parked();
+    git(&root, &["merge", "--abort"]);
+    wait(cx, "fusion abandonnée", |cx| {
+        operation(&opened, cx).is_none()
+    });
+    assert_eq!(title(cx), t("native.git.operation.none"));
 }

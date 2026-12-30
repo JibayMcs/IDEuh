@@ -5,38 +5,55 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use gpui::{Hsla, SharedString};
-use ideuh_core::graph_model::layout::{Dir, NODE_H, OBJECTIVE};
+use ideuh_core::graph_model::layout::{Dir, NODE_H, NODE_W, OBJECTIVE};
 use ideuh_core::graph_model::selection::CardBox;
-use ideuh_core::orchestrator::{GraphNode, NodeState};
+use ideuh_core::orchestrator::NodeState;
 
 use super::links::{Step, Writer, arrow};
-use super::paint::{Colors, kind_icon, tone};
+use super::paint::{Colors, kind_icon};
 use super::state::{
-    At, Board, FOLD, GRIP, HANDLE_R, LABEL_H, Link, MIN_THUMB_ZOOM, THUMB_H, THUMB_W, is_end,
+    At, Board, FOLD_SIDE, HANDLE_R, LABEL_H, Link, OVERVIEW_ZOOM, THUMB_H, THUMB_W, is_end,
 };
 use crate::ui::icons::IconName;
+use crate::ui::state_style::{self, StateStyle, Tone};
+use crate::ui::style;
 
 /// Titre et texte des cartes : corps, et hauteur d'une ligne.
-pub const TITLE: (f64, f64) = (13., 17.);
+const TITLE: (f64, f64) = (13., 17.);
 const DETAIL: (f64, f64) = (11., 15.);
-/// Marges à gauche et à droite du texte d'une carte.
-pub const TEXT_PAD: f64 = 22.;
+/// Type, état et pied d'une carte ; identifiant, à chasse fixe.
+const LABEL: f64 = 11.5;
+const FOOT: f64 = 10.;
+const ID: f64 = 10.5;
+/// Largeur d'un caractère à chasse fixe, en corps.
+const MONO: f64 = 0.62;
+/// Marge du texte d'une carte, à gauche et à droite.
+const PAD: f64 = 12.;
+/// Début d'un texte précédé d'une icône.
+const AFTER_ICON: f64 = 31.;
+const ICON: f64 = 13.;
+/// Lignes d'une carte : type et identifiant, titre, puis l'état sous la dernière ligne du titre.
+const KIND_Y: f64 = 10.;
+const TITLE_Y: f64 = 32.;
+const STATE_GAP: f64 = 9.;
+/// De l'état au texte d'une carte agrandie, et place de son pied depuis le bas.
+const DETAIL_GAP: f64 = 22.;
+const FOOT_UP: f64 = 23.;
 /// Lignes de titre au plus.
-pub const TITLE_LINES: usize = 4;
-/// Place de l'état dans l'en-tête d'une carte.
-const STATE_X: f64 = 30.;
-const STATE_W: f64 = 94.;
+const TITLE_LINES: usize = 4;
+/// Bulle du titre complet, en pixels : largeur du texte, marge, écart avec la carte.
+const BUBBLE: (f64, f64, f64) = (280., 10., 6.);
 
 /// Textes d'une carte, préparés quand le graphe change et non à chaque image.
 #[derive(Default)]
 pub struct CardText {
-    /// État, ou nom de la carte de l'objectif et de celle de la fusion.
+    pub kind: SharedString,
+    /// Identifiant du nœud ; vide pour l'objectif et la fusion.
+    pub id: SharedString,
     pub state: SharedString,
-    pub model: SharedString,
     pub title: SharedString,
+    /// Message, commande ou consigne : sur une carte agrandie, et sous le nom d'un repère.
     pub detail: SharedString,
-    /// Le même texte, plus long : pour une carte agrandie.
-    pub long: SharedString,
     pub foot: SharedString,
 }
 
@@ -91,6 +108,13 @@ pub struct Border {
     pub dashed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Text {
     pub content: SharedString,
@@ -100,8 +124,38 @@ pub struct Text {
     pub width: f64,
     pub size: f64,
     pub bold: bool,
+    /// À chasse fixe.
+    pub mono: bool,
     pub color: Hsla,
-    pub right: bool,
+    pub align: Align,
+}
+
+impl Text {
+    /// Une ligne ordinaire, à gauche.
+    fn new(content: &SharedString, at: At, width: f64, size: f64, color: Hsla) -> Self {
+        Self {
+            content: content.clone(),
+            at,
+            width,
+            size,
+            bold: false,
+            mono: false,
+            color,
+            align: Align::Left,
+        }
+    }
+
+    fn bold(self) -> Self {
+        Self { bold: true, ..self }
+    }
+
+    fn mono(self) -> Self {
+        Self { mono: true, ..self }
+    }
+
+    fn align(self, align: Align) -> Self {
+        Self { align, ..self }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,13 +166,6 @@ pub enum Item {
         fill: Hsla,
         /// Dessinée à l'intérieur.
         border: Option<Border>,
-    },
-    /// Liseré à gauche d'une carte aux coins arrondis.
-    Edge {
-        area: Area,
-        radius: f64,
-        width: f64,
-        color: Hsla,
     },
     Stroke {
         steps: Vec<Step>,
@@ -227,13 +274,16 @@ impl Wraps {
         {
             return lines.wrapped.clone();
         }
-        let (width, extra) = (size.0 - TEXT_PAD, size.1 - NODE_H);
+        let (width, extra) = (size.0 - 2. * PAD, size.1 - NODE_H);
         let titles = whole(extra / TITLE.1).saturating_add(1).min(TITLE_LINES);
         let first = wrap(title, width, titles, (TITLE.0, true), measure);
-        let used = f64::from(u32::try_from(first.len().saturating_sub(1)).unwrap_or(0));
-        let room = 19. + extra - used * TITLE.1;
-        let max = whole(room / DETAIL.1).max(1);
-        let second = wrap(detail, width, max, (DETAIL.0, false), measure);
+        let used = TITLE_Y + lines_high(first.len(), TITLE.1) + STATE_GAP + DETAIL_GAP;
+        let max = whole((size.1 - FOOT_UP - 3. - used) / DETAIL.1);
+        let second = if max > 0 {
+            wrap(detail, width, max, (DETAIL.0, false), measure)
+        } else {
+            Vec::new()
+        };
         let lines = Lines {
             size,
             title: title.clone(),
@@ -251,6 +301,10 @@ fn whole(value: f64) -> usize {
     value.max(0.) as usize
 }
 
+fn lines_high(count: usize, line: f64) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(0)) * line
+}
+
 pub struct Scene<'a> {
     pub board: &'a Board,
     pub texts: &'a HashMap<String, CardText>,
@@ -263,6 +317,8 @@ pub struct Scene<'a> {
     /// Partie du monde à dessiner ; `None` pour l'image de tout le graphe, sans sélection ni
     /// poignées.
     pub visible: Option<Area>,
+    /// Carte sous le pointeur.
+    pub hovered: Option<&'a str>,
 }
 
 impl Scene<'_> {
@@ -285,6 +341,7 @@ impl Scene<'_> {
                 self.card(card, &mut out, measure);
             }
         }
+        self.bubble(&mut out, measure);
         out
     }
 
@@ -308,15 +365,22 @@ impl Scene<'_> {
         7_f64.clamp(3. / self.zoom, 12. / self.zoom)
     }
 
-    /// Liens et flèches, regroupés en un tracé par couleur : le GPU en reçoit quatre, pas des
-    /// centaines.
+    /// Longueurs d'un pointillé : jamais plus fin que quelques pixels.
+    fn dash(&self, on: f64, off: f64) -> Option<[f64; 2]> {
+        let least = 1_f64.max(1. / self.zoom);
+        Some([on * least, off * least])
+    }
+
+    /// Liens et flèches, regroupés en un tracé par couleur et par trait : le GPU en reçoit huit au
+    /// plus, pas des centaines. Plein quand la dépendance est satisfaite, pointillé sinon.
     fn links(&self, out: &mut Vec<Item>) {
         let colors = self.colors;
         let mut faint = colors.dim;
-        faint.a = 0.55;
+        faint.a = 0.7;
         // Ordinaire, dépendance intégrée, lien d'une carte sélectionnée, lien sélectionné.
         let colors = [faint, colors.ok, colors.accent, colors.wait];
-        let mut lines: [Vec<Step>; 4] = Default::default();
+        // Pour chacun : en attente, puis satisfait.
+        let mut lines: [[Vec<Step>; 2]; 4] = Default::default();
         let mut heads: [Vec<Step>; 4] = Default::default();
         let length = self.arrow_length();
         let (dx, dy) = match self.board.look().dir() {
@@ -331,7 +395,7 @@ impl Scene<'_> {
             let kind = self.link_kind(link);
             let tip = (link.ends.x2, link.ends.y2);
             let base = (tip.0 - dx, tip.1 - dy);
-            let line = &mut lines[kind];
+            let line = &mut lines[kind][usize::from(self.satisfied(link))];
             line.extend(&link.steps);
             // Le trait s'arrête à la base de la flèche.
             match line.last_mut() {
@@ -344,17 +408,29 @@ impl Scene<'_> {
             }
             heads[kind].extend(arrow(tip, base, length));
         }
-        for ((line, head), color) in lines.into_iter().zip(heads).zip(colors) {
-            if !line.is_empty() {
-                out.push(Item::Stroke {
-                    steps: line,
-                    width: self.line_width(),
-                    color,
-                    dash: None,
-                });
+        for (kind, ((lines, head), color)) in lines.into_iter().zip(heads).zip(colors).enumerate() {
+            // Ce qui est sélectionné ressort aussi par son épaisseur.
+            let wider = if kind >= 2 { 1.6 } else { 1. };
+            for (steps, dash) in lines.into_iter().zip([self.dash(5., 4.), None]) {
+                if !steps.is_empty() {
+                    out.push(Item::Stroke {
+                        steps,
+                        width: self.line_width() * wider,
+                        color,
+                        dash,
+                    });
+                }
+            }
+            if !head.is_empty() {
                 out.push(Item::Fill { steps: head, color });
             }
         }
+    }
+
+    /// Ce dont ce lien dépend est fait : il ne retient plus rien.
+    fn satisfied(&self, link: &Link) -> bool {
+        let done = |node: &ideuh_core::orchestrator::GraphNode| node.state.is_done();
+        link.from == OBJECTIVE || self.board.node(&link.from).is_some_and(done)
     }
 
     fn link_kind(&self, link: &Link) -> usize {
@@ -414,22 +490,17 @@ impl Scene<'_> {
                 side: 10.,
                 color: self.colors.wait,
             });
-            labels.push(Item::Text(Text {
-                content: arc.label.clone().into(),
-                at: (label.x + 18., label.y + 1.5),
-                width: label.w - 23.,
-                size: 10.,
-                bold: false,
-                color: self.colors.wait,
-                right: false,
-            }));
+            let at = (label.x + 18., label.y + 1.5);
+            let name = arc.label.clone().into();
+            let color = self.colors.wait;
+            labels.push(Item::Text(Text::new(&name, at, label.w - 23., 10., color)));
         }
         if !lines.is_empty() {
             out.push(Item::Stroke {
                 steps: lines,
                 width: self.line_width(),
                 color,
-                dash: Some([5., 4.]),
+                dash: self.dash(1.5, 3.5),
             });
             out.push(Item::Fill {
                 steps: heads,
@@ -439,158 +510,288 @@ impl Scene<'_> {
         }
     }
 
-    fn card(&self, card: &CardBox, out: &mut Vec<Item>, measure: &mut Measure) {
-        const RADIUS: f64 = 6.;
-        let (board, colors) = (self.board, self.colors);
-        let node = board.node(&card.id);
-        let color = node.map_or(colors.accent, |node| colors.tone(tone(node.state)));
-        let selected = !self.still() && board.selected().contains(&card.id);
-        let area = Area::of(card);
+    /// État d'une carte, et sa couleur ; aucun état pour l'objectif et la fusion.
+    fn state(&self, id: &str) -> (Option<StateStyle>, Hsla) {
+        let state = self
+            .board
+            .node(id)
+            .map(|node| state_style::node(node.state));
+        let color = state.map_or(self.colors.accent, |state| self.colors.tone(state.tone));
+        (state, color)
+    }
 
-        // Ombre sans flou, fond et bordure, puis le liseré d'état à gauche.
-        out.push(Item::Rect {
-            area: Area {
-                y: area.y + 2.,
-                ..area
-            },
-            radius: RADIUS,
-            fill: colors.shadow,
-            border: None,
-        });
+    fn card(&self, card: &CardBox, out: &mut Vec<Item>, measure: &mut Measure) {
+        let (board, colors) = (self.board, self.colors);
+        let (state, color) = self.state(&card.id);
+        let tone = state.map_or(Tone::Idle, |state| state.tone);
+        let selected = !self.still() && board.selected().contains(&card.id);
         let border = if board.is_invalid(&card.id) {
             colors.danger
         } else if selected {
             colors.accent
+        } else if matches!(tone, Tone::Wait | Tone::Error) {
+            color
         } else {
             colors.border
         };
-        let outline = |width: f64, color| {
-            Some(Border {
-                width: width / self.zoom,
-                color,
-                dashed: false,
-            })
-        };
         out.push(Item::Rect {
-            area,
-            radius: RADIUS,
-            fill: colors.panel,
-            border: outline(1., border),
+            area: Area::of(card),
+            radius: f64::from(style::RADIUS_CARD),
+            fill: if selected {
+                colors.selection
+            } else if tone == Tone::Idle {
+                colors.panel
+            } else {
+                colors.raised
+            },
+            border: Some(Border {
+                width: if selected { 2. } else { 1. } / self.zoom,
+                color: border,
+                dashed: state.is_none(),
+            }),
         });
-        out.push(Item::Edge {
-            area,
-            radius: RADIUS,
-            width: 3.,
-            color,
-        });
-        if selected {
-            out.push(Item::Rect {
-                area: area.grown(2. / self.zoom),
-                radius: RADIUS + 2. / self.zoom,
-                fill: gpui::transparent_black(),
-                border: outline(2., colors.accent),
-            });
-        }
-        let icon = match node {
-            Some(node) => kind_icon(node.kind),
-            None if card.id == OBJECTIVE => IconName::Target,
-            None => IconName::GitMerge,
-        };
-        out.push(Item::Icon {
-            icon,
-            at: (card.x + 12., card.y + 9.),
-            side: 13.,
-            color,
-        });
-        self.texts(card, node, color, out, measure);
-        if let Some(at) = pause_at(node, card) {
-            out.push(Item::Icon {
-                icon: IconName::Pause,
-                at,
-                side: 13.,
-                color: colors.wait,
-            });
-        }
-        if self.zoom >= MIN_THUMB_ZOOM {
+        let overview = !self.still() && self.zoom < OVERVIEW_ZOOM;
+        if overview {
+            self.silhouette(card, state, color, out);
+        } else if state.is_none() {
+            self.end(card, out);
+            self.thumbs(card, out);
+        } else {
+            self.texts(card, out, measure);
             self.thumbs(card, out);
         }
         if !self.still() {
-            self.tools(card, selected, out);
+            self.tools(card, selected, overview, out);
         }
     }
 
-    fn texts(
+    /// De loin : l'icône de l'état et l'identifiant, à taille constante à l'écran.
+    fn silhouette(
         &self,
         card: &CardBox,
-        node: Option<&GraphNode>,
-        tone: Hsla,
+        state: Option<StateStyle>,
+        color: Hsla,
         out: &mut Vec<Item>,
-        measure: &mut Measure,
     ) {
+        let side = (16. / self.zoom).min(card.h * 0.6).min(card.w * 0.6);
+        let icon = state.map_or_else(|| end_icon(&card.id), |state| state.icon);
+        let id = self.texts.get(&card.id).map(|text| &text.id);
+        let (size, gap) = (11. / self.zoom, 5. / self.zoom);
+        let width = |id: &SharedString| mono_width(id, size);
+        let fits = |id: &&SharedString| {
+            !id.is_empty() && side + gap + width(id) <= card.w - 2. * gap && size * 1.3 <= card.h
+        };
+        let id = id.filter(fits);
+        let all = side + id.map_or(0., |id| gap + width(id));
+        let x = card.x + (card.w - all) / 2.;
+        let middle = card.y + card.h / 2.;
+        out.push(Item::Icon {
+            icon,
+            at: (x, middle - side / 2.),
+            side,
+            color,
+        });
+        if let Some(id) = id {
+            let at = (x + side + gap, middle - size * 0.65);
+            // Un peu de marge : la mesure est approchée, et rien ne doit être coupé.
+            let line = Text::new(id, at, width(id) + gap, size, self.colors.soft);
+            out.push(Item::Text(line.mono()));
+        }
+    }
+
+    /// Objectif ou fusion : un repère, son icône et son nom au milieu.
+    fn end(&self, card: &CardBox, out: &mut Vec<Item>) {
+        const SIDE: f64 = 20.;
+        let colors = self.colors;
+        let (width, height) = self.board.body(&card.id);
+        let top = card.y + (height - NODE_H) / 2.;
+        out.push(Item::Icon {
+            icon: end_icon(&card.id),
+            at: (card.x + (width - SIDE) / 2., top + 13.),
+            side: SIDE,
+            color: colors.accent,
+        });
         let Some(text) = self.texts.get(&card.id) else {
             return;
         };
+        let (x, room) = (card.x + PAD, width - 2. * PAD);
+        let name = Text::new(&text.title, (x, top + 38.), room, TITLE.0, colors.text);
+        let detail = Text::new(&text.detail, (x, top + 59.), room, DETAIL.0, colors.soft);
+        out.push(Item::Text(name.bold().align(Align::Center)));
+        out.push(Item::Text(detail.align(Align::Center)));
+    }
+
+    fn texts(&self, card: &CardBox, out: &mut Vec<Item>, measure: &mut Measure) {
+        let (Some(node), Some(text)) = (self.board.node(&card.id), self.texts.get(&card.id)) else {
+            return;
+        };
         let colors = self.colors;
-        let mut line = |content: &SharedString, x, y, width, size, bold, color, right| {
-            if !content.is_empty() {
-                out.push(Item::Text(Text {
-                    content: content.clone(),
-                    at: (card.x + x, card.y + y),
-                    width,
-                    size,
-                    bold,
-                    color,
-                    right,
-                }));
-            }
+        let state = state_style::node(node.state);
+        let tone = colors.tone(state.tone);
+        let (x, y) = (card.x + PAD, card.y);
+        let width = card.w - 2. * PAD;
+        let icon = |icon, y, color| Item::Icon {
+            icon,
+            at: (x, y),
+            side: ICON,
+            color,
         };
-        line(&text.state, STATE_X, 8., STATE_W, 11., false, tone, false);
-        // Le point de pause prend le bout de la ligne, avant le chevron.
-        let model_x = STATE_X + STATE_W + 2.;
-        let end = card.w - FOLD.0 - 4.;
-        let end = if pause_at(node, card).is_some() {
-            end - 16.
-        } else {
-            end
-        };
-        let room = end - model_x;
-        line(&text.model, model_x, 8., room, 11., false, colors.dim, true);
+        // Type à gauche, identifiant à droite ; un identifiant très long laisse sa place au type.
+        let id = (mono_width(&text.id, ID) + 2.).min(width * 0.5);
+        let after = card.x + AFTER_ICON;
+        let end = x + width;
+        out.push(icon(kind_icon(node.kind), y + KIND_Y + 1., colors.soft));
+        let kind = (after, y + KIND_Y);
+        let kind = Text::new(&text.kind, kind, end - id - 6. - after, LABEL, colors.soft);
+        out.push(Item::Text(kind));
+        let at = (end - id, y + KIND_Y + 1.);
+        let line = Text::new(&text.id, at, id, ID, colors.dim);
+        out.push(Item::Text(line.mono().align(Align::Right)));
+
         // Un nœud au travail montre ce qu'il fait plutôt que sa consigne.
-        let activity = node
-            .filter(|node| node.state.is_active())
-            .and_then(|node| self.activity.get(&node.id))
-            .map(super::translate_wait);
+        let activity = Some(node).filter(|node| node.state.is_active());
+        let activity = activity.and_then(|node| self.activity.get(&node.id));
+        let activity = activity.map(super::translate_wait);
         let body = self.board.body(&card.id);
-        let width = card.w - TEXT_PAD;
-        let mut y = 26.;
-        if body.1 < NODE_H + DETAIL.1 {
+        let large = body.1 >= NODE_H + TITLE.1;
+        let (titles, details) = if large {
             let detail = activity.as_ref().unwrap_or(&text.detail);
-            line(
-                &text.title,
-                12.,
-                y,
-                width,
-                TITLE.0,
-                true,
-                colors.text,
-                false,
-            );
-            line(detail, 12., 46., width, DETAIL.0, false, colors.dim, false);
+            self.wraps.of(&card.id, body, &text.title, detail, measure)
         } else {
-            let detail = activity.as_ref().unwrap_or(&text.long);
-            let (titles, details) = self.wraps.of(&card.id, body, &text.title, detail, measure);
-            for title in &titles {
-                line(title, 12., y, width, TITLE.0, true, colors.text, false);
-                y += TITLE.1;
-            }
-            y = y.max(26. + TITLE.1) + 3.;
-            for detail in &details {
-                line(detail, 12., y, width, DETAIL.0, false, colors.dim, false);
-                y += DETAIL.1;
+            (vec![text.title.clone()], Vec::new())
+        };
+        let mut top = y + TITLE_Y;
+        for title in &titles {
+            let line = Text::new(title, (x, top), width, TITLE.0, colors.text);
+            out.push(Item::Text(line.bold()));
+            top += TITLE.1;
+        }
+        top = top.max(y + TITLE_Y + TITLE.1) + STATE_GAP;
+
+        out.push(icon(state.icon, top + 1., tone));
+        // Le chevron et le point de pause prennent le bout de cette ligne.
+        let paused = node.pause_after;
+        let mut room = end - after - FOLD_SIDE - 6.;
+        if paused {
+            room -= ICON + 5.;
+            let (fold_x, fold_y) = self.board.fold_at(card);
+            out.push(Item::Icon {
+                icon: IconName::Pause,
+                at: (fold_x - ICON - 5., fold_y),
+                side: ICON,
+                color: colors.wait,
+            });
+        }
+        out.push(Item::Text(Text::new(
+            &text.state,
+            (after, top),
+            room,
+            LABEL,
+            tone,
+        )));
+        if let Some(activity) = activity.filter(|_| details.is_empty()) {
+            let used = measure(&text.state, LABEL, false) + 8.;
+            if room - used > 24. {
+                let at = (after + used, top + 0.5);
+                let line = Text::new(&activity, at, room - used, DETAIL.0, colors.dim);
+                out.push(Item::Text(line));
             }
         }
-        let (foot, room) = (body.1 - 23., width - GRIP);
-        line(&text.foot, 12., foot, room, 10., false, colors.dim, false);
+        if !details.is_empty() {
+            top += DETAIL_GAP;
+            for detail in &details {
+                let line = Text::new(detail, (x, top), width, DETAIL.0, colors.soft);
+                out.push(Item::Text(line));
+                top += DETAIL.1;
+            }
+            let at = (x, y + body.1 - FOOT_UP);
+            // Le chevron reste au bout, même sur une carte agrandie.
+            let foot = Text::new(&text.foot, at, room, FOOT, colors.dim);
+            out.push(Item::Text(foot));
+        }
+    }
+
+    /// Titre complet, état et identifiant de la carte survolée, sinon de la seule sélectionnée :
+    /// quand sa carte ne peut pas les montrer. À taille constante à l'écran.
+    fn bubble(&self, out: &mut Vec<Item>, measure: &mut Measure) {
+        let Some(visible) = self.visible.filter(|_| self.board.gesture().is_none()) else {
+            return;
+        };
+        let single = match self.board.selected() {
+            [id] => Some(id.as_str()),
+            _ => None,
+        };
+        let Some(id) = self.hovered.or(single) else {
+            return;
+        };
+        let card = self.board.cards().iter().find(|card| card.id == id);
+        let card = card.filter(|card| visible.touches(Area::of(card)));
+        let (Some(card), Some(text)) = (card, self.texts.get(id)) else {
+            return;
+        };
+        let body = self.board.body(id);
+        // De près, seulement si la carte coupe son titre.
+        let room = body.0 - 2. * PAD;
+        let whole = is_end(id) || body.1 >= NODE_H + TITLE.1;
+        if self.zoom >= OVERVIEW_ZOOM && (whole || measure(&text.title, TITLE.0, true) <= room) {
+            return;
+        }
+        let colors = self.colors;
+        let unit = 1. / self.zoom;
+        let (room, pad, gap) = BUBBLE;
+        // Mis en page en pixels, puis ramené au monde.
+        let title = (TITLE.0, true);
+        let lines = wrap(&text.title, room, TITLE_LINES, title, measure);
+        let widths = lines.iter().map(|line| measure(line, TITLE.0, true));
+        let widest = widths.fold(0., f64::max);
+        let (state, tone) = self.state(id);
+        let below = match state {
+            Some(_) => SharedString::from(format!("{} · {}", text.state, text.id)),
+            None => text.detail.clone(),
+        };
+        let indent = if state.is_some() { ICON + 6. } else { 0. };
+        let second = indent + measure(&below, LABEL, false);
+        let width = widest.max(second).min(room) + 1.;
+        let high = lines_high(lines.len(), TITLE.1);
+        let (w, h) = ((width + 2. * pad) * unit, (high + 2. * pad + 19.) * unit);
+        // Au-dessus de la carte, ou dessous s'il n'y a pas la place ; jamais hors du canevas.
+        let last = (visible.x + visible.w - w - gap * unit).max(visible.x);
+        let x = (card.x + (card.w - w) / 2.).clamp(visible.x.min(last), last);
+        let above = card.y - h - gap * unit;
+        let y = if above >= visible.y {
+            above
+        } else {
+            card.y + card.h + gap * unit
+        };
+        out.push(Item::Rect {
+            area: Area::new(x, y, w, h),
+            radius: f64::from(style::RADIUS_CARD) * unit,
+            fill: colors.raised,
+            border: Some(Border {
+                width: unit,
+                color: colors.border,
+                dashed: false,
+            }),
+        });
+        let at = |dx: f64, dy: f64| (x + (pad + dx) * unit, y + (pad + dy) * unit);
+        let mut top = 0.;
+        for line in &lines {
+            let line = Text::new(line, at(0., top), width * unit, TITLE.0 * unit, colors.text);
+            out.push(Item::Text(line.bold()));
+            top += TITLE.1;
+        }
+        top += 4.;
+        if let Some(state) = state {
+            out.push(Item::Icon {
+                icon: state.icon,
+                at: at(0., top + 1.),
+                side: ICON * unit,
+                color: tone,
+            });
+        }
+        let room = (width - indent) * unit;
+        let line = Text::new(&below, at(indent, top), room, LABEL * unit, colors.soft);
+        out.push(Item::Text(line));
     }
 
     /// Bande des vignettes : les médias les plus récents, et le nombre des autres.
@@ -628,37 +829,33 @@ impl Scene<'_> {
                     fill: veil,
                     border: None,
                 });
-                out.push(Item::Text(Text {
-                    content: format!("+{more}").into(),
-                    at: (area.x + 14., area.y + 11.),
-                    width: 34.,
-                    size: 12.,
-                    bold: true,
-                    color: colors.text,
-                    right: false,
-                }));
+                let count = format!("+{more}").into();
+                let line = Text::new(&count, (area.x, area.y + 11.), area.w, 12., colors.text);
+                out.push(Item::Text(line.bold().align(Align::Center)));
             }
         }
     }
 
     /// Ce qui sert à agir sur une carte : chevron, coin à tirer, poignée des liens.
-    fn tools(&self, card: &CardBox, selected: bool, out: &mut Vec<Item>) {
+    fn tools(&self, card: &CardBox, selected: bool, overview: bool, out: &mut Vec<Item>) {
         let colors = self.colors;
         let end = is_end(&card.id);
-        if !end {
-            let icon = if self.board.is_open(&card.id) {
+        let open = self.board.is_open(&card.id);
+        let used = open || selected || self.hovered == Some(card.id.as_str());
+        if !end && !overview && used {
+            let icon = if open {
                 IconName::ChevronUp
             } else {
                 IconName::ChevronDown
             };
             out.push(Item::Icon {
                 icon,
-                at: (card.x + card.w - FOLD.0, card.y + FOLD.1),
-                side: FOLD.2,
+                at: self.board.fold_at(card),
+                side: FOLD_SIDE,
                 color: colors.dim,
             });
         }
-        if selected {
+        if selected && !overview {
             let (right, bottom) = (card.x + card.w - 3., card.y + card.h - 3.);
             let line = |by: f64| {
                 [
@@ -689,34 +886,43 @@ impl Scene<'_> {
     }
 }
 
-/// Place de l'icône du point de pause, sur la carte d'un nœud qui en porte un.
-pub fn pause_at(node: Option<&GraphNode>, card: &CardBox) -> Option<At> {
-    let paused = node.is_some_and(|node| node.pause_after);
-    paused.then_some((card.x + card.w - FOLD.0 - 16., card.y + 8.))
+/// Icône de l'objectif ou de la fusion.
+fn end_icon(id: &str) -> IconName {
+    if id == OBJECTIVE {
+        IconName::Target
+    } else {
+        IconName::GitMerge
+    }
+}
+
+fn mono_width(text: &str, size: f64) -> f64 {
+    f64::from(u32::try_from(text.chars().count()).unwrap_or(0)) * size * MONO
 }
 
 /// Taille qui montre tout le titre d'une carte (deux lignes si la largeur suffit, quatre au plus)
 /// et tout son en-tête.
-pub fn fitted(text: &CardText, paused: bool, measure: &mut Measure) -> At {
+pub fn fitted(text: &CardText, measure: &mut Measure) -> At {
     const MAX_W: f64 = 380.;
-    let mut w = ideuh_core::graph_model::layout::NODE_W;
+    let mut w = NODE_W;
     let mut lines = |w: f64| {
         let all = usize::MAX;
-        wrap(&text.title, w - TEXT_PAD, all, (TITLE.0, true), measure).len()
+        wrap(&text.title, w - 2. * PAD, all, (TITLE.0, true), measure).len()
     };
     while w < MAX_W && lines(w) > 2 {
         w += 8.;
     }
     let count = lines(w).clamp(1, TITLE_LINES);
-    let model = measure(&text.model, 11., false);
     // Une unité de plus : la largeur mesurée tient sans être coupée.
-    let head = STATE_X + STATE_W + 3. + model + FOLD.0 + 4. + if paused { 16. } else { 0. };
-    let extra = f64::from(u32::try_from(count - 1).unwrap_or(0)) * TITLE.1;
-    (w.max(head), NODE_H + extra)
+    let kind = AFTER_ICON + measure(&text.kind, LABEL, false) + 1.;
+    // L'identifiant ne prend jamais plus de la moitié de la carte.
+    let head = (kind + 8. + mono_width(&text.id, ID) + PAD).min(MAX_W);
+    (w.max(head), NODE_H + lines_high(count - 1, TITLE.1))
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
 
     /// Dix unités par lettre.
@@ -744,29 +950,121 @@ mod tests {
             title: SharedString::from(title.to_string()),
             ..Default::default()
         };
-        let short = fitted(&card("Court"), false, &mut measure);
+        let short = fitted(&card("Court"), &mut measure);
         assert_eq!(short, (236., 88.));
-        let long = fitted(&card(&"mot ".repeat(60)), false, &mut measure);
+        let long = fitted(&card(&"mot ".repeat(60)), &mut measure);
         assert!(long.0 >= 380. && long.1 == 88. + 3. * TITLE.1, "{long:?}");
     }
 
-    #[test]
-    fn a_pause_point_is_marked_on_its_card() {
+    /// Ce qui est dessiné d'un graphe de quatre nœuds (a -> b -> c, et d seul).
+    fn drawn(
+        cx: &mut TestAppContext,
+        change: impl FnOnce(&mut Board),
+        visible: Option<Area>,
+        zoom: f64,
+        hovered: Option<&str>,
+    ) -> Vec<Item> {
         let base = tempfile::tempdir().unwrap();
-        let mut node = super::super::state_tests::planned(base.path())
-            .graph
-            .nodes
-            .remove(0);
-        let card = CardBox {
-            id: node.id.clone(),
-            x: 10.,
-            y: 20.,
-            w: 236.,
-            h: 88.,
+        let mut graph = super::super::state_tests::planned(base.path());
+        graph.graph.nodes[0].state = NodeState::Merged;
+        graph.graph.nodes[1].pause_after = true;
+        let mut board = Board::new(graph);
+        change(&mut board);
+        let text = |card: &CardBox| {
+            let text = CardText {
+                id: card.id.clone().into(),
+                title: format!("Titre {}", card.id).into(),
+                state: "État".into(),
+                ..Default::default()
+            };
+            (card.id.clone(), text)
         };
-        assert_eq!(pause_at(Some(&node), &card), None);
-        node.pause_after = true;
-        assert_eq!(pause_at(Some(&node), &card), Some((208., 28.)));
-        assert_eq!(pause_at(None, &card), None);
+        let texts = board.cards().iter().map(text).collect();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let scene = Scene {
+                board: &board,
+                texts: &texts,
+                activity: &HashMap::new(),
+                wraps: &Wraps::default(),
+                colors: &Colors::new(cx),
+                zoom,
+                visible,
+                hovered,
+            };
+            scene.items(&mut measure)
+        })
+    }
+
+    fn has_text(items: &[Item], wanted: &str) -> bool {
+        let is = |item: &Item| matches!(item, Item::Text(text) if text.content.as_ref() == wanted);
+        items.iter().any(is)
+    }
+
+    fn icons(items: &[Item], wanted: IconName) -> usize {
+        let is = |item: &&Item| matches!(item, Item::Icon { icon, .. } if *icon == wanted);
+        items.iter().filter(is).count()
+    }
+
+    const EVERYTHING: Area = Area {
+        x: -5000.,
+        y: -5000.,
+        w: 10_000.,
+        h: 10_000.,
+    };
+
+    #[gpui::test]
+    fn a_card_loses_its_title_from_afar_but_not_its_state(cx: &mut TestAppContext) {
+        let near = drawn(cx, |_| {}, Some(EVERYTHING), 1., None);
+        assert!(has_text(&near, "Titre a") && has_text(&near, "a"));
+        assert_eq!(icons(&near, IconName::CircleCheck), 1);
+        assert_eq!(icons(&near, IconName::Pause), 1, "le point de pause de b");
+        let far = drawn(cx, |_| {}, Some(EVERYTHING), 0.3, None);
+        assert!(!has_text(&far, "Titre a") && has_text(&far, "a"));
+        assert_eq!(icons(&far, IconName::CircleCheck), 1);
+        // Survolée ou seule sélectionnée, son titre complet revient.
+        let hovered = drawn(cx, |_| {}, Some(EVERYTHING), 0.3, Some("a"));
+        assert!(has_text(&hovered, "Titre a") && !has_text(&hovered, "Titre b"));
+        let select = |board: &mut Board| board.select(vec!["b".into()]);
+        let selected = drawn(cx, select, Some(EVERYTHING), 0.3, None);
+        assert!(has_text(&selected, "Titre b"));
+        // L'image exportée garde tout.
+        assert!(has_text(&drawn(cx, |_| {}, None, 0.3, None), "Titre a"));
+    }
+
+    #[gpui::test]
+    fn a_satisfied_dependency_is_solid_and_the_others_are_dashed(cx: &mut TestAppContext) {
+        let items = drawn(cx, |_| {}, Some(EVERYTHING), 1., None);
+        let starts = |solid: bool| -> usize {
+            let strokes = items.iter().filter_map(|item| match item {
+                Item::Stroke { steps, dash, .. } if dash.is_none() == solid => Some(steps),
+                _ => None,
+            });
+            let moves = |step: &&Step| matches!(step, Step::Move(_));
+            strokes
+                .map(|steps| steps.iter().filter(moves).count())
+                .sum()
+        };
+        // Objectif vers a et d, a vers b ; restent b vers c, puis c et d vers la fusion.
+        assert_eq!((starts(true), starts(false)), (3, 3));
+    }
+
+    #[gpui::test]
+    fn what_is_off_screen_is_left_out_but_not_the_links_that_cross(cx: &mut TestAppContext) {
+        let mut link = None;
+        drawn(
+            cx,
+            |board| link = board.links().iter().find(|l| l.from == "b").map(|l| l.ends),
+            Some(EVERYTHING),
+            1.,
+            None,
+        );
+        // Entre b et c, sans toucher ni l'une ni l'autre.
+        let ends = link.unwrap();
+        let between = Area::new(ends.x1 + 20., ends.y1 - 5., ends.x2 - ends.x1 - 40., 10.);
+        let items = drawn(cx, |_| {}, Some(between), 1., None);
+        let kinds = |check: fn(&&Item) -> bool| items.iter().filter(check).count();
+        assert_eq!(kinds(|item| matches!(item, Item::Rect { .. })), 0);
+        assert_eq!(kinds(|item| matches!(item, Item::Stroke { .. })), 1);
     }
 }

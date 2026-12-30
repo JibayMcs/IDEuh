@@ -3,6 +3,7 @@
 //! liste filtrée par la saisie, au clavier ou à la souris. Une nouvelle à chaque ouverture ; ce
 //! qu'on y choisit est émis, [`tools::Tools`] s'en charge.
 
+mod icons;
 mod offer;
 mod project;
 #[cfg(test)]
@@ -19,8 +20,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, div,
     prelude::FluentBuilder, px,
 };
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_component::{ActiveTheme, Icon, h_flex, v_flex};
+use gpui_component::kbd::Kbd;
+use gpui_component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
 use ideuh_core::core::{Core, executor};
 use ideuh_core::index::{self, Symbol, SymbolHit};
 use ideuh_core::platform::Slash;
@@ -47,12 +50,12 @@ pub struct Entry {
 
 impl Entry {
     /// `title` : celui du moment (voir [`offer`]).
-    pub fn new(command: &'static Command, title: SharedString, shortcut: Option<&String>) -> Self {
+    pub fn new(command: &'static Command, title: SharedString, shortcut: Option<String>) -> Self {
         Self {
             command,
             category: t(command.category.key()),
             title,
-            shortcut: shortcut.map(|s| s.clone().into()),
+            shortcut: shortcut.map(Into::into),
         }
     }
 
@@ -292,6 +295,16 @@ impl Picker {
         }));
     }
 
+    /// Ce que la liste propose.
+    fn title(&self) -> SharedString {
+        t(match self.mode {
+            Mode::Commands { .. } => "palette.title.commands",
+            Mode::Files { .. } => "palette.title.files",
+            Mode::Symbols { .. } => "palette.cmd.findSymbol",
+            Mode::Outline { .. } => "palette.title.outline",
+        })
+    }
+
     /// Libellés proposés, dans l'ordre.
     #[cfg(test)]
     pub fn labels(&self) -> Vec<String> {
@@ -369,7 +382,8 @@ impl Picker {
         match (&self.mode, item) {
             (Mode::Commands { entries, .. }, &Item::Command(entry)) => {
                 let entry = &entries[entry];
-                row.child(div().text_color(muted).child(entry.category.clone()))
+                row.child(Icon::new(icons::of(entry.command)).text_color(muted))
+                    .child(div().text_color(muted).child(entry.category.clone()))
                     .child(div().flex_1().child(entry.title.clone()))
                     .children(entry.shortcut.clone().map(|keys| {
                         div()
@@ -492,6 +506,24 @@ impl Render for Picker {
                 cx.stop_propagation();
                 cx.emit(PickerEvent::Dismiss);
             }))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().font_semibold().child(self.title()))
+                    .child(
+                        Button::new("fermer-palette")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .tooltip(t("common.actions.close"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Dismiss))),
+                    ),
+            )
             .child(div().p_2().child(Input::new(&self.input)))
             .children(recents.then(|| {
                 div()
@@ -525,7 +557,28 @@ impl Render for Picker {
                     .text_color(muted)
                     .child(text)
             }))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .justify_between()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(muted)
+                    .child(key_hint("palette.footer.enter", "palette.footer.open"))
+                    .child(key_hint("palette.footer.escape", "palette.footer.close")),
+            )
     }
+}
+
+/// Une touche et ce qu'elle fait, au pied de la liste.
+fn key_hint(key: &str, label: &str) -> impl IntoElement + use<> {
+    h_flex()
+        .gap_2()
+        .child(Kbd::label(t(key)).outline())
+        .child(t(label))
 }
 
 /// Fond de la ligne choisie.

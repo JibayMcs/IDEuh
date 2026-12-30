@@ -24,7 +24,7 @@ use crate::app::{self, AppState};
 use crate::terminal::TerminalView;
 use crate::ui;
 use crate::ui::main_window::MainWindow;
-use crate::ui::workspace::WorkspaceView;
+use crate::ui::workspace::{View, WorkspaceView};
 
 fn wait<T>(
     cx: &mut VisualTestContext,
@@ -131,6 +131,9 @@ fn terminals_of_a_project(cx: &mut TestAppContext) {
         (labels(&panel, cx).len() == 2).then_some(())
     });
     assert_eq!(labels(&panel, cx), ["Terminal 1", "Terminal 2"]);
+
+    // Leur zone attend, repliée, à la première ouverture du projet.
+    project.update_in(cx, |p, window, cx| p.show(View::Terminal, window, cx));
 
     // Saisie et accents : les touches vont au shell du terminal qui a le focus.
     panel.update_in(cx, |p, window, cx| p.focus_active(window, cx));

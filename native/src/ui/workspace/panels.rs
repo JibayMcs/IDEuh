@@ -5,10 +5,10 @@ use gpui::{
     IntoElement, ParentElement, Render, Styled, Window, div,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::dock::{BasePanel, DockArea, DockSkin, Panel, PanelEvent, panel_handle};
+use gpui_component::dock::{BasePanel, DockArea, Panel, PanelEvent, panel_handle};
 use ideuh_core::core::{CoreEvent, ProjectEvent};
 
-use super::super::conversations::ConversationsView;
+use super::super::conversations::{ConversationsView, Found};
 use super::super::debug::{DebugView, ShowPanel};
 use super::super::explorer::{ExplorerView, IgnoreChanged, RevealInTree};
 use super::super::git::changes::ChangesView;
@@ -21,6 +21,7 @@ use super::super::problems::ProblemsView;
 use super::super::tasks::{ShowChanges, TasksView};
 use super::super::terminal::{Reveal, TerminalsPanel};
 use super::arrangement::View;
+use super::chrome;
 use super::layout::{Layout, Panels};
 use crate::app::commands::OpenFile;
 use crate::app::{Status, Workspace};
@@ -55,6 +56,15 @@ impl BasePanel for Center {
 impl Panel for Center {
     fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         t("native.dock.editor")
+    }
+
+    /// Seul au centre, ses propres onglets suffisent : « Éditeur » n'y apprend rien.
+    fn title_bar(&self, _: &App) -> bool {
+        false
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
     }
 }
 
@@ -144,6 +154,17 @@ fn reveal_requested<P: 'static + EventEmitter<E>, E: 'static>(
         .detach();
 }
 
+/// Demander l'historique montre aussi ses commits, au centre.
+fn show_commits(layout: &Entity<Layout>, history: &Entity<HistoryView>, cx: &mut App) {
+    let history = history.downgrade();
+    cx.subscribe(layout, move |_, chosen: &super::layout::Chosen, cx| {
+        if chosen.0 == View::History {
+            let _ = history.update(cx, |history, cx| history.show_commits(cx));
+        }
+    })
+    .detach();
+}
+
 /// Ce qui s'ouvre au centre (fichier, graphe, page) réaffiche l'éditeur masqué, comme dans la
 /// version Tauri.
 fn reveal_center(
@@ -187,7 +208,7 @@ pub struct Views {
 /// Le dock d'un projet, dans la disposition enregistrée.
 pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> Views {
     let id = workspace.read(cx).id().to_string();
-    let (area, _) = DockSkin::dock_area(format!("projet-{id}"), Some(1), window, cx);
+    let area = chrome::dock_area(format!("projet-{id}"), window, cx);
     let editor = cx.new(|cx| EditorView::new(workspace.clone(), window, cx));
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
@@ -223,7 +244,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         Center {
             workspace: workspace.clone(),
             tabs: tabs.clone(),
-            focus: cx.focus_handle(),
+            focus: tabs.read(cx).focus().clone(),
         }
     });
     let problems = cx.new(|cx| ProblemsView::new(workspace.clone(), editor.clone(), cx));
@@ -231,7 +252,7 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
         panel_handle(center),
         panel_handle(explorer.clone()),
         panel_handle(changes.clone()),
-        panel_handle(history),
+        panel_handle(history.clone()),
         panel_handle(tasks.clone()),
         panel_handle(conversations.clone()),
         panel_handle(terminals.clone()),
@@ -242,9 +263,19 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     .filter_map(|panel| Some((View::from_panel(panel.panel_name(cx))?, panel)))
     .collect();
     let layout = cx.new(|cx| Layout::new(area.clone(), panels, window, cx));
+    tabs.update(cx, |tabs, cx| tabs.follow_zoom(&area, cx));
+    show_commits(&layout, &history, cx);
     reveal_requested::<_, Reveal>(&layout, &terminals, View::Terminal, window, cx);
     reveal_requested::<_, ShowPanel>(&layout, &debug, View::Debug, window, cx);
     reveal_requested::<_, ShowChanges>(&layout, &tasks, View::Changes, window, cx);
+    {
+        let layout = layout.downgrade();
+        window
+            .subscribe(&conversations, cx, move |_, _: &Found, window, cx| {
+                let _ = layout.update(cx, |layout, cx| layout.found_sessions(window, cx));
+            })
+            .detach();
+    }
     reveal_in_tree(&layout, workspace, &explorer, window, cx);
     reveal_center(&layout, workspace, &editor, window, cx);
     Views {

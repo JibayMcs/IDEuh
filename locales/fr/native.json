@@ -6,11 +6,17 @@
     "clean": "Nettoyer",
     "clean_size": "Nettoyer ({size})",
     "measuring": "Mesure en cours",
+    "activity": "Activité : {when}",
     "no_recent": "Aucun projet récent.",
     "refresh": "Mesurer à nouveau",
-    "sort_date": "Date",
+    "sort_date": "Dernière ouverture",
     "sort_weight": "Poids",
-    "warning": "Nettoyage indisponible : {reason}"
+    "warning": "Nettoyage indisponible : {reason}",
+    "sort": "Trier les projets",
+    "summary_one": "{count} projet · {size}",
+    "summary_other": "{count} projets · {size}",
+    "summary_recoverable": "{size} récupérables",
+    "note": "Les barres partagent la même échelle. Le nettoyage affiche la liste de ce qui sera supprimé avant toute confirmation."
   },
   "conversations": {
     "activity": {
@@ -55,6 +61,7 @@
         "ok": "Fermer quand même"
       },
       "deletedSide": "Fichier supprimé dans cette version",
+      "tab": "Conflit · {name}",
       "edit": "Éditer",
       "files_one": "{count} fichier en conflit",
       "files_other": "{count} fichiers en conflit",
@@ -62,11 +69,33 @@
       "none": "Aucun fichier en conflit.",
       "notOpen": "Ce fichier n'est pas ouvert dans l'éditeur.",
       "position": "Conflit {index} sur {count}",
-      "previous": "Conflit précédent"
+      "previous": "Conflit précédent",
+      "count_one": "{count} conflit",
+      "count_other": "{count} conflits",
+      "toConfirm": "Résultat à confirmer",
+      "settled": "Fichier résolu",
+      "markResolved": "Marquer résolu",
+      "ours": "Actuelle · HEAD",
+      "result": "Résultat",
+      "editable": "modifiable",
+      "theirs": "Entrante",
+      "theirsOf": "Entrante · {name}",
+      "hint": {
+        "choose": "Choisissez une version, ou modifiez le résultat central.",
+        "confirm": "Vérifiez le résultat avant de marquer le fichier résolu.",
+        "continue": "Plus aucun fichier en conflit : « Continuer » est disponible.",
+        "others": "D'autres fichiers sont encore en conflit."
+      }
     },
     "changes": {
       "hidden_one": "{count} fichier coché masqué par le filtre : le commit le prendra aussi.",
-      "hidden_other": "{count} fichiers cochés masqués par le filtre : le commit les prendra aussi."
+      "hidden_other": "{count} fichiers cochés masqués par le filtre : le commit les prendra aussi.",
+      "title": "Modifications",
+      "conflict": "Conflit",
+      "staged": "indexé",
+      "create": "Créer le commit",
+      "pushHint": "Commit, puis push",
+      "amend": "Modifier le dernier commit"
     },
     "diff": {
       "conversation": "Avant la conversation",
@@ -102,6 +131,44 @@
       "text": "Ces fichiers ont des modifications non enregistrées dans l'éditeur, que Git ne voit pas. Leur texte ne suivra pas les changements faits sur le disque :",
       "ok": "Continuer quand même",
       "abort": "Ces fichiers en conflit ont des modifications non enregistrées dans l'éditeur ; elles ne correspondront plus au fichier rétabli :"
+    },
+    "operation": {
+      "title": {
+        "merge": "Fusion en cours",
+        "rebase": "Rebase en cours",
+        "cherry-pick": "Cherry-pick en cours",
+        "revert": "Revert en cours"
+      },
+      "label": "Opération Git",
+      "resolveIn": "Résolvez le conflit dans {name} avant de continuer.",
+      "resolveFiles_one": "Résolvez les conflits dans {count} fichier avant de continuer.",
+      "resolveFiles_other": "Résolvez les conflits dans {count} fichiers avant de continuer.",
+      "ready": "Plus aucun fichier en conflit : vous pouvez continuer {op}.",
+      "resolve_one": "Résoudre le conflit",
+      "resolve_other": "Résoudre les conflits",
+      "resolveFile": "Résoudre {name}",
+      "abort": "Abandonner {op}",
+      "commitLocked": "Commit indisponible pendant {op}.",
+      "why": "Pourquoi ce blocage ?",
+      "blockedBy": "Un conflit sur {name} empêche de terminer {op}.",
+      "blockedByFiles_one": "{count} fichier en conflit empêche de terminer {op}.",
+      "blockedByFiles_other": "{count} fichiers en conflit empêchent de terminer {op}.",
+      "toFinish": "Plus aucun fichier en conflit. Il reste à terminer {op} avant de pouvoir créer un commit.",
+      "reason": "Un commit créé maintenant enregistrerait un état incomplet : c'est « Continuer » qui conclut l'opération.",
+      "messageKept": "Le message de commit est conservé.",
+      "none": "Aucune opération Git en cours",
+      "noneText": "Rien n'empêche plus de créer un commit depuis Modifications."
+    },
+    "history": {
+      "allBranches": "Toutes les branches",
+      "local": "Branches locales",
+      "remote": "Distantes",
+      "tags": "Étiquettes",
+      "tagsRead": "Étiquettes des commits lus",
+      "references": "Références",
+      "openDiff": "Ouvrir le diff dans un onglet",
+      "files_one": "{count} fichier",
+      "files_other": "{count} fichiers"
     }
   },
   "graph": {
@@ -115,7 +182,40 @@
     "notReady": "Le projet n'est pas prêt : l'action n'a pas été lancée.",
     "unappliedClosed": "Le graphe est terminé : ces modifications ne peuvent plus être appliquées.",
     "unappliedPaused": "Le graphe est en pause : vos modifications ne sont pas encore appliquées.",
-    "readOnlyExample": "~/projets/autre-projet"
+    "readOnlyExample": "~/projets/autre-projet",
+    "merged": "{merged} / {total} intégrées",
+    "noActive": "Aucune tâche active",
+    "active_one": "{count} active",
+    "active_other": "{count} actives",
+    "parallel": "{count} en parallèle",
+    "pause": "Pause",
+    "decision_one": "{count} décision",
+    "decision_other": "{count} décisions",
+    "decisionHint": "Aller au nœud qui attend votre décision",
+    "decisionsHint": "Choisir parmi les nœuds qui attendent votre décision",
+    "decisions": "Décisions en attente",
+    "decisionsFilter": "Filtrer par titre, type ou message",
+    "decisionsNone": "Aucune décision ne correspond.",
+    "settings": "Réglages du graphe",
+    "settingsHint": "Réglages d'exécution, statistiques et outils du graphe",
+    "settingsFixed": "L'exécuteur et le modèle sont fixés au lancement.",
+    "settingsReadOnly": "Lecture seule : ces réglages ne se changent pas ici.",
+    "tools": "Affichage et outils",
+    "changed": "Le graphe n'est plus en cours : rien n'a été annulé."
+  },
+  "graphView": {
+    "canvas": "Graphe « {title} »",
+    "integration": "Intégration",
+    "zoomBar": "Zoom du graphe",
+    "zoomOut": "Réduire (-)",
+    "zoomIn": "Agrandir (+)",
+    "zoom": "{value} %",
+    "all": "Tout voir",
+    "read": "Lecture",
+    "readHint": "Taille de lecture, autour de la sélection ou de ce qui attend une décision (L) ; une seconde fois : la vue d'avant",
+    "nodes": "Nœuds",
+    "satisfied": "dépendance satisfaite",
+    "waiting": "dépendance en attente : part après"
   },
   "lease": {
     "driven_elsewhere": "Projet piloté par une autre instance d'IDEuh{who} : orchestrateur en lecture seule ici.",
@@ -124,15 +224,24 @@
   "tab": {
     "close": "Fermer l'onglet",
     "close_busy": "Fermer l'onglet arrête ce qui y tourne encore",
-    "new": "Nouvel onglet"
+    "new": "Nouvel onglet",
+    "next": "Projet suivant",
+    "previous": "Projet précédent"
   },
   "workspace": {
     "failed": "Ouverture impossible : {reason}",
     "opening": "Ouverture du projet"
   },
   "settings": {
-    "open": "Réglages",
+    "group": {
+      "permissions": "Autorisations",
+      "notifications": "Notifications",
+      "interface": "Interface",
+      "statusBar": "Barre d'état"
+    },
+    "open": "Préférences",
     "close": "Fermer (Échap)",
+    "back": "Retour",
     "number": "Nombre entier entre {min} et {max}",
     "noFile": "Aucun dossier de configuration : les réglages ne peuvent pas être enregistrés.",
     "claudePlugin": "Extension Claude",
@@ -142,7 +251,8 @@
     "handoffDocs": "Documents de passation",
     "handoffDocsHint": "réglés par projet, dans la section Extension Claude",
     "keysIntro": "Raccourcis d'IDEuh, appliqués aussitôt. « Modifier » puis la combinaison au clavier ; Échap annule. Enregistrés dans [keys] de settings.toml.",
-    "keyRefused": "{combo} sert à la frappe : ajoutez Ctrl ou Alt, ou prenez une touche de fonction."
+    "keyRefused": "{combo} sert à la frappe : ajoutez Ctrl ou Alt, ou prenez une touche de fonction.",
+    "keyInMessage": "Dans le message de commit seulement. Un raccourci choisi ici vaut partout."
   },
   "cleanup": {
     "accept": "Supprimer",
@@ -153,7 +263,8 @@
     "orphan": "Worktree orphelin",
     "partial": "{name} : {size} libérés. Éléments gardés :\n{kept}",
     "stale_build": "Dossier de build périmé",
-    "summary": "{count} élément(s) seront supprimés définitivement, soit {size}.",
+    "summary_one": "{count} élément sera supprimé définitivement, soit {size}.",
+    "summary_other": "{count} éléments seront supprimés définitivement, soit {size}.",
     "title": "Nettoyer {name}"
   },
   "close": {
@@ -233,7 +344,8 @@
     "toggleBreakpoint": "Poser ou retirer un point d'arrêt",
     "conditionIgnored": "{file}:{line} : condition non gérée par ce débogueur, l'arrêt a toujours lieu",
     "copyConsole": "Copier la console",
-    "idleHint": "Choisissez une configuration puis « Déboguer » (F5).",
+    "header": "{name} · debug",
+    "startButton": "Démarrer",
     "noBreakpoints": "Cliquez dans la marge de l'éditeur, à côté des numéros de ligne, ou F9.",
     "notReady": "Le projet n'est pas encore prêt : réessayez dans un instant."
   },
@@ -277,7 +389,24 @@
     },
     "attempts": "Tentatives : {count}",
     "dismissed": "{title} ({file})",
-    "dismissedReason": "{title} ({file}) : {reason}"
+    "dismissedReason": "{title} ({file}) : {reason}",
+    "changes": "Voir les changements",
+    "changesHint": "Ouvrir le diff ; Échap ramène à ce nœud",
+    "changesTitle": "Changements : {title}",
+    "review": "À examiner",
+    "reviewFiles_one": "{count} fichier",
+    "reviewFiles_other": "{count} fichiers",
+    "reviewLines": "Lignes",
+    "reviewBranch": "Branche",
+    "back": "Revenir au nœud",
+    "backHint": "Fermer ce diff et revenir au nœud (Échap)",
+    "more": "Autres décisions",
+    "changed": "L'état du nœud a changé : cette action n'est plus possible.",
+    "readOnly": "Lecture seule : rien ne se décide ici.",
+    "unapplied": "Nœud pas encore appliqué au graphe : ses actions viendront après.",
+    "message": "Dernier message",
+    "goalMore": "Lire en entier",
+    "goalLess": "Réduire"
   },
   "run": {
     "gatesFailed": "Vérifications en échec : {gates}",
@@ -317,5 +446,59 @@
   },
   "bypass": {
     "toggle": "Activer ou désactiver le mode Bypass"
+  },
+  "state": {
+    "runOpen": "ouvert",
+    "runMerged": "fusionné",
+    "runAbandoned": "abandonné",
+    "toFix": "à corriger"
+  },
+  "frame": {
+    "shift": "Maj",
+    "enter": "Entrée",
+    "resetMessage": "Positions, tailles et panneaux masqués reviennent à la disposition par défaut. Le volet du bas se replie, et celui de droite aussi si le projet n'a pas de conversation.",
+    "commands": "Commandes",
+    "toggleTheme": "Basculer entre thème clair et sombre",
+    "home": "Afficher l'accueil",
+    "help": "Aide : raccourcis et commandes",
+    "foldLeft": "Replier le volet gauche",
+    "foldRight": "Replier le volet droit",
+    "foldBottom": "Replier le volet du bas",
+    "unfoldBottom": "Déplier le volet du bas",
+    "zoomIn": "Agrandir la vue",
+    "zoomCenter": "Agrandir le centre, ou le remettre à sa place",
+    "viewConversations": "Afficher / masquer les conversations",
+    "openFile": "Ouvrir un fichier",
+    "zoomOut": "Remettre la vue à sa place",
+    "decision": "{name} : attend une décision",
+    "helpIntro": "Toutes les commandes sont aussi dans la palette. Les raccourcis se changent dans les Préférences.",
+    "helpPalette": "Ouvrir la palette",
+    "helpKeys": "Préférences",
+    "tabState": "{name} : {state}",
+    "bypassOn": "Bypass actif",
+    "bypassOff": "Bypass désactivé"
+  },
+  "status": {
+    "bar": "Barre d'état",
+    "branch": "Branche {name} : ouvrir les branches",
+    "detached": "HEAD détachée ({name}) : ouvrir les branches",
+    "problems": "{errors} erreur(s), {warnings} avertissement(s) : afficher les problèmes",
+    "server": "{name} : {state}",
+    "serverMissing": "serveur absent",
+    "serverFailed": "indisponible",
+    "serverIdle": "en veille",
+    "offer": "Voir la proposition d'installation",
+    "quotas": "Quotas des assistants",
+    "quotaNote": "Part de l'abonnement déjà utilisée. Le coût des graphes est compté à part.",
+    "quotaUsed": "{percent} % utilisés",
+    "quotaPending": "mesure en cours",
+    "quotaMissing": "non mesuré",
+    "quotaEmpty": "Aucune limite relevée : la mesure manque, le quota n'est pas à zéro.",
+    "quotaNever": "L'assistant ne publie pas de quota.",
+    "quotaStale": "Dernière mesure : {ago}",
+    "resetUnknown": "Réinitialisation inconnue",
+    "cost": "Coût des graphes du projet : {cost} (équivalent API, distinct des quotas)",
+    "costShort": "Coût des graphes : {cost}",
+    "more": "Autres informations"
   }
 }

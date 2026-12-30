@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, App, Context, Global, IntoElement, ParentElement, SharedString, Styled, WeakEntity,
-    div, px,
+    div, rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -11,6 +11,7 @@ use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use super::SettingsView;
 use crate::app::commands::keymap::Keymap;
 use crate::app::commands::{COMMANDS, Command};
+use crate::ui::commands::shown_keys;
 use crate::ui::i18n::{t, t_with};
 
 /// Saisie d'une combinaison en cours.
@@ -165,6 +166,7 @@ impl SettingsView {
                 cx.listener(move |this, _, _, cx| this.set_key(id, Some(String::new()), cx)),
             )
         });
+        let scoped = command.scope().is_some() && !self.settings.keys.contains_key(id);
         let theme = cx.theme();
         let shown = if capturing {
             vec![
@@ -188,26 +190,42 @@ impl SettingsView {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.muted)
-                    .child(combo.clone())
+                    .child(shown_keys(combo))
                     .into_any_element()
             });
             keys.collect()
         };
         let problem = refused
-            .map(|combo| t_with("native.settings.keyRefused", &[("combo", combo)]))
+            .map(|combo| {
+                t_with(
+                    "native.settings.keyRefused",
+                    &[("combo", &shown_keys(combo))],
+                )
+            })
             .or_else(|| {
                 (!others.is_empty())
                     .then(|| t_with("prefs.keys.conflict", &[("other", &others.join(", "))]))
             });
         h_flex()
+            .flex_wrap()
             .gap_4()
-            .py_1()
+            .py_2()
             .border_b_1()
             .border_color(theme.border)
             .child(
-                v_flex().flex_1().min_w_0().child(command.label()).children(
-                    problem.map(|text| div().text_sm().text_color(theme.danger).child(text)),
-                ),
+                v_flex()
+                    .flex_1()
+                    .min_w(rems(14.))
+                    .child(command.label())
+                    .children(scoped.then(|| {
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(t("native.settings.keyInMessage"))
+                    }))
+                    .children(
+                        problem.map(|text| div().text_sm().text_color(theme.danger).child(text)),
+                    ),
             )
             .child(
                 h_flex()
@@ -219,7 +237,7 @@ impl SettingsView {
             )
             .child(
                 h_flex()
-                    .w(px(260.))
+                    .w(rems(20.))
                     .flex_none()
                     .gap_1()
                     .child(change)

@@ -1,27 +1,34 @@
-//! Fenêtre principale : la barre des onglets, et sous elle l'accueil ou le projet de l'onglet
-//! actif.
+//! Fenêtre principale : la barre de titre, et sous elle l'accueil, ou la barre d'activité et le
+//! projet de l'onglet actif ; la barre d'état en bas.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use gpui::{
     AnyView, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
+    ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window, div, px,
 };
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme, WindowExt, h_flex};
-use ideuh_core::core::{CoreEvent, WorkspaceId};
+use gpui_component::{ActiveTheme, WindowExt};
+use ideuh_core::core::{CoreEvent, WorkspaceId, executor};
+use ideuh_core::graph_model::tab_status::GraphTabState;
+use ideuh_core::orchestrator::activity;
 use ideuh_core::sysmon::NodeUsage;
 
+use super::activity_bar::activity_bar;
 use super::ask::{self, AskView};
 use super::close;
+use super::commands::{NextProject, PreviousProject, ZoomCenter};
 use super::debug;
 use super::home::HomeView;
 use super::i18n::t_with;
 use super::palette::tools::{self, Tools};
 use super::settings::SettingsView;
-use super::status::system::{ShowNode, SystemView};
-use super::tabs::{ProjectIcons, tab_bar};
+use super::status::system::ShowNode;
+use super::statusbar::StatusBar;
+use super::style::Frame;
+use super::tabs::{self, ProjectIcons, project_tabs};
+use super::titlebar::title_bar;
 use super::workspace::{View, WorkspaceView};
 use crate::app::{AppState, AutoAccepted, CommandFailed, Status, host};
 use crate::theme;
@@ -34,16 +41,25 @@ pub struct MainWindow {
     home_shown: bool,
     /// Une vue par onglet de projet : elle garde son état quand un autre onglet est affiché.
     projects: HashMap<WorkspaceId, Entity<WorkspaceView>>,
+    /// Ce que signale l'onglet de chacun.
+    activity: HashMap<WorkspaceId, GraphTabState>,
+    /// Onglets restaurés jamais affichés, dont les décisions en attente ont été cherchées.
+    looked_at: HashSet<WorkspaceId>,
+    /// Défilement des onglets de projet, et celui qui a été amené à l'écran en dernier.
+    tabs_scroll: ScrollHandle,
+    tab_revealed: Option<WorkspaceId>,
     /// Boîte des questions du cœur.
     ask: Entity<AskView>,
     /// Palette et recherche.
     tools: Entity<Tools>,
     /// Panneau des réglages, le temps qu'il est affiché.
     settings: Option<Entity<SettingsView>>,
+    /// Élément qui avait le focus à leur ouverture, à qui le rendre.
+    before_settings: Option<FocusHandle>,
     focus: FocusHandle,
-    /// Badge des ressources de la machine, tant que le réglage le demande.
-    system: Option<(Entity<SystemView>, Subscription)>,
-    _subscriptions: [Subscription; 7],
+    /// Barre d'état, en bas.
+    status: Entity<StatusBar>,
+    _subscriptions: [Subscription; 8],
 }
 
 impl MainWindow {
@@ -51,7 +67,11 @@ impl MainWindow {
         let handle = window.window_handle();
         state.update(cx, |state, _| state.set_window(handle));
         host::window_changed(true, window.is_window_active());
+        let status = cx.new(|cx| StatusBar::new(state.clone(), cx));
         let subscriptions = [
+            cx.subscribe_in(&status, window, |this, _, node: &ShowNode, window, cx| {
+                this.show_node(&node.0, window, cx)
+            }),
             cx.observe_window_activation(window, |_, window, _| {
                 host::window_changed(true, window.is_window_active());
             }),
@@ -67,6 +87,12 @@ impl MainWindow {
                 // Onglets fermés : leurs vues partent avec eux.
                 let state = state.read(cx);
                 this.projects.retain(|id, _| state.workspace(id).is_some());
+                // Un onglet restauré n'a pas de projet ouvert avant son premier affichage.
+                let tabs = &state.tabs().tabs;
+                let open = |id: &WorkspaceId| tabs.iter().any(|tab| tab.label == *id);
+                this.activity.retain(|id, _| open(id));
+                this.looked_at.retain(open);
+                this.look_at_restored(cx);
                 if this.home_shown {
                     this.home.update(cx, |home, cx| home.reload(cx));
                 }
@@ -114,8 +140,13 @@ impl MainWindow {
         cx.observe(&icons, |_, _, cx| cx.notify()).detach();
         let appearance = state.read(cx).core().settings.get().appearance;
         theme::apply(&appearance, window.appearance(), cx);
-        Self {
+        let mut this = Self {
             settings: None,
+            before_settings: None,
+            activity: HashMap::new(),
+            looked_at: HashSet::new(),
+            tabs_scroll: ScrollHandle::new(),
+            tab_revealed: None,
             ask: cx.new(|cx| AskView::new(state.clone(), cx)),
             home: cx.new(|cx| HomeView::new(state.clone(), window, cx)),
             home_shown: false,
@@ -123,10 +154,50 @@ impl MainWindow {
             tools,
             state,
             projects: HashMap::new(),
-            system: None,
+            status,
             focus,
             _subscriptions: subscriptions,
+        };
+        this.look_at_restored(cx);
+        this
+    }
+
+    /// Cherche une fois si un onglet restauré, pas encore affiché, attend une décision : son projet
+    /// n'est pas ouvert, et rien d'autre ne le dirait. Sa base est seulement lue : ses graphes ne
+    /// changent pas d'état. Affiché, sa vue prend le relais.
+    fn look_at_restored(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let core = state.core().clone();
+        let restored = state.tabs().tabs.iter().filter_map(|tab| {
+            let unseen = state.workspace(&tab.label).is_none();
+            Some((tab.label.clone(), tab.root.clone().filter(|_| unseen)?))
+        });
+        for (id, root) in restored.collect::<Vec<_>>() {
+            if !self.looked_at.insert(id.clone()) {
+                continue;
+            }
+            let core = core.clone();
+            let reading =
+                executor::spawn(async move { activity::awaits_decision(&core, &root).await });
+            cx.spawn(async move |this, cx| {
+                // Illisible : l'ouverture du projet dira pourquoi.
+                if !matches!(reading.await, Ok(Ok(true))) {
+                    return;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    if !this.projects.contains_key(&id) {
+                        this.activity.insert(id, GraphTabState::Decision);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
+    }
+
+    #[cfg(test)]
+    pub fn signal(&self, id: &WorkspaceId) -> Option<GraphTabState> {
+        self.activity.get(id).copied()
     }
 
     #[cfg(test)]
@@ -137,6 +208,11 @@ impl MainWindow {
     #[cfg(test)]
     pub fn settings(&self) -> Option<Entity<SettingsView>> {
         self.settings.clone()
+    }
+
+    #[cfg(test)]
+    pub fn status(&self) -> Entity<StatusBar> {
+        self.status.clone()
     }
 
     #[cfg(test)]
@@ -153,28 +229,16 @@ impl MainWindow {
     /// en cours de saisie.
     fn sync_settings(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if open && self.settings.is_none() {
+            self.before_settings = window.focused(cx);
             let state = self.state.clone();
             let settings = cx.new(|cx| SettingsView::new(state, window, cx));
             settings.focus_handle(cx).focus(window, cx);
             self.settings = Some(settings);
         } else if !open && let Some(settings) = self.settings.take() {
             settings.update(cx, |settings, cx| settings.commit_all(window, cx));
-            self.focus.focus(window, cx);
-        }
-    }
-
-    /// Crée ou retire le badge système (`appearance.showSystem`) ; retiré, il ne mesure plus.
-    fn sync_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.state.read(cx).core().settings.get();
-        if !settings.appearance.show_system {
-            self.system = None;
-        } else if self.system.is_none() {
-            let state = self.state.clone();
-            let system = cx.new(|cx| SystemView::new(state, cx));
-            let shown = cx.subscribe_in(&system, window, |this, _, node: &ShowNode, window, cx| {
-                this.show_node(&node.0, window, cx)
-            });
-            self.system = Some((system, shown));
+            // Disparu entre-temps (autre onglet) : `Tools` rend alors le focus à la fenêtre.
+            let previous = self.before_settings.take();
+            previous.unwrap_or(self.focus.clone()).focus(window, cx);
         }
     }
 
@@ -235,11 +299,56 @@ impl MainWindow {
             return self.home.clone().into();
         };
         let id = workspace.read(cx).id().clone();
-        self.projects
-            .entry(id)
-            .or_insert_with(|| cx.new(|cx| WorkspaceView::new(workspace, window, cx)))
-            .clone()
-            .into()
+        if let Some(project) = self.projects.get(&id) {
+            return project.clone().into();
+        }
+        let project = cx.new(|cx| WorkspaceView::new(workspace, window, cx));
+        self.follow_activity(&id, &project, cx);
+        self.projects.insert(id, project.clone());
+        project.into()
+    }
+
+    /// Tient à jour ce que l'onglet du projet signale, qu'il soit à l'écran ou non.
+    fn follow_activity(
+        &self,
+        id: &WorkspaceId,
+        project: &Entity<WorkspaceView>,
+        cx: &mut Context<Self>,
+    ) {
+        let (tasks, conversations) = {
+            let project = project.read(cx);
+            (project.tasks().clone(), project.conversations().clone())
+        };
+        let follow = |this: &mut Self, id: &WorkspaceId, cx: &mut Context<Self>| {
+            let Some(project) = this.projects.get(id) else {
+                return;
+            };
+            let state = tabs::activity::of(project.read(cx), cx);
+            if this.activity.insert(id.clone(), state) != Some(state) {
+                cx.notify();
+            }
+        };
+        let id = id.clone();
+        cx.observe(&tasks, {
+            let id = id.clone();
+            move |this, _, cx| follow(this, &id, cx)
+        })
+        .detach();
+        cx.observe(&conversations, move |this, _, cx| follow(this, &id, cx))
+            .detach();
+    }
+
+    /// Amène l'onglet actif à l'écran quand il change, s'il était caché par le défilement.
+    fn reveal_tab(&mut self, cx: &Context<Self>) {
+        let tabs = self.state.read(cx).tabs();
+        if self.tab_revealed.as_ref() == Some(&tabs.active) {
+            return;
+        }
+        let index = tabs.tabs.iter().position(|tab| tab.label == tabs.active);
+        if let Some(index) = index {
+            self.tabs_scroll.scroll_to_item(index);
+            self.tab_revealed = Some(tabs.active.clone());
+        }
     }
 }
 
@@ -253,7 +362,7 @@ pub(super) fn project_name(root: &Path) -> SharedString {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content(window, cx);
-        self.sync_system(window, cx);
+        self.reveal_tab(cx);
         // Réglages affichés : le projet est caché, ses commandes et sa recherche avec lui.
         let settings_shown = self.settings.is_some();
         let project = (!self.home_shown && !settings_shown)
@@ -264,9 +373,36 @@ impl Render for MainWindow {
             .flatten();
         let root = tools::listen(div(), &self.tools, project, cx);
         let root = match project {
-            Some(project) => debug::listen(root, project.read(cx).debug(), cx),
+            Some(project) => {
+                let project = project.read(cx);
+                let layout = project.layout().clone();
+                debug::listen(root, project.debug(), cx).on_action(
+                    move |_: &ZoomCenter, window, cx| {
+                        layout.update(cx, |layout, cx| layout.toggle_center_zoom(window, cx))
+                    },
+                )
+            }
             None => root,
         };
+        // Seul, un onglet n'a pas de voisin : les raccourcis restent libres.
+        let root = match self.state.read(cx).tabs().tabs.len() {
+            0 | 1 => root,
+            _ => {
+                let (next, previous) = (self.state.clone(), self.state.clone());
+                root.on_action(move |_: &NextProject, _, cx| tabs::step(&next, true, cx))
+                    .on_action(move |_: &PreviousProject, _, cx| tabs::step(&previous, false, cx))
+            }
+        };
+        let tabs = project_tabs(
+            &self.state,
+            &self.icons,
+            &self.activity,
+            &self.tabs_scroll,
+            cx,
+        );
+        self.status
+            .update(cx, |status, cx| status.follow(project, cx));
+        let frame = Frame::of(window.viewport_size());
         root.relative()
             .track_focus(&self.focus)
             .size_full()
@@ -274,35 +410,16 @@ impl Render for MainWindow {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                h_flex()
-                    .w_full()
-                    .bg(cx.theme().tab_bar)
-                    .child(div().flex_1().min_w_0().child(tab_bar(
-                        &self.state,
-                        &self.icons,
-                        project,
-                        cx,
-                    )))
-                    // Widgets d'état : ressources de la machine, puis serveurs MCP du projet.
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .self_stretch()
-                            .gap_1()
-                            .px_1()
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .children(self.system.as_ref().map(|(system, _)| system.clone()))
-                            .children(project.map(|project| project.read(cx).mcp().clone())),
-                    ),
-            )
+            .child(title_bar(tabs.into_any_element(), project, window, cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .children(search.map(|search| div().w(px(360.)).h_full().child(search)))
+                    .children(project.map(|project| activity_bar(project, &self.tools, frame, cx)))
+                    .children(
+                        search.map(|search| div().flex_none().w(px(360.)).h_full().child(search)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -312,6 +429,7 @@ impl Render for MainWindow {
                             .child(content),
                     ),
             )
+            .child(self.status.clone())
             .child(self.tools.clone())
             .child(self.ask.clone())
             // En dernier, donc par-dessus tout : la fermeture refusée attend un choix.

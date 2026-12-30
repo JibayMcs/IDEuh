@@ -1,33 +1,33 @@
-//! En-tête d'un graphe : titre, avancement et actions, objectif, réglages d'exécution, problèmes
-//! du plan, et la barre d'édition.
+//! En-tête d'un graphe : titre, état, avancement, décisions en attente et action principale ; les
+//! alertes au-dessus du canevas, et la barre d'édition. Les réglages sont dans [`super::settings`].
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, div, px,
+    StatefulInteractiveElement, Styled, div, px, relative,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::input::{Input, Textarea};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
-use gpui_component::switch::Switch;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
-use ideuh_core::assistants::AssistantId;
 use ideuh_core::graph_model::edit;
-use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::integration::RunStatus;
-use ideuh_core::orchestrator::{Graph, GraphConfig, GraphStatus, Landing, NodeKind};
+use ideuh_core::orchestrator::{Graph, GraphNode, GraphStatus, Landing, NodeKind};
 use ideuh_core::tasks::Autonomy;
 
-use super::paint::{Tone, kind_icon, tone_color};
+use super::paint::kind_icon;
+use super::settings::Shown;
 use super::state::Board;
 use super::sync::Action;
-use super::{GraphView, kind_key, model_menu};
-use crate::ui::i18n::{t, t_with};
+use super::{GraphView, kind_key};
+use crate::theme::{self, color};
+use crate::ui::i18n::{t, t_count, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::node::actions::ActionNode;
 use crate::ui::run;
-use crate::ui::settings::assistant_name;
-use crate::ui::tasks::confirm;
+use crate::ui::state_style::{self, Tone};
+use crate::ui::style::{SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 
 /// Types de nœuds, dans l'ordre de la barre d'ajout.
 const KINDS: [NodeKind; 9] = [
@@ -41,10 +41,6 @@ const KINDS: [NodeKind; 9] = [
     NodeKind::Human,
     NodeKind::Notify,
 ];
-const MAX_PARALLELISM: u32 = 8;
-/// Seuils de pause proposés, en pourcentage du quota (0 : jamais).
-const PAUSES: [u32; 8] = [0, 50, 60, 70, 80, 90, 95, 100];
-
 pub(in crate::ui) const AUTONOMIES: [Autonomy; 3] =
     [Autonomy::Auto, Autonomy::Edits, Autonomy::Bypass];
 
@@ -53,18 +49,6 @@ pub(in crate::ui) fn autonomy_key(autonomy: Autonomy) -> &'static str {
         Autonomy::Auto => "auto",
         Autonomy::Edits => "edits",
         Autonomy::Bypass => "bypass",
-    }
-}
-
-/// Icône et ton d'un graphe, les mêmes sur son onglet, sa ligne et son en-tête.
-pub(in crate::ui) fn tab_icon(state: GraphTabState) -> Option<(IconName, Tone, &'static str)> {
-    match state {
-        GraphTabState::Decision => Some((IconName::CircleAlert, Tone::Wait, "decision")),
-        GraphTabState::Running => Some((IconName::LoaderCircle, Tone::Run, "running")),
-        GraphTabState::Paused => Some((IconName::Pause, Tone::Wait, "paused")),
-        GraphTabState::Cancelled => Some((IconName::Ban, Tone::Idle, "cancelled")),
-        GraphTabState::Done => Some((IconName::CircleCheck, Tone::Ok, "done")),
-        GraphTabState::None => None,
     }
 }
 
@@ -92,78 +76,105 @@ fn banner(graph: &Graph) -> Vec<Banner<'_>> {
     message.map(Banner::Message).into_iter().collect()
 }
 
-/// Une ligne de menu : son texte, si elle est cochée, et ce qu'elle change.
-type Choice = (SharedString, bool, Box<dyn Fn(&mut GraphConfig)>);
+/// Action principale : celle que l'état du graphe permet vraiment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Main {
+    Run,
+    Resume,
+    /// Suspend : l'exécution se reprend. L'arrêt définitif est à part, dans les réglages.
+    Pause,
+    /// Relire puis fusionner le run de ce dépôt.
+    Review {
+        repo: String,
+        run: i64,
+    },
+}
 
-/// Réglage choisi dans un menu, précédé de son nom.
-fn choice(
-    id: &'static str,
-    label: &str,
-    hint: SharedString,
-    value: SharedString,
-    disabled: bool,
-    view: WeakEntity<GraphView>,
-    choices: impl Fn() -> Vec<Choice> + 'static,
-) -> impl IntoElement {
-    h_flex().gap_1().child(t(label)).child(
-        Button::new(id)
-            .xsmall()
-            .outline()
-            .label(value)
-            .tooltip(hint)
-            .disabled(disabled)
-            .dropdown_menu(move |menu, _, _| {
-                choices()
-                    .into_iter()
-                    .fold(menu, |menu, (label, checked, set)| {
-                        let view = view.clone();
-                        menu.item(PopupMenuItem::new(label).checked(checked).on_click(
-                            move |_, _, cx| {
-                                let _ = view.update(cx, |this, cx| this.configure(&set, cx));
-                            },
-                        ))
-                    })
-            }),
-    )
+fn main_actions(graph: &Graph) -> Vec<Main> {
+    match graph.status {
+        GraphStatus::Draft => vec![Main::Run],
+        GraphStatus::Paused => vec![Main::Resume],
+        GraphStatus::Running => vec![Main::Pause],
+        GraphStatus::Done => {
+            let open = graph.landings.iter();
+            let open = open.filter(|landing| landing.status == RunStatus::Open);
+            open.map(|landing| Main::Review {
+                repo: landing.repo.clone(),
+                run: landing.run,
+            })
+            .collect()
+        }
+        GraphStatus::Cancelled | GraphStatus::Deleted => Vec::new(),
+    }
+}
+
+/// Nœuds qui attendent une décision, dans l'ordre du graphe. Annulé, il n'y a plus rien à décider.
+pub(super) fn waiting(board: &Board) -> Vec<&GraphNode> {
+    let graph = board.graph();
+    if matches!(graph.status, GraphStatus::Cancelled | GraphStatus::Deleted) {
+        return Vec::new();
+    }
+    let nodes = graph.nodes.iter();
+    nodes
+        .filter(|node| ActionNode::of(node).waiting() && board.known(&node.id))
+        .collect()
+}
+
+/// Part du travail intégré, de 0 à 1.
+#[allow(clippy::cast_precision_loss)]
+fn ratio(merged: usize, total: usize) -> f32 {
+    if total == 0 {
+        0.
+    } else {
+        merged as f32 / total as f32
+    }
+}
+
+pub(super) fn count_of(count: usize) -> i64 {
+    i64::try_from(count).unwrap_or(i64::MAX)
 }
 
 impl GraphView {
-    fn configure(&mut self, change: impl FnOnce(&mut GraphConfig), cx: &mut Context<Self>) {
-        if self
-            .board
-            .as_mut()
-            .is_some_and(|board| !board.read_only() && board.configure(change))
-        {
-            self.sync.configure();
-            self.rewrite();
-            self.schedule_save(cx);
-            cx.notify();
-        }
-    }
-
+    /// Titre, état et action principale, puis avancement et résumé des réglages.
     pub(super) fn header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let board = self.board.as_ref()?;
-        let theme = cx.theme();
         Some(
             v_flex()
-                .gap_1()
-                .px_3()
-                .py_2()
+                .flex_none()
+                .gap(SPACE_SM)
+                .px(SPACE_LG)
+                .py(SPACE_MD)
                 .border_b_1()
-                .border_color(theme.border)
+                .border_color(cx.theme().border)
                 .child(self.title_row(board, cx))
-                .children(self.objective_row(board, cx))
-                .child(self.config_row(board, cx))
-                .children(self.stats_rows(board, cx))
+                .child(self.progress_row(board, cx))
                 .children(self.revision_rows(board, cx))
-                .children(self.notices(board, cx))
                 .when(board.editing(), |header| {
                     header
+                        .child(Textarea::new(&self.objective).small().h(px(72.)))
                         .child(self.read_only_row(board, cx))
                         .child(self.edit_row(board, cx))
                 })
                 .into_any_element(),
         )
+    }
+
+    /// Ce qui demande l'attention sur ce graphe, juste au-dessus du canevas.
+    pub(super) fn alerts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notices = self.notices(self.board.as_ref()?, cx);
+        let theme = cx.theme();
+        (!notices.is_empty()).then(|| {
+            v_flex()
+                .flex_none()
+                .gap(SPACE_XS)
+                .px(SPACE_LG)
+                .py(SPACE_SM)
+                .bg(theme.muted)
+                .border_b_1()
+                .border_color(theme.border)
+                .children(notices)
+                .into_any_element()
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -172,90 +183,80 @@ impl GraphView {
 
     fn title_row(&self, board: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let graph = board.graph();
-        let status = graph.status;
-        let state = tab_icon(board.tab_state()).map(|(icon, tone, key)| {
-            Button::new("etat-graphe")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(icon).text_color(tone_color(tone, cx)))
-                .tooltip(t(&format!("orchestrator.tabState.{key}")))
-        });
         let title = if board.editing() {
             div()
-                .w(px(360.))
+                .flex_1()
+                .min_w_0()
+                .max_w(px(360.))
                 .child(Input::new(&self.title).small())
                 .into_any_element()
         } else {
             let title = SharedString::from(graph.title.clone());
+            let whole = title.clone();
             div()
+                .id("titre-graphe")
                 .min_w_0()
                 .truncate()
+                .text_lg()
+                .text_color(cx.theme().foreground)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(title)
+                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
                 .into_any_element()
         };
-        let progress = board.progress();
-        let progress = t_with(
-            "orchestrator.progress",
-            &[
-                ("merged", &progress.merged.to_string()),
-                ("total", &progress.total.to_string()),
-                ("active", &progress.active.to_string()),
-                ("blocked", &progress.blocked.to_string()),
-            ],
-        );
-        let muted = cx.theme().muted_foreground;
-        let status = t(&format!("orchestrator.status.{}", status.as_str()));
+        let state = state_style::graph(graph.status);
+        let badge = h_flex()
+            .flex_none()
+            .gap(SPACE_XS)
+            .px(SPACE_SM)
+            .py(px(2.))
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .child(state.icon(cx).xsmall())
+            .child(state.label());
         h_flex()
-            .gap_2()
-            .children(state)
-            .child(title)
-            .child(self.id_button(cx))
+            .gap(SPACE_MD)
             .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("{status} · {progress}")),
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(SPACE_SM)
+                    .child(title)
+                    .child(badge)
+                    .child(self.id_button(cx)),
             )
-            .child(div().flex_1())
             .child(self.actions(board, cx))
     }
 
     fn actions(&self, board: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let graph = board.graph();
-        let (status, read_only, acting) = (graph.status, board.read_only(), self.sync.acting());
-        let stopped = matches!(status, GraphStatus::Draft | GraphStatus::Paused);
+        let (read_only, acting) = (board.read_only(), self.sync.acting());
         let invalid = !board.errors().is_empty();
         let editing = board.editing();
-        let landings: Vec<(String, i64)> = board
-            .open_landings()
-            .filter(|_| status == GraphStatus::Done)
-            .map(|landing| (landing.repo.clone(), landing.run))
-            .collect();
+        let settings = self.aside.shows(Shown::Settings);
         h_flex()
             .flex_none()
-            .gap_1()
+            .gap(SPACE_SM)
             .when(acting, |bar| bar.child(Spinner::new().small()))
+            .children(self.decision_button(board, cx).map(|button| {
+                let place = div().debug_selector(|| "decision-graphe".into());
+                place.child(button)
+            }))
             .child(
-                Button::new("cadrer")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Maximize)
-                    .tooltip(t("orchestrator.fit"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(board) = &mut this.board {
-                            board.fit();
-                            cx.notify();
-                        }
+                Button::new("reglages-graphe")
+                    .outline()
+                    .icon(IconName::Settings2)
+                    .tooltip(t("native.graph.settingsHint"))
+                    .selected(settings)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_aside(Shown::Settings, window, cx);
                     })),
             )
-            .children(self.look_buttons(board, cx))
-            .children(self.revision_buttons(board, cx))
             .when(board.can_edit(), |bar| {
                 bar.child(
                     Button::new("modifier")
-                        .small()
+                        .outline()
                         .icon(if editing {
                             IconName::Check
                         } else {
@@ -277,265 +278,154 @@ impl GraphView {
                         })),
                 )
             })
-            .when(status == GraphStatus::Running, |bar| {
-                bar.child(
-                    Button::new("pause")
-                        .small()
-                        .icon(IconName::Pause)
-                        .tooltip(t("orchestrator.pause"))
-                        .disabled(read_only || acting)
-                        .on_click(cx.listener(|this, _, _, cx| this.act(Action::Pause, cx))),
-                )
-            })
-            .when(
-                matches!(status, GraphStatus::Running | GraphStatus::Paused),
-                |bar| {
-                    bar.child(
-                        Button::new("annuler")
-                            .small()
-                            .ghost()
-                            .icon(IconName::CircleX)
-                            .tooltip(t("orchestrator.cancel"))
-                            .disabled(read_only || acting)
-                            .on_click(cx.listener(|_, _, window, cx| {
-                                confirm(
-                                    t("orchestrator.cancelConfirm"),
-                                    t("orchestrator.cancel"),
-                                    cx.weak_entity(),
-                                    window,
-                                    cx,
-                                    |this, _, cx| this.act(Action::Cancel, cx),
-                                );
-                            })),
-                    )
-                },
-            )
-            .when(stopped, |bar| {
-                bar.child(
-                    Button::new("executer")
-                        .small()
+            .children(main_actions(board.graph()).into_iter().map(|action| {
+                let run = |id, label, hint| {
+                    Button::new(id)
                         .primary()
                         .icon(IconName::Play)
-                        .label(t(if status == GraphStatus::Draft {
-                            "orchestrator.runShort"
-                        } else {
-                            "orchestrator.resume"
-                        }))
+                        .label(t(label))
                         .tooltip(t(if invalid {
                             "orchestrator.invalid"
                         } else {
-                            "orchestrator.run"
+                            hint
                         }))
                         .disabled(invalid || read_only || acting)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.commit_names(cx);
                             this.commit_read_only(cx);
                             this.act(Action::Run, cx);
-                        })),
-                )
-            })
-            .children(landings.into_iter().map(|(repo, run)| {
-                let label = t("tasks.run.review");
-                // Projet à plusieurs dépôts : un run par dépôt.
-                let label = if repo.is_empty() {
-                    label
-                } else {
-                    format!("{label} ({repo})").into()
+                        }))
                 };
-                Button::new(SharedString::from(format!("relire-{run}-{repo}")))
-                    .small()
-                    .primary()
-                    .icon(IconName::GitMerge)
-                    .label(label)
-                    .disabled(read_only)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        run::review(&this.workspace, repo.clone(), window, cx);
-                    }))
+                match action {
+                    Main::Run => run("executer", "orchestrator.runShort", "orchestrator.run"),
+                    Main::Resume => run("reprendre", "orchestrator.resume", "orchestrator.run"),
+                    Main::Pause => Button::new("pause")
+                        .outline()
+                        .icon(IconName::Pause)
+                        .label(t("native.graph.pause"))
+                        .tooltip(t("orchestrator.pause"))
+                        .disabled(read_only || acting)
+                        .on_click(cx.listener(|this, _, _, cx| this.act(Action::Pause, cx))),
+                    Main::Review { repo, run } => {
+                        let label = t("tasks.run.review");
+                        // Projet à plusieurs dépôts : un run par dépôt.
+                        let label = if repo.is_empty() {
+                            label
+                        } else {
+                            format!("{label} ({repo})").into()
+                        };
+                        Button::new(SharedString::from(format!("relire-{run}-{repo}")))
+                            .primary()
+                            .icon(IconName::GitMerge)
+                            .label(label)
+                            .disabled(read_only)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                run::review(&this.workspace, repo.clone(), window, cx);
+                            }))
+                    }
+                }
             }))
     }
 
-    // -----------------------------------------------------------------------
-    // Objectif et réglages
-    // -----------------------------------------------------------------------
-
-    fn objective_row(&self, board: &Board, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if board.editing() {
-            let field = Textarea::new(&self.objective).small().h(px(72.));
-            return Some(field.into_any_element());
-        }
-        let objective = board.graph().objective.trim().to_string();
-        if objective.is_empty() {
-            return None;
-        }
-        let unfolded = self.unfolded;
-        let row = div()
-            .id("objectif")
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .cursor_pointer()
-            .map(|row| {
-                if unfolded {
-                    row.max_h(px(180.)).overflow_y_scroll().child(objective)
-                } else {
-                    row.truncate().child(super::one_line(&objective))
-                }
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.unfolded = !this.unfolded;
-                cx.notify();
-            }));
-        Some(row.into_any_element())
-    }
-
-    fn config_row(&self, board: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let graph = board.graph();
-        let config = graph.config.clone();
-        let read_only = board.read_only();
-        // Comme la version Tauri : l'exécuteur et le modèle se choisissent avant de lancer.
-        let fixed = read_only || graph.status != GraphStatus::Draft;
-        let view = cx.weak_entity();
-        let known = |id: AssistantId| {
-            let info = self.assistants.iter().find(|a| a.id == id.as_str());
-            assistant_name(id.as_str(), info.map_or(id.as_str(), |a| &a.name))
+    /// Avancement à gauche ; à droite, qui travaille et combien de front.
+    fn progress_row(&self, board: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let progress = board.progress();
+        let (merged, total) = (progress.merged.to_string(), progress.total.to_string());
+        let merged = t_with(
+            "native.graph.merged",
+            &[("merged", &merged), ("total", &total)],
+        );
+        let active = match progress.active {
+            0 => t("native.graph.noActive"),
+            count => t_count("native.graph.active", count_of(count), &[]),
         };
-        let executors: Vec<(AssistantId, SharedString)> = self
-            .assistants
-            .iter()
-            .filter(|a| a.problem.is_none())
-            .filter_map(|a| AssistantId::parse(&a.id))
-            .map(|id| (id, known(id)))
-            .collect();
-        let models = self
-            .assistants
-            .iter()
-            .find(|a| a.id == config.executor.as_str())
-            .map(|a| a.models.clone())
-            .unwrap_or_default();
-        let percent = |value: u32| SharedString::from(format!("{value} %"));
-        let hint = |key: &str| t(key);
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let separator = || div().flex_none().w(px(1.)).h(px(14.)).bg(border);
+        let bar = div()
+            .flex_none()
+            .w(px(88.))
+            .h(px(5.))
+            .rounded_full()
+            .overflow_hidden()
+            .bg(border)
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(ratio(progress.merged, progress.total)))
+                    .bg(Tone::Ok.color(cx)),
+            );
+        let config = &board.graph().config;
+        let parallel = config.parallelism.to_string();
+        let parallel = t_with("native.graph.parallel", &[("count", &parallel)]);
         h_flex()
             .flex_wrap()
-            .gap_x_3()
-            .gap_y_1()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(choice(
-                "executeur",
-                "orchestrator.executor.label",
-                hint("orchestrator.executor.hint"),
-                known(config.executor),
-                fixed,
-                view.clone(),
-                {
-                    let current = config.executor;
-                    move || {
-                        let one = |(id, name): &(AssistantId, SharedString)| -> Choice {
-                            let id = *id;
-                            let set = move |config: &mut GraphConfig| config.executor = id;
-                            (name.clone(), id == current, Box::new(set))
-                        };
-                        executors.iter().map(one).collect()
-                    }
-                },
-            ))
-            .child(self.model_choice(&config, models, fixed, cx))
-            .child(choice(
-                "parallelisme",
-                "orchestrator.config.parallelism",
-                hint("orchestrator.config.parallelismHint"),
-                config.parallelism.to_string().into(),
-                read_only,
-                view.clone(),
-                {
-                    let current = config.parallelism;
-                    move || {
-                        let one = |count: u32| -> Choice {
-                            let set = move |config: &mut GraphConfig| config.parallelism = count;
-                            (count.to_string().into(), count == current, Box::new(set))
-                        };
-                        (1..=MAX_PARALLELISM).map(one).collect()
-                    }
-                },
-            ))
-            .child(choice(
-                "autonomie",
-                "orchestrator.config.autonomy",
-                t(&format!(
-                    "orchestrator.autonomy.{}",
-                    autonomy_key(config.autonomy)
-                )),
-                t(&format!("tasks.autonomy.{}", autonomy_key(config.autonomy))),
-                read_only,
-                view.clone(),
-                {
-                    let current = config.autonomy;
-                    move || {
-                        let one = |autonomy: Autonomy| -> Choice {
-                            let label = t(&format!("tasks.autonomy.{}", autonomy_key(autonomy)));
-                            let set = move |config: &mut GraphConfig| config.autonomy = autonomy;
-                            (label, autonomy == current, Box::new(set))
-                        };
-                        AUTONOMIES.map(one).into()
-                    }
-                },
-            ))
-            .child(choice(
-                "pause-quota",
-                "orchestrator.config.pauseAt",
-                hint("orchestrator.config.pauseAtHint"),
-                percent(config.pause_at),
-                read_only,
-                view,
-                {
-                    let current = config.pause_at;
-                    move || {
-                        let mut values = PAUSES.to_vec();
-                        if !values.contains(&current) {
-                            values.push(current);
-                            values.sort_unstable();
-                        }
-                        let one = |value: u32| -> Choice {
-                            let set = move |config: &mut GraphConfig| config.pause_at = value;
-                            (format!("{value} %").into(), value == current, Box::new(set))
-                        };
-                        values.into_iter().map(one).collect()
-                    }
-                },
-            ))
+            .justify_between()
+            .gap_x(SPACE_MD)
+            .gap_y(SPACE_XS)
+            .text_sm()
+            .text_color(muted)
             .child(
-                Switch::new("escalade")
+                h_flex()
+                    .gap(SPACE_SM)
+                    .child(merged)
+                    .child(bar)
+                    .child(separator())
+                    .child(active),
+            )
+            .child(
+                Button::new("resume-reglages")
+                    .ghost()
                     .small()
-                    .checked(config.escalate)
-                    .disabled(read_only)
-                    .label(t("orchestrator.config.escalate"))
-                    .tooltip(t("orchestrator.config.escalateHint"))
-                    .on_click(cx.listener(|this, escalate: &bool, _, cx| {
-                        let escalate = *escalate;
-                        this.configure(move |config| config.escalate = escalate, cx);
-                    })),
+                    .tooltip(t("native.graph.settingsHint"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_aside(Shown::Settings, window, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .gap(SPACE_SM)
+                            .text_color(muted)
+                            .child(Icon::new(IconName::Bot).small())
+                            .child(self.executor_summary(config))
+                            .child(separator())
+                            .child(Icon::new(IconName::GitFork).small())
+                            .child(parallel)
+                            .child(Icon::new(IconName::ChevronDown).xsmall()),
+                    ),
             )
     }
 
-    /// Modèle des agents : ceux que l'assistant propose, ou un autre à saisir.
-    fn model_choice(
-        &self,
-        config: &GraphConfig,
-        models: Vec<String>,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let label = t("orchestrator.config.agentModel");
-        let view = cx.weak_entity();
-        h_flex().gap_1().child(label.clone()).child(
-            model_menu("modele", label, models, &config.agent_model, true, {
-                move |model, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.configure(|config| config.agent_model = model, cx);
-                    });
-                }
-            })
-            .tooltip(t("orchestrator.config.agentModelHint"))
-            .disabled(disabled),
+    /// Décisions en attente : la seule mène à son nœud, plusieurs ouvrent leur liste.
+    fn decision_button(&self, board: &Board, cx: &mut Context<Self>) -> Option<Button> {
+        let waiting = waiting(board);
+        let first = waiting.first()?.id.clone();
+        let several = waiting.len() > 1;
+        let label = t_count("native.graph.decision", count_of(waiting.len()), &[]);
+        let roles = theme::roles(cx);
+        let (text, fill) = (color(roles.attention), color(roles.attention_bg));
+        let look = ButtonCustomVariant::new(cx)
+            .color(text)
+            .foreground(text)
+            .hover(fill)
+            .active(fill);
+        Some(
+            Button::new("decisions")
+                .custom(look)
+                .icon(IconName::CircleAlert)
+                .label(label)
+                .tooltip(t(if several {
+                    "native.graph.decisionsHint"
+                } else {
+                    "native.graph.decisionHint"
+                }))
+                .selected(self.aside.shows(Shown::Decisions))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if several {
+                        this.toggle_aside(Shown::Decisions, window, cx);
+                    } else {
+                        this.reveal(&first, cx);
+                    }
+                })),
         )
     }
 
@@ -637,12 +527,10 @@ impl GraphView {
             };
             let run = landing.run.to_string();
             let values = [("target", landing.target.as_str()), ("run", run.as_str())];
-            let (icon, color, key) = if landing.status == RunStatus::Merged {
-                let color = tone_color(Tone::Ok, cx);
-                (IconName::GitMerge, color, "orchestrator.landing.merged")
-            } else {
-                let key = "orchestrator.landing.abandoned";
-                (IconName::Ban, theme.muted_foreground, key)
+            let state = state_style::run(landing.status);
+            let key = match landing.status {
+                RunStatus::Merged => "orchestrator.landing.merged",
+                _ => "orchestrator.landing.abandoned",
             };
             let mut text = t_with(key, &values);
             if named {
@@ -656,7 +544,7 @@ impl GraphView {
                     &[("repo", repo), ("text", &text)],
                 );
             }
-            out.push(line(icon, color, text));
+            out.push(line(state.icon, state.color(cx), text));
         }
         out
     }
@@ -782,8 +670,77 @@ impl GraphView {
 
 #[cfg(test)]
 mod tests {
+    use ideuh_core::orchestrator::{NodeState, Planned};
+
     use super::*;
     use crate::ui::graph::state_tests::planned;
+
+    #[test]
+    fn the_main_action_is_the_one_the_status_allows() {
+        let base = tempfile::tempdir().unwrap();
+        let mut graph = planned(base.path()).graph;
+        let landing = |repo: &str, run, status| Landing {
+            repo: repo.into(),
+            run,
+            status,
+            target: "master".into(),
+        };
+        graph.landings = vec![
+            landing("", 1, RunStatus::Merged),
+            landing("api", 2, RunStatus::Open),
+        ];
+        for (status, expected) in [
+            (GraphStatus::Draft, vec![Main::Run]),
+            (GraphStatus::Running, vec![Main::Pause]),
+            (GraphStatus::Paused, vec![Main::Resume]),
+            (
+                GraphStatus::Done,
+                vec![Main::Review {
+                    repo: "api".into(),
+                    run: 2,
+                }],
+            ),
+            (GraphStatus::Cancelled, vec![]),
+        ] {
+            graph.status = status;
+            assert_eq!(main_actions(&graph), expected, "{status:?}");
+        }
+        // Terminé et déjà fusionné : plus rien à proposer.
+        graph.status = GraphStatus::Done;
+        graph.landings.pop();
+        assert_eq!(main_actions(&graph), []);
+    }
+
+    #[test]
+    fn decisions_are_the_nodes_that_wait_for_the_user() {
+        let base = tempfile::tempdir().unwrap();
+        let mut planned = planned(base.path());
+        planned.graph.nodes[1].state = NodeState::Failed;
+        planned.graph.nodes[3].state = NodeState::Blocked;
+        let ids = |status| {
+            let planned = Planned {
+                graph: Graph {
+                    status,
+                    ..planned.graph.clone()
+                },
+                errors: Vec::new(),
+                warnings: Vec::new(),
+            };
+            let board = Board::new(planned);
+            let nodes = waiting(&board);
+            nodes.iter().map(|n| n.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(GraphStatus::Paused), ["b", "d"]);
+        // Graphe annulé : rien à décider.
+        assert!(ids(GraphStatus::Cancelled).is_empty());
+    }
+
+    #[test]
+    fn progress_of_an_empty_graph_is_zero() {
+        assert_eq!(ratio(0, 0), 0.);
+        assert_eq!(ratio(2, 4), 0.5);
+        assert_eq!(ratio(5, 5), 1.);
+    }
 
     #[test]
     fn a_closed_run_replaces_the_invitation_to_merge() {

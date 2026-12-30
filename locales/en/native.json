@@ -6,11 +6,17 @@
     "clean": "Clean up",
     "clean_size": "Clean up ({size})",
     "measuring": "Measuring",
+    "activity": "Last activity: {when}",
     "no_recent": "No recent project.",
     "refresh": "Measure again",
-    "sort_date": "Date",
+    "sort_date": "Last opened",
     "sort_weight": "Size",
-    "warning": "Cleanup unavailable: {reason}"
+    "warning": "Cleanup unavailable: {reason}",
+    "sort": "Sort projects",
+    "summary_one": "{count} project · {size}",
+    "summary_other": "{count} projects · {size}",
+    "summary_recoverable": "{size} recoverable",
+    "note": "All bars share the same scale. Cleanup lists what will be deleted before asking for confirmation."
   },
   "conversations": {
     "activity": {
@@ -55,6 +61,7 @@
         "ok": "Close anyway"
       },
       "deletedSide": "File deleted in this version",
+      "tab": "Conflict · {name}",
       "edit": "Edit",
       "files_one": "{count} conflicted file",
       "files_other": "{count} conflicted files",
@@ -62,11 +69,33 @@
       "none": "No conflicted file.",
       "notOpen": "This file is not open in the editor.",
       "position": "Conflict {index} of {count}",
-      "previous": "Previous conflict"
+      "previous": "Previous conflict",
+      "count_one": "{count} conflict",
+      "count_other": "{count} conflicts",
+      "toConfirm": "Result to confirm",
+      "settled": "File resolved",
+      "markResolved": "Mark resolved",
+      "ours": "Current · HEAD",
+      "result": "Result",
+      "editable": "editable",
+      "theirs": "Incoming",
+      "theirsOf": "Incoming · {name}",
+      "hint": {
+        "choose": "Choose a version, or edit the result in the middle.",
+        "confirm": "Check the result before marking the file resolved.",
+        "continue": "No conflicted file left: \"Continue\" is available.",
+        "others": "Other files are still in conflict."
+      }
     },
     "changes": {
       "hidden_one": "{count} checked file hidden by the filter: the commit will include it too.",
-      "hidden_other": "{count} checked files hidden by the filter: the commit will include them too."
+      "hidden_other": "{count} checked files hidden by the filter: the commit will include them too.",
+      "title": "Changes",
+      "conflict": "Conflict",
+      "staged": "staged",
+      "create": "Create commit",
+      "pushHint": "Commit, then push",
+      "amend": "Amend last commit"
     },
     "diff": {
       "conversation": "Before the conversation",
@@ -102,6 +131,44 @@
       "text": "These files have unsaved changes in the editor, which Git cannot see. Their text will not follow the changes made on disk:",
       "ok": "Continue anyway",
       "abort": "These conflicted files have unsaved changes in the editor; they will no longer match the restored file:"
+    },
+    "operation": {
+      "title": {
+        "merge": "Merge in progress",
+        "rebase": "Rebase in progress",
+        "cherry-pick": "Cherry-pick in progress",
+        "revert": "Revert in progress"
+      },
+      "label": "Git operation",
+      "resolveIn": "Resolve the conflict in {name} before continuing.",
+      "resolveFiles_one": "Resolve the conflicts in {count} file before continuing.",
+      "resolveFiles_other": "Resolve the conflicts in {count} files before continuing.",
+      "ready": "No conflicted file left: you can continue {op}.",
+      "resolve_one": "Resolve conflict",
+      "resolve_other": "Resolve conflicts",
+      "resolveFile": "Resolve {name}",
+      "abort": "Abort {op}",
+      "commitLocked": "Commit unavailable during {op}.",
+      "why": "Why is this blocked?",
+      "blockedBy": "A conflict in {name} prevents finishing {op}.",
+      "blockedByFiles_one": "{count} conflicted file prevents finishing {op}.",
+      "blockedByFiles_other": "{count} conflicted files prevent finishing {op}.",
+      "toFinish": "No conflicted file left. Finish {op} before creating a commit.",
+      "reason": "A commit created now would record an incomplete state: \"Continue\" is what concludes the operation.",
+      "messageKept": "The commit message is kept.",
+      "none": "No Git operation in progress",
+      "noneText": "Nothing prevents creating a commit from Changes any more."
+    },
+    "history": {
+      "allBranches": "All branches",
+      "local": "Local branches",
+      "remote": "Remote",
+      "tags": "Tags",
+      "tagsRead": "Tags of the commits read so far",
+      "references": "References",
+      "openDiff": "Open the diff in a tab",
+      "files_one": "{count} file",
+      "files_other": "{count} files"
     }
   },
   "graph": {
@@ -115,7 +182,40 @@
     "notReady": "The project is not ready: the action was not started.",
     "unappliedClosed": "The graph is over: these changes can no longer be applied.",
     "unappliedPaused": "The graph is paused: your changes are not applied yet.",
-    "readOnlyExample": "~/projects/other-project"
+    "readOnlyExample": "~/projects/other-project",
+    "merged": "{merged} / {total} integrated",
+    "noActive": "No active task",
+    "active_one": "{count} active",
+    "active_other": "{count} active",
+    "parallel": "{count} in parallel",
+    "pause": "Pause",
+    "decision_one": "{count} decision",
+    "decision_other": "{count} decisions",
+    "decisionHint": "Go to the node waiting for your decision",
+    "decisionsHint": "Pick one of the nodes waiting for your decision",
+    "decisions": "Pending decisions",
+    "decisionsFilter": "Filter by title, kind or message",
+    "decisionsNone": "No matching decision.",
+    "settings": "Graph settings",
+    "settingsHint": "Run settings, statistics and tools of the graph",
+    "settingsFixed": "The executor and the model are set at launch.",
+    "settingsReadOnly": "Read-only: these settings cannot be changed here.",
+    "tools": "Display and tools",
+    "changed": "The graph is no longer running: nothing was cancelled."
+  },
+  "graphView": {
+    "canvas": "Graph \"{title}\"",
+    "integration": "Integration",
+    "zoomBar": "Graph zoom",
+    "zoomOut": "Zoom out (-)",
+    "zoomIn": "Zoom in (+)",
+    "zoom": "{value}%",
+    "all": "Show all",
+    "read": "Read",
+    "readHint": "Reading size, around the selection or what awaits a decision (L); once more: the previous view",
+    "nodes": "Nodes",
+    "satisfied": "satisfied dependency",
+    "waiting": "waiting dependency: starts after"
   },
   "lease": {
     "driven_elsewhere": "Project driven by another IDEuh instance{who}: the orchestrator is read-only here.",
@@ -124,15 +224,24 @@
   "tab": {
     "close": "Close tab",
     "close_busy": "Closing the tab stops what is still running in it",
-    "new": "New tab"
+    "new": "New tab",
+    "next": "Next project",
+    "previous": "Previous project"
   },
   "workspace": {
     "failed": "Could not open: {reason}",
     "opening": "Opening the project"
   },
   "settings": {
-    "open": "Settings",
+    "group": {
+      "permissions": "Permissions",
+      "notifications": "Notifications",
+      "interface": "Interface",
+      "statusBar": "Status bar"
+    },
+    "open": "Preferences",
     "close": "Close (Esc)",
+    "back": "Back",
     "number": "Whole number between {min} and {max}",
     "noFile": "No configuration folder: the settings cannot be saved.",
     "claudePlugin": "Claude extension",
@@ -142,7 +251,8 @@
     "handoffDocs": "Handoff documents",
     "handoffDocsHint": "set per project, in the Claude extension section",
     "keysIntro": "IDEuh shortcuts, applied immediately. Click \"Change\", then press the combination; Escape cancels. Saved in [keys] of settings.toml.",
-    "keyRefused": "{combo} is used for typing: add Ctrl or Alt, or pick a function key."
+    "keyRefused": "{combo} is used for typing: add Ctrl or Alt, or pick a function key.",
+    "keyInMessage": "In the commit message only. A shortcut you pick here works everywhere."
   },
   "cleanup": {
     "accept": "Delete",
@@ -153,7 +263,8 @@
     "orphan": "Orphan worktree",
     "partial": "{name}: {size} freed. Kept items:\n{kept}",
     "stale_build": "Stale build folder",
-    "summary": "{count} item(s) will be permanently deleted, freeing {size}.",
+    "summary_one": "{count} item will be permanently deleted, freeing {size}.",
+    "summary_other": "{count} items will be permanently deleted, freeing {size}.",
     "title": "Clean up {name}"
   },
   "close": {
@@ -233,7 +344,8 @@
     "toggleBreakpoint": "Toggle breakpoint",
     "conditionIgnored": "{file}:{line}: condition not supported by this debugger, it always stops",
     "copyConsole": "Copy console",
-    "idleHint": "Pick a configuration, then \"Debug\" (F5).",
+    "header": "{name} · debug",
+    "startButton": "Start",
     "noBreakpoints": "Click in the editor margin, next to the line numbers, or press F9.",
     "notReady": "The project is not ready yet: try again in a moment."
   },
@@ -277,7 +389,24 @@
     },
     "attempts": "Attempts: {count}",
     "dismissed": "{title} ({file})",
-    "dismissedReason": "{title} ({file}): {reason}"
+    "dismissedReason": "{title} ({file}): {reason}",
+    "changes": "See the changes",
+    "changesHint": "Open the diff; Escape brings you back to this node",
+    "changesTitle": "Changes: {title}",
+    "review": "To review",
+    "reviewFiles_one": "{count} file",
+    "reviewFiles_other": "{count} files",
+    "reviewLines": "Lines",
+    "reviewBranch": "Branch",
+    "back": "Back to the node",
+    "backHint": "Close this diff and go back to the node (Escape)",
+    "more": "Other decisions",
+    "changed": "The node's state has changed: this action is no longer possible.",
+    "readOnly": "Read-only: nothing can be decided here.",
+    "unapplied": "Node not applied to the graph yet: its actions will come afterwards.",
+    "message": "Last message",
+    "goalMore": "Read it all",
+    "goalLess": "Collapse"
   },
   "run": {
     "gatesFailed": "Failed checks: {gates}",
@@ -317,5 +446,59 @@
   },
   "bypass": {
     "toggle": "Turn Bypass mode on or off"
+  },
+  "state": {
+    "runOpen": "open",
+    "runMerged": "merged",
+    "runAbandoned": "abandoned",
+    "toFix": "to fix"
+  },
+  "frame": {
+    "shift": "Shift",
+    "enter": "Enter",
+    "resetMessage": "Positions, sizes and hidden panels will return to the default layout. The bottom panel will fold, and so will the right one if the project has no conversation.",
+    "commands": "Commands",
+    "toggleTheme": "Switch between light and dark theme",
+    "home": "Show the home page",
+    "help": "Help: shortcuts and commands",
+    "foldLeft": "Collapse the left panel",
+    "foldRight": "Collapse the right panel",
+    "foldBottom": "Collapse the bottom panel",
+    "unfoldBottom": "Expand the bottom panel",
+    "zoomIn": "Enlarge the view",
+    "zoomCenter": "Enlarge the center, or put it back in place",
+    "viewConversations": "Show / hide the conversations",
+    "openFile": "Open a file",
+    "zoomOut": "Put the view back in place",
+    "decision": "{name}: waiting for a decision",
+    "helpIntro": "Every command is also in the palette. Shortcuts can be changed in the Preferences.",
+    "helpPalette": "Open the palette",
+    "helpKeys": "Preferences",
+    "tabState": "{name}: {state}",
+    "bypassOn": "Bypass on",
+    "bypassOff": "Bypass off"
+  },
+  "status": {
+    "bar": "Status bar",
+    "branch": "Branch {name}: open the branches",
+    "detached": "Detached HEAD ({name}): open the branches",
+    "problems": "{errors} error(s), {warnings} warning(s): show the problems",
+    "server": "{name}: {state}",
+    "serverMissing": "server missing",
+    "serverFailed": "unavailable",
+    "serverIdle": "idle",
+    "offer": "Show the installation offer",
+    "quotas": "Assistant quotas",
+    "quotaNote": "Share of the subscription already used. The cost of graphs is counted separately.",
+    "quotaUsed": "{percent}% used",
+    "quotaPending": "measuring",
+    "quotaMissing": "not measured",
+    "quotaEmpty": "No limit reported: the reading is missing, the quota is not at zero.",
+    "quotaNever": "This assistant does not report a quota.",
+    "quotaStale": "Last reading: {ago}",
+    "resetUnknown": "Reset time unknown",
+    "cost": "Cost of the project's graphs: {cost} (API equivalent, separate from quotas)",
+    "costShort": "Cost of graphs: {cost}",
+    "more": "More information"
   }
 }

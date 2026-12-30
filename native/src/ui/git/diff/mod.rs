@@ -30,6 +30,8 @@ use crate::ui::icons::IconName;
 
 actions!(ideuh_diff, [NextBlock, PreviousBlock]);
 
+/// Début de la clé d'une page qui montre les modifications locales d'un fichier ; suit son chemin.
+pub(super) const WORKING: &str = "diff:";
 const CONTEXT: &str = "IdeuhDiff";
 /// Lignes inchangées montrées autour de chaque bloc.
 const CONTEXT_LINES: usize = 3;
@@ -59,7 +61,7 @@ pub fn page(
 ) -> OpenPage {
     let name = source.path.rsplit('/').next().unwrap_or(&source.path);
     let (key, title) = if source.is_working() {
-        (format!("diff:{}", source.path), name.to_string())
+        (format!("{WORKING}{}", source.path), name.to_string())
     } else if let Rev::Conversation { id, .. } = &source.from {
         let title = format!("{name} ({})", source.from.label());
         (format!("review:{id}:{}", source.path), title)
@@ -75,7 +77,7 @@ pub fn page(
             _ => "",
         };
         let title = format!("{name} ({})", source.to.label());
-        (format!("diff:{}@{id}", source.path), title)
+        (format!("commit:{}@{id}", source.path), title)
     };
     let (git, shown) = (git.clone(), source.clone());
     OpenPage {
@@ -120,6 +122,8 @@ pub struct DiffPage {
     /// Numéro de la dernière lecture : une plus ancienne est ignorée.
     ticket: u64,
     content: Option<Content>,
+    /// Contenu pas encore dessiné : ses colonnes prennent la largeur mesurée à l'image précédente.
+    fresh: bool,
     diff: Entity<DiffState>,
     commits: Vec<CommitInfo>,
     _subscriptions: Vec<Subscription>,
@@ -153,6 +157,7 @@ impl DiffPage {
             revision,
             ticket: 0,
             content: None,
+            fresh: false,
             diff,
             commits: Vec::new(),
             _subscriptions: subscriptions,
@@ -223,6 +228,7 @@ impl DiffPage {
             });
         }
         self.content = Some(content);
+        self.fresh = true;
         cx.notify();
     }
 

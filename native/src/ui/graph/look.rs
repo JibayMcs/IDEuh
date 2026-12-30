@@ -15,16 +15,17 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use ideuh_core::core::Core;
 
+use super::GraphView;
 use super::links::Writer;
 use super::paint::Fonts;
 use super::panel::PanelState;
 use super::scene;
 use super::state::{At, Board};
 use super::view::{self, Look, PanelPrefs, SavedView};
-use super::{GraphView, Tone, tone_color};
 use crate::app::saver::Saver;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::state_style::Tone;
 
 /// Attente avant d'enregistrer la vue : un déplacement la change à chaque image.
 const SAVE_DELAY: Duration = Duration::from_millis(400);
@@ -231,8 +232,9 @@ impl GraphView {
         let mut measure = |text: &SharedString, size, bold| fonts.measure(text, size, bold, window);
         let cards = board.cards().iter().filter_map(|card| {
             let text = self.texts.get(&card.id)?;
-            let paused = board.node(&card.id).is_some_and(|node| node.pause_after);
-            let (w, h) = scene::fitted(text, paused, &mut measure);
+            // L'objectif et la fusion sont des repères : leur taille ne dépend pas du texte.
+            board.node(&card.id)?;
+            let (w, h) = scene::fitted(text, &mut measure);
             let least = if board.is_open(&card.id) {
                 super::state::NODE_H_OPEN
             } else {
@@ -281,13 +283,13 @@ impl GraphView {
         let board = self.board.as_ref().filter(|board| board.shares_files())?;
         let look = board.look();
         let theme = cx.theme();
-        let (dim, wait) = (theme.muted_foreground, tone_color(Tone::Wait, cx));
-        let row = |key: &str, color, dashed: bool| {
+        let (dim, wait) = (theme.muted_foreground, Tone::Wait.color(cx));
+        let row = |text, color, dashed: bool| {
             let sample = div().w(px(20.)).h(px(1.)).border_t_1().border_color(color);
             h_flex()
                 .gap_2()
                 .child(sample.flex_none().when(dashed, Styled::border_dashed))
-                .child(t(&format!("orchestrator.look.{key}")))
+                .child(text)
         };
         let (icon, key) = if look.files {
             (IconName::EyeOff, "hideFiles")
@@ -307,9 +309,6 @@ impl GraphView {
         Some(
             h_flex()
                 .id("legende-graphe")
-                .absolute()
-                .left_2()
-                .bottom_2()
                 .max_w(px(560.))
                 .occlude()
                 .items_start()
@@ -326,9 +325,10 @@ impl GraphView {
                     v_flex()
                         .min_w_0()
                         .gap_1()
-                        .child(row("legendDep", dim, false))
+                        .child(row(t("native.graphView.satisfied"), dim, false))
+                        .child(row(t("native.graphView.waiting"), dim, true))
                         .when(look.files, |legend| {
-                            legend.child(row("legendFile", wait, true))
+                            legend.child(row(t("orchestrator.look.legendFile"), wait, true))
                         })
                         .children(self.hint.clone().map(|hint| {
                             let line = div().text_color(cx.theme().foreground);

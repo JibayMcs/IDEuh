@@ -9,6 +9,7 @@ mod confirm;
 mod details;
 pub(super) mod form;
 mod gates;
+mod nodes;
 mod rows;
 pub mod state;
 #[cfg(all(test, unix))]
@@ -34,6 +35,7 @@ pub use self::confirm::{confirm, confirm_as, confirm_then};
 use self::details::Opened;
 use self::form::Form;
 use self::gates::GatesMenu;
+use self::nodes::Nodes;
 use self::state::{Detail, Lists};
 use super::git::GitProject;
 use super::git::focus::TaskTree;
@@ -51,6 +53,8 @@ const RELOAD_DELAY: Duration = Duration::from_millis(200);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Section {
     Graphs,
+    /// Nœuds du graphe affiché.
+    Nodes,
     Tasks,
     /// Tâches d'un graphe, dépliées sous sa ligne.
     Graph(i64),
@@ -66,6 +70,7 @@ pub struct TasksView {
     /// Suit le worktree d'une tâche à la demande.
     git: Entity<GitProject>,
     lists: Lists,
+    nodes: Nodes,
     /// Les listes ont été lues au moins une fois.
     loaded: bool,
     error: Option<SharedString>,
@@ -145,12 +150,15 @@ impl TasksView {
         // Planification en cours : le bouton « Orchestrer » le montre.
         let planner = center.read(cx).planner().clone();
         cx.observe(&planner, |_, _, cx| cx.notify()).detach();
+        cx.observe(&center, |this, _, cx| this.follow_nodes(cx))
+            .detach();
         let mut this = Self {
             workspace,
             center,
             terminals,
             git,
             lists: Lists::default(),
+            nodes: Nodes::new(cx),
             loaded: false,
             error: None,
             reading: None,
@@ -168,6 +176,7 @@ impl TasksView {
             _subscriptions: subscriptions,
         };
         this.reload(cx);
+        this.follow_nodes(cx);
         this
     }
 

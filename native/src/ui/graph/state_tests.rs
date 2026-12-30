@@ -11,9 +11,10 @@ use ideuh_core::orchestrator::{
     GraphStatus, Lock, LockMode, NodeKind, NodeState, Planned, PlannedTask,
 };
 
+use super::camera::{ZOOM_MAX, ZOOM_MIN};
 use super::links::Writer;
 use super::state::{
-    At, Board, Change, FOLD, Gesture, Hit, MIN_THUMB_ZOOM, NODE_H_OPEN, Refusal, ZOOM_MAX, ZOOM_MIN,
+    At, Board, Change, FOLD_SIDE, Gesture, Hit, NODE_H_OPEN, OVERVIEW_ZOOM, Refusal,
 };
 use super::view::Look;
 
@@ -44,7 +45,31 @@ fn board() -> Board {
     let base = tempfile::tempdir().unwrap();
     let mut board = Board::new(planned(base.path()));
     board.resize((1600., 900.));
+    // Tout à l'écran : ces tests visent des cartes de tout le graphe.
+    board.fit();
     board
+}
+
+/// Toute la carte est dans le canevas.
+fn whole(board: &Board, id: &str) -> bool {
+    let (card, view) = (
+        board.cards().iter().find(|c| c.id == id).unwrap(),
+        board.view().unwrap(),
+    );
+    card.x >= view.x1
+        && card.x + card.w <= view.x2
+        && card.y >= view.y1
+        && card.y + card.h <= view.y2
+}
+
+/// Milieu du canevas, dans le monde.
+fn center(board: &Board) -> At {
+    let view = board.view().unwrap();
+    ((view.x1 + view.x2) / 2., (view.y1 + view.y2) / 2.)
+}
+
+fn near(a: At, b: At) -> bool {
+    (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
 }
 
 fn media(node: &str) -> MediaItem {
@@ -98,17 +123,165 @@ fn depends<'a>(board: &'a Board, id: &str) -> &'a [String] {
 }
 
 #[test]
-fn everything_is_visible_at_first() {
+fn fitting_shows_everything() {
     let board = board();
-    let view = board.view().unwrap();
     let cards = board.cards();
     assert_eq!(cards.len(), 6, "quatre nœuds, l'objectif et la fusion");
-    for card in cards {
-        assert!(card.x >= view.x1 && card.x + card.w <= view.x2, "{card:?}");
-        assert!(card.y >= view.y1 && card.y + card.h <= view.y2, "{card:?}");
-    }
+    assert!(cards.iter().all(|card| whole(&board, &card.id)));
     let linked = |from: &str, to: &str| board.links().iter().any(|l| l.from == from && l.to == to);
     assert!(linked("a", "b") && linked(OBJECTIVE, "a") && linked("c", MERGE));
+}
+
+/// Une longue chaîne de nœuds, chacun après le précédent, du premier (`n0`) au dernier.
+fn chain(count: usize, change: impl FnOnce(&mut Planned)) -> Board {
+    let base = tempfile::tempdir().unwrap();
+    let mut planned = planned(base.path());
+    let model = planned.graph.nodes[0].clone();
+    planned.graph.nodes = (0..count)
+        .map(|rank| {
+            let mut node = model.clone();
+            node.task.id = format!("n{rank}");
+            node.task.depends = match rank {
+                0 => Vec::new(),
+                _ => vec![format!("n{}", rank - 1)],
+            };
+            node
+        })
+        .collect();
+    change(&mut planned);
+    Board::new(planned)
+}
+
+#[test]
+fn a_graph_opens_on_what_matters_at_a_reading_size() {
+    let opened = |change: fn(&mut Planned)| {
+        let mut board = chain(60, change);
+        let revision = board.view_revision();
+        board.resize((900., 600.));
+        assert!(board.is_reading() && board.camera().unwrap().zoom >= 12. / 13.);
+        assert_eq!(
+            board.view_revision(),
+            revision,
+            "pas un choix à enregistrer"
+        );
+        board
+    };
+    // Rien de commencé : le début.
+    let board = opened(|_| {});
+    assert!(whole(&board, OBJECTIVE) && !whole(&board, "n30"));
+    // Le premier au travail, puis la première décision, qui passe avant.
+    let board = opened(|p| {
+        p.graph.nodes[20].state = NodeState::Running;
+        p.graph.nodes[25].state = NodeState::Running;
+    });
+    assert!(whole(&board, "n20") && !whole(&board, OBJECTIVE));
+    let board = opened(|p| {
+        p.graph.nodes[20].state = NodeState::Running;
+        p.graph.nodes[40].state = NodeState::Failed;
+        p.graph.nodes[50].state = NodeState::Blocked;
+    });
+    assert!(whole(&board, "n40"));
+    // La sélection avant tout.
+    let mut board = chain(60, |p| p.graph.nodes[40].state = NodeState::Failed);
+    board.select(vec!["n10".into()]);
+    board.resize((900., 600.));
+    assert!(whole(&board, "n10"));
+    // Aucun nœud : l'objectif et la fusion.
+    let mut board = chain(0, |_| {});
+    board.resize((900., 600.));
+    assert!(whole(&board, OBJECTIVE) && whole(&board, MERGE));
+}
+
+#[test]
+fn a_narrower_canvas_keeps_its_middle_and_the_selected_card() {
+    let mut board = chain(60, |_| {});
+    board.resize((1200., 700.));
+    board.read_node("n30");
+    board.select(Vec::new());
+    let middle = center(&board);
+    let zoom = board.camera().unwrap().zoom;
+    board.resize((760., 700.));
+    assert!(near(center(&board), middle));
+    board.resize((0., 0.));
+    board.resize((1200., 640.));
+    assert!(
+        near(center(&board), middle),
+        "un canevas caché ne compte pas"
+    );
+    assert_eq!(board.camera().unwrap().zoom, zoom);
+
+    // Au bord droit : un volet la cacherait, elle revient juste assez.
+    let card = corner(&board, "n31");
+    let at = board
+        .camera()
+        .unwrap()
+        .to_screen((card.0 + 5., card.1 + 5.));
+    board.press((600., 5.), false, false);
+    board.drag((600. + 900. - at.0, 5.));
+    board.release((600. + 900. - at.0, 5.)).unwrap();
+    board.select(vec!["n31".into()]);
+    assert!(whole(&board, "n31"));
+    board.resize((760., 640.));
+    assert!(whole(&board, "n31"));
+    assert_eq!(board.camera().unwrap().zoom, zoom);
+}
+
+#[test]
+fn nothing_moves_the_view_by_itself() {
+    let mut board = board();
+    board.resize((1600., 900.));
+    let camera = board.camera();
+    board.select(vec!["c".into()]);
+    board.resize((1600., 900.));
+    board.fit();
+    board.set_editing(true);
+    board.add(NodeKind::Check, "Nouveau", "");
+    assert_eq!(board.camera(), camera);
+    // Une vignette décale des cartes, pas celle que l'on regarde.
+    board.select(vec!["d".into()]);
+    let at = board.camera().unwrap().to_screen(corner(&board, "d"));
+    board.set_media(vec![media("a"), media("b")]);
+    assert!(near(
+        board.camera().unwrap().to_screen(corner(&board, "d")),
+        at
+    ));
+}
+
+#[test]
+fn reading_goes_back_and_forth() {
+    let mut board = chain(60, |p| p.graph.nodes[40].state = NodeState::Blocked);
+    board.resize((900., 600.));
+    board.fit();
+    let all = board.camera();
+    assert!(!board.is_reading());
+    board.read();
+    assert!(board.is_reading() && whole(&board, "n40"));
+    board.read();
+    assert_eq!(board.camera(), all);
+    // Ailleurs entre-temps : elle ramène à la lecture, pas à une vue oubliée.
+    board.read();
+    board.zoom_step(false);
+    board.read();
+    assert!(board.is_reading() && whole(&board, "n40"));
+}
+
+#[test]
+fn walking_through_the_nodes_moves_only_when_needed() {
+    let mut board = chain(60, |_| {});
+    board.resize((900., 600.));
+    let camera = board.camera().unwrap();
+    board.walk_to("n0");
+    assert_eq!(board.camera().unwrap(), camera, "déjà visible");
+    for rank in 0..60 {
+        let id = format!("n{rank}");
+        board.walk_to(&id);
+        assert!(whole(&board, &id) && board.selected() == [id]);
+    }
+    assert_eq!(board.camera().unwrap().zoom, camera.zoom);
+    // Choisi depuis une vue d'ensemble, un nœud redevient lisible.
+    board.fit();
+    board.read_node("n12");
+    assert!(board.is_reading() && whole(&board, "n12"));
 }
 
 #[test]
@@ -288,6 +461,7 @@ fn a_started_graph_is_protected() {
     planned.graph.nodes[1].state = NodeState::Blocked;
     let mut board = Board::new(planned);
     board.resize((1600., 900.));
+    board.fit();
     board.set_editing(true);
     let progress = board.progress();
     assert_eq!(
@@ -347,6 +521,7 @@ fn running_with_a_copy(root: &Path) -> (Board, Planned) {
     running.graph.nodes[0].state = NodeState::Running;
     let mut board = Board::new(copy(&running));
     board.resize((1600., 900.));
+    board.fit();
     board.set_editing(true);
     assert!(board.editing() && board.node_editable("d") && !board.node_editable("a"));
     board.select(vec!["d".into()]);
@@ -411,13 +586,14 @@ fn copies_never_cover_another_card() {
 fn hidden_thumbnails_are_not_clickable() {
     let mut board = board();
     board.set_media(vec![media("a")]);
+    board.zoom(1. / board.camera().unwrap().zoom, (0., 0.));
     let (x, y) = corner(&board, "a");
     let (left, top) = Board::thumb_at(board.body("a").1, 0);
     let thumb = (x + left + 10., y + top + 10.);
     let at = board.camera().unwrap().to_screen(thumb);
     assert_eq!(board.hit(at), Hit::Thumb("a".into(), 0));
     board.zoom(0.0001, (0., 0.));
-    assert!(board.camera().unwrap().zoom < MIN_THUMB_ZOOM);
+    assert!(board.camera().unwrap().zoom < OVERVIEW_ZOOM);
     let at = board.camera().unwrap().to_screen(thumb);
     assert_eq!(board.hit(at), Hit::Card("a".into()));
 }
@@ -512,8 +688,8 @@ fn a_card_is_unfolded_by_its_chevron_and_resized_by_its_corner() {
     let seen = board.view_revision();
 
     let a = card(&board);
-    let (right, top, side) = FOLD;
-    let chevron = (a.x + a.w - right + side / 2., a.y + top + side / 2.);
+    let (x, y) = board.fold_at(&a);
+    let chevron = (x + FOLD_SIDE / 2., y + FOLD_SIDE / 2.);
     let at = screen(&board, chevron);
     assert_eq!(board.hit(at), Hit::Fold("a".into()));
     click(&mut board, at, false);
@@ -577,6 +753,7 @@ fn nodes_sharing_files_are_linked_until_hidden() {
     let base = tempfile::tempdir().unwrap();
     let mut board = Board::new(sharing(base.path()));
     board.resize((1600., 900.));
+    board.fit();
     let [arc] = board.arcs() else {
         panic!("un seul lien : {:?}", board.arcs())
     };
@@ -622,6 +799,12 @@ fn a_saved_view_comes_back_only_on_its_graph() {
     stale.created_at += 1;
     other.restore(stale);
     assert_eq!(other.look(), Look::default());
+
+    // Dans un canevas d'une autre taille, son milieu reste au milieu.
+    let mut narrow = Board::new(copy(&planned));
+    narrow.restore(saved.clone());
+    narrow.resize((1000., 900.));
+    assert!(near(center(&narrow), center(&again)));
 
     // Une caméra qui ne montre plus rien est oubliée.
     let mut lost = saved;

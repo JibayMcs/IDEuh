@@ -911,3 +911,72 @@ fn the_server_stops_before_it_is_uninstalled(cx: &mut TestAppContext) {
     state.update(cx, |_, cx| cx.emit(ToolchainChange::Changed("rust")));
     wait(cx, "serveur relancé", |cx| client(cx).then_some(()));
 }
+
+/// Un langage sans serveur n'est pas « sans problème » ; « Plus tard » écarte la proposition, qui
+/// se retrouve, sans que rien ne soit installé.
+#[gpui::test]
+fn a_missing_server_is_told_apart_and_offered_again(cx: &mut TestAppContext) {
+    FakeServer::install(cx);
+    let (bench, cx) = Bench::open(&[("main.rs", MAIN), ("a.php", "x\n")], "main.rs", cx);
+    let (main, php) = (bench.at("main.rs"), bench.at("a.php"));
+    let mode = AnalysisMode::OnDemand;
+    let health = |path: &PathBuf, cx: &mut VisualTestContext| {
+        bench
+            .lsp
+            .read_with(cx, |lsp, _| lsp.health(Some(path), mode))
+    };
+    wait(cx, "analyse prête", |cx| {
+        matches!(health(&main, cx), Health::Ready(_)).then_some(())
+    });
+    assert!(matches!(health(&php, cx), Health::Missing(l) if l.id == "php"));
+
+    let offered =
+        |cx: &mut VisualTestContext| bench.lsp.read_with(cx, |lsp, _| lsp.offer(&php).is_some());
+    assert!(offered(cx));
+    bench.lsp.update(cx, |lsp, cx| lsp.dismiss_offer("php", cx));
+    assert!(!offered(cx));
+    assert!(matches!(health(&php, cx), Health::Missing(_)));
+    bench.lsp.update(cx, |lsp, cx| lsp.restore_offer("php", cx));
+    assert!(offered(cx));
+    bench.lsp.read_with(cx, |lsp, _| {
+        assert!(lsp.installing("php").is_none());
+    });
+}
+
+/// Un serveur prêt qui annonce son travail montre « Analyse en cours », pas un démarrage.
+#[gpui::test]
+fn a_ready_server_at_work_is_told_apart_from_a_start(cx: &mut TestAppContext) {
+    let server = FakeServer::install(cx);
+    let (bench, cx) = Bench::open(&[("main.rs", MAIN)], "main.rs", cx);
+    let main = bench.at("main.rs");
+    let health = |cx: &mut VisualTestContext| {
+        bench
+            .lsp
+            .read_with(cx, |lsp, _| lsp.health(Some(&main), AnalysisMode::OnDemand))
+    };
+    wait(cx, "analyse prête", |cx| {
+        matches!(health(cx), Health::Ready(_)).then_some(())
+    });
+    let progress = |value: Value| {
+        server.say(json!({
+            "jsonrpc": "2.0",
+            "method": "$/progress",
+            "params": { "token": "index", "value": value },
+        }));
+    };
+    progress(json!({ "kind": "begin", "title": "Indexing" }));
+    let working = wait(cx, "travail annoncé", |cx| {
+        Some(health(cx)).filter(|health| matches!(health, Health::Analyzing(_)))
+    });
+    cx.update(|_, cx| {
+        let (_, _, title, detail) = crate::ui::problems::describe(&working, cx);
+        assert_eq!(title, crate::ui::i18n::t("problems.state.analyzingTitle"));
+        assert_eq!(detail, "Indexing");
+    });
+    // Pas de bandeau au-dessus d'une liste déjà remplie.
+    assert!(crate::ui::problems::answering(&working));
+    progress(json!({ "kind": "end" }));
+    wait(cx, "travail fini", |cx| {
+        matches!(health(cx), Health::Ready(_)).then_some(())
+    });
+}

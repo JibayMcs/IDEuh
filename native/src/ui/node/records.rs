@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
 };
 use gpui_component::diff::Diff;
@@ -364,43 +364,47 @@ impl NodePanel {
     }
 
     pub(super) fn changes(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let note =
-            |text: SharedString| div().p_3().text_color(muted).child(text).into_any_element();
-        match &self.files {
-            Files::Unread | Files::Reading => {
-                div().p_3().child(Spinner::new().small()).into_any_element()
-            }
-            Files::Missing(reason) => note(reason.clone()),
-            Files::Ready { count: 0, .. } => note(t("native.node.noDiff")),
-            Files::Ready {
-                diff,
-                count,
-                truncated,
-            } => {
-                let count = count.to_string();
-                v_flex()
-                    .size_full()
-                    .child(
+        files_view(&self.files, cx)
+    }
+}
+
+/// Le diff des fichiers d'une tâche ou d'un run, ou pourquoi il n'y en a pas.
+pub(super) fn files_view(files: &Files, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let note = |text: SharedString| div().p_3().text_color(muted).child(text).into_any_element();
+    match files {
+        Files::Unread | Files::Reading => {
+            div().p_3().child(Spinner::new().small()).into_any_element()
+        }
+        Files::Missing(reason) => note(reason.clone()),
+        Files::Ready { count: 0, .. } => note(t("native.node.noDiff")),
+        Files::Ready {
+            diff,
+            count,
+            truncated,
+        } => {
+            let count = count.to_string();
+            v_flex()
+                .size_full()
+                .child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t_with("tasks.run.files", &[("count", &count)])),
+                )
+                .when(*truncated, |files| {
+                    files.child(
                         div()
                             .px_3()
-                            .py_1()
                             .text_xs()
-                            .text_color(muted)
-                            .child(t_with("tasks.run.files", &[("count", &count)])),
+                            .text_color(cx.theme().warning)
+                            .child(t("native.node.truncated")),
                     )
-                    .when(*truncated, |files| {
-                        files.child(
-                            div()
-                                .px_3()
-                                .text_xs()
-                                .text_color(cx.theme().warning)
-                                .child(t("native.node.truncated")),
-                        )
-                    })
-                    .child(div().flex_1().min_h_0().child(Diff::new(diff)))
-                    .into_any_element()
-            }
+                })
+                .child(div().flex_1().min_h_0().child(Diff::new(diff)))
+                .into_any_element()
         }
     }
 }

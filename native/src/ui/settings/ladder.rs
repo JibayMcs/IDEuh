@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Subscription, Window,
-    div, px,
+    div, rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -204,6 +204,7 @@ impl SettingsView {
             let options: Vec<_> = (0..tiers).map(|i| tier_label(&self.settings, i)).collect();
             let view = cx.weak_entity();
             h_flex()
+                .flex_wrap()
                 .gap_2()
                 .child(t_with(
                     "prefs.assistants.correctionRank",
@@ -285,10 +286,11 @@ impl SettingsView {
         let rows = rungs.zip(self.ladders.rungs(ladder)).enumerate();
         let rows = rows.map(|(i, (rung, fields))| {
             h_flex()
+                .flex_wrap()
                 .gap_2()
-                .child(div().w(px(20.)).child((i + 1).to_string()))
-                .child(div().w(px(220.)).child(fields.model.element()))
-                .child(div().w(px(110.)).child(fields.effort.element()))
+                .child(div().w(rems(1.5)).child((i + 1).to_string()))
+                .child(div().w(rems(17.)).child(fields.model.element()))
+                .child(div().w(rems(8.5)).child(fields.effort.element()))
                 .child(
                     Switch::new(id("palier-a-valider", i))
                         .small()

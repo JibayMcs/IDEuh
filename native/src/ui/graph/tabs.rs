@@ -1,23 +1,23 @@
-//! Onglets des graphes et des pages ouverts, à côté de l'éditeur dans le volet central.
+//! Onglets du volet central, sur une seule barre : graphes, pages, puis fichiers de l'éditeur. Rien
+//! n'y est affiché qui ne soit une vraie destination.
 //!
 //! Un graphe s'ouvre par [`OpenGraph`], émis sur le [`Workspace`] du projet (le panneau Tâches), ou
 //! à la demande du cœur (`GraphOpen` : un graphe créé par le MCP) ; une page, par [`OpenPage`].
 
 use gpui::{
-    AnyView, App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Window,
-    div,
+    AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, Styled,
+    Subscription, Window, div, prelude::FluentBuilder, relative, rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::dock::DockArea;
 use gpui_component::notification::Notification;
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{Icon, Sizable, WindowExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
 use ideuh_core::core::{CoreEvent, ProjectEvent};
 
 use super::GraphView;
-use super::header::tab_icon;
-use super::pages::{OpenPage, Page};
-use super::paint::tone_color;
+use super::pages::{OpenPage, Page, PageShown, RenamePage};
 use crate::app::Workspace;
 use crate::editor::{EditorView, Requested};
 use crate::ui::git::Question;
@@ -25,12 +25,25 @@ use crate::ui::git::conflicts::ConflictsPage;
 use crate::ui::i18n::t;
 use crate::ui::icons::IconName;
 use crate::ui::orchestrate::planner::Planner;
+use crate::ui::state_style;
+use crate::ui::style::{SPACE_SM, SPACE_XS};
+use crate::ui::titlebar::icon_button;
 
 /// Demande d'ouvrir un graphe du projet dans l'éditeur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenGraph(pub i64);
 
 impl EventEmitter<OpenGraph> for Workspace {}
+
+/// Une page ouverte depuis un nœud a fini : elle se ferme, et son nœud revient à l'écran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeavePage {
+    pub key: String,
+    pub graph: i64,
+    pub node: String,
+}
+
+impl EventEmitter<LeavePage> for Workspace {}
 
 struct Opened {
     view: Entity<GraphView>,
@@ -71,13 +84,23 @@ pub struct CenterTabs {
     editor: Entity<EditorView>,
     /// Planner du projet, commun à la boîte « Orchestrer » et aux graphes.
     planner: Entity<Planner>,
+    /// Dernière page annoncée par [`PageShown`].
+    announced: Option<String>,
     graphs: Vec<Opened>,
     /// Onglets fermés avec des modifications non appliquées : rouvrir le graphe les retrouve, comme
     /// dans la version Tauri.
     kept: Vec<Opened>,
     pages: Vec<Page>,
     shown: Shown,
-    _subscriptions: [Subscription; 4],
+    /// Graphes et pages consultés, du plus ancien au plus récent.
+    seen: Vec<EntityId>,
+    /// Le volet central : ses onglets et son contenu.
+    focus: FocusHandle,
+    /// Le volet a toute la place du projet.
+    zoomed: bool,
+    /// L'éditeur avait un fichier ouvert à son dernier changement.
+    had_files: bool,
+    _subscriptions: [Subscription; 6],
 }
 
 impl CenterTabs {
@@ -113,23 +136,92 @@ impl CenterTabs {
                 window,
                 |this, _, page: &OpenPage, window, cx| this.open_page(page, window, cx),
             ),
+            cx.subscribe_in(
+                &workspace,
+                window,
+                |this, _, leave: &LeavePage, window, cx| this.leave_page(leave, window, cx),
+            ),
             // Un fichier demandé, même déjà ouvert, ramène à l'éditeur.
             cx.subscribe(&editor, |this, _, _: &Requested, cx| {
                 this.shown = Shown::Editor;
                 cx.notify();
             }),
+            // Ses onglets sont dessinés ici.
+            cx.observe_in(&editor, window, |this, editor, window, cx| {
+                let has_files = editor.read(cx).has_files();
+                let emptied = std::mem::replace(&mut this.had_files, has_files) && !has_files;
+                // Dernier fichier fermé : un graphe ou une page encore ouverts prennent la place.
+                if emptied && this.shown == Shown::Editor && this.has_tabs() {
+                    // Il a pu se fermer tout seul, supprimé du disque : la frappe en cours ailleurs
+                    // (un terminal) ne part pas dans le graphe.
+                    let here = this.focus.contains_focused(window, cx);
+                    this.shown = this.fallback(cx);
+                    if here {
+                        this.focus_shown(window, cx);
+                    }
+                }
+                cx.notify();
+            }),
         ];
         let planner = cx.new(|_| Planner::new(workspace.clone(), window.window_handle()));
+        cx.subscribe(&workspace, |this, _, renamed: &RenamePage, cx| {
+            let mut pages = this.pages.iter_mut();
+            if let Some(page) = pages.find(|page| page.key == renamed.key) {
+                page.title = renamed.title.clone();
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe_self(Self::announce).detach();
         Self {
             workspace,
             editor,
             planner,
+            announced: None,
             graphs: Vec::new(),
             kept: Vec::new(),
             pages: Vec::new(),
             shown: Shown::Editor,
+            seen: Vec::new(),
+            focus: cx.focus_handle(),
+            zoomed: false,
+            had_files: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// Suit l'agrandissement du volet, que son bouton montre.
+    pub fn follow_zoom(&mut self, dock: &Entity<DockArea>, cx: &mut Context<Self>) {
+        cx.observe(dock, |this, dock, cx| {
+            // Un autre volet agrandi cache celui-ci : seul le sien compte ici.
+            let zoomed = dock.read(cx).is_zoomed();
+            if this.zoomed != zoomed {
+                this.zoomed = zoomed;
+                cx.notify();
+            }
+        })
+        .detach();
+    }
+
+    /// Ce qui est montré quand l'éditeur le serait : lui s'il a un fichier, sinon le dernier graphe
+    /// ou la dernière page consultés.
+    fn fallback(&self, cx: &App) -> Shown {
+        if self.editor.read(cx).has_files() {
+            return Shown::Editor;
+        }
+        let last = self.seen.iter().rev().find_map(|id| self.tab_of(*id));
+        last.unwrap_or(Shown::Editor)
+    }
+
+    /// Onglet d'un graphe ou d'une page, par sa vue ; `None` s'il est fermé.
+    fn tab_of(&self, view: EntityId) -> Option<Shown> {
+        let graph = self.graphs.iter().position(|g| g.view.entity_id() == view);
+        let page = || self.pages.iter().position(|p| p.view.entity_id() == view);
+        graph.map(Shown::Graph).or_else(|| page().map(Shown::Page))
     }
 
     pub fn planner(&self) -> &Entity<Planner> {
@@ -147,6 +239,21 @@ impl CenterTabs {
     /// Clé de la page affichée ; `None` quand c'est l'éditeur ou un graphe.
     pub fn active_page(&self) -> Option<&str> {
         self.page().map(|page| page.key.as_str())
+    }
+
+    /// Titre de l'onglet de la page affichée.
+    #[cfg(test)]
+    pub fn active_title(&self) -> Option<SharedString> {
+        self.page().map(|page| page.title.clone())
+    }
+
+    /// Dit quelle page est à l'écran, quand ce n'est plus la même.
+    fn announce(&mut self, cx: &mut Context<Self>) {
+        let shown = self.active_page().map(String::from);
+        if self.announced != shown {
+            self.announced = shown.clone();
+            self.workspace.update(cx, |_, cx| cx.emit(PageShown(shown)));
+        }
     }
 
     fn page(&self) -> Option<&Page> {
@@ -170,6 +277,19 @@ impl CenterTabs {
             }
         };
         self.show(Shown::Page(index), window, cx);
+    }
+
+    /// Ferme la page et revient au nœud d'où elle a été ouverte, tel qu'il a été laissé.
+    fn leave_page(&mut self, leave: &LeavePage, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.pages.iter().position(|page| page.key == leave.key) {
+            self.pages.remove(index);
+            let closed = Shown::Page(index);
+            self.shown = self.shown.after_closing(closed, self.graphs.len());
+        }
+        self.open(leave.graph, window, cx);
+        if let Some(graph) = self.active().cloned() {
+            graph.update(cx, |graph, cx| graph.back_to(&leave.node, cx));
+        }
     }
 
     /// Affiche un graphe, dans son onglet s'il est déjà ouvert.
@@ -273,7 +393,10 @@ impl CenterTabs {
 
     /// Montre ce qui prend la place d'un onglet fermé ; le focus ne bouge que s'il était affiché.
     fn closed(&mut self, closed: Shown, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self.shown.after_closing(closed, self.graphs.len());
+        let next = match self.shown.after_closing(closed, self.graphs.len()) {
+            Shown::Editor if self.shown == closed => self.fallback(cx),
+            next => next,
+        };
         if self.shown == closed {
             self.show(next, window, cx);
         } else {
@@ -286,7 +409,13 @@ impl CenterTabs {
     pub fn close_graph(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let known = |graph: &Opened| graph.view.read(cx).id() == id;
         if let Some(index) = self.graphs.iter().position(known) {
+            // La suppression a pris du temps : le focus reste où l'utilisateur est allé depuis.
+            let elsewhere = window.focused(cx);
+            let elsewhere = elsewhere.filter(|_| !self.focus.contains_focused(window, cx));
             self.close(index, window, cx);
+            if let Some(focus) = elsewhere {
+                focus.focus(window, cx);
+            }
         }
         // Supprimé : plus rien à retrouver.
         self.kept.retain(|graph| graph.view.read(cx).id() != id);
@@ -317,17 +446,60 @@ impl CenterTabs {
 
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        let seen = match (self.active(), self.page()) {
+            (Some(graph), _) => Some(graph.entity_id()),
+            (_, Some(page)) => Some(page.view.entity_id()),
+            _ => None,
+        };
+        if let Some(seen) = seen {
+            let mut views = std::mem::take(&mut self.seen);
+            views.retain(|view| *view != seen && self.tab_of(*view).is_some());
+            views.push(seen);
+            self.seen = views;
+        }
+        self.focus_shown(window, cx);
+        cx.notify();
+    }
+
+    fn focus_shown(&self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = match (self.active(), self.page()) {
             (Some(graph), _) => graph.focus_handle(cx),
             (_, Some(page)) => page.focus.clone(),
             _ => self.editor.focus_handle(cx),
         };
         focus.focus(window, cx);
-        cx.notify();
+    }
+
+    /// Au bout de la barre : ouvrir un fichier, les conversations, et agrandir le volet, qui n'a pas
+    /// de barre du dock pour le faire.
+    fn tools(&self, cx: &App) -> impl IntoElement + use<> {
+        let (zoom, label) = match self.zoomed {
+            true => (IconName::Minimize, "native.frame.zoomOut"),
+            false => (IconName::Maximize, "native.frame.zoomIn"),
+        };
+        let button = |id, icon, label, command| {
+            icon_button(id, icon, label, command, cx).debug_selector(move || id.into())
+        };
+        h_flex()
+            .flex_none()
+            .px(SPACE_SM)
+            .gap(SPACE_XS)
+            .child(button(
+                "centre-fichier",
+                IconName::FileSearch,
+                "native.frame.openFile",
+                "file.quickOpen",
+            ))
+            .child(button(
+                "centre-conversations",
+                IconName::MessagesSquare,
+                "claude.conversations.title",
+                "view.claude",
+            ))
+            .child(button("centre-agrandir", zoom, label, "layout.zoomCenter"))
     }
 
     fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let editor = Tab::new().label(t("native.dock.editor"));
         let tabs = self.graphs.iter().enumerate().map(|(index, graph)| {
             let view = graph.view.read(cx);
             let board = view.board();
@@ -335,8 +507,8 @@ impl CenterTabs {
                 Some(title) if !title.is_empty() => SharedString::from(title.to_string()),
                 _ => format!("#{}", view.id()).into(),
             };
-            let icon = match board.and_then(|board| tab_icon(board.tab_state())) {
-                Some((icon, tone, _)) => Icon::new(icon).text_color(tone_color(tone, cx)),
+            let icon = match board.and_then(|board| state_style::graph_tab(board.tab_state())) {
+                Some(state) => state.icon(cx),
                 None => Icon::new(IconName::Workflow),
             };
             Tab::new()
@@ -383,21 +555,20 @@ impl CenterTabs {
                     ),
                 )
         });
-        let tabs: Vec<Tab> = std::iter::once(editor).chain(tabs).chain(pages).collect();
+        let tabs: Vec<Tab> = tabs.chain(pages).collect();
         let graphs = self.graphs.len();
         let selected = match self.shown {
-            Shown::Editor => 0,
-            Shown::Graph(index) => index + 1,
-            Shown::Page(index) => graphs + index + 1,
+            Shown::Editor => None,
+            Shown::Graph(index) => Some(index),
+            Shown::Page(index) => Some(graphs + index),
         };
         TabBar::new("onglets-graphes")
-            .selected_index(selected)
+            .when_some(selected, |bar, index| bar.selected_index(index))
             .children(tabs)
             .on_click(cx.listener(move |this, index: &usize, window, cx| {
-                let shown = match index.checked_sub(1) {
-                    None => Shown::Editor,
-                    Some(index) if index < graphs => Shown::Graph(index),
-                    Some(index) => Shown::Page(index - graphs),
+                let shown = match index.checked_sub(graphs) {
+                    None => Shown::Graph(*index),
+                    Some(index) => Shown::Page(index),
                 };
                 this.show(shown, window, cx);
             }))
@@ -411,13 +582,39 @@ impl Render for CenterTabs {
             (_, Some(page)) => page.view.clone(),
             _ => self.editor.clone().into(),
         };
-        let body = v_flex().size_full();
-        // Sans graphe ni page, l'éditeur garde toute la place.
-        let body = if self.graphs.is_empty() && self.pages.is_empty() {
-            body
-        } else {
-            body.child(self.bar(cx))
-        };
+        let own = self.has_tabs().then(|| self.bar(cx).into_any_element());
+        let shown = self.shown == Shown::Editor;
+        let files = self.editor.read(cx).has_files().then(|| {
+            let editor = self.editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.tab_bar(shown, cx).into_any_element()
+            })
+        });
+        // Les fichiers prennent la place qui reste ; les graphes gardent la leur, au plus la moitié.
+        let alone = files.is_none();
+        let empty = own.is_none() && alone;
+        // Toujours là, même sans onglet : ses boutons ouvrent un fichier, et remettent à sa place un
+        // volet agrandi.
+        let bar = h_flex()
+            .flex_none()
+            .w_full()
+            .min_h(rems(2.))
+            .items_stretch()
+            .bg(cx.theme().tab_bar)
+            .children(own.map(|own| match alone {
+                true => div().flex_1().min_w_0().child(own),
+                false => div().flex_none().max_w(relative(0.5)).child(own),
+            }))
+            .children(files.map(|files| div().flex_1().min_w_0().child(files)))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .when(empty, |tools| tools.flex_1())
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(self.tools(cx)),
+            );
+        let body = v_flex().size_full().child(bar);
         body.child(div().flex_1().min_h_0().child(content))
     }
 }

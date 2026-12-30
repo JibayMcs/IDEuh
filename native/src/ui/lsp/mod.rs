@@ -6,6 +6,7 @@
 //! Démarrage, mise en veille, choix du serveur : tout est décidé par le cœur, avec les réglages
 //! communs aux deux versions.
 
+mod health;
 pub(in crate::ui) mod install;
 mod log;
 mod status;
@@ -27,12 +28,15 @@ use ideuh_core::lsp_client::jsonrpc::BoxFuture;
 use ideuh_core::lsp_client::manager::{Backend, LanguageServers, StartReason, language_for};
 use ideuh_core::lsp_client::position::{Position, Range, TextEdit};
 use ideuh_core::lsp_client::types::{Diagnostic, Severity, WorkspaceEdit};
+use ideuh_core::settings::AnalysisMode;
 use ideuh_core::toolchain::{Language, LanguageStatus};
 
 use self::install::Install;
 use super::i18n::{lang, t, t_with};
 use crate::app::{self, AppState, Status, Workspace};
-pub use status::{banner, chip};
+pub use health::Health;
+pub(in crate::ui) use status::show_log;
+pub use status::{badge, banner, project_health, subject};
 
 /// Lignes de journal gardées par serveur.
 const LOG_LINES: usize = 2_000;
@@ -488,6 +492,33 @@ impl LspProject {
         self.statuses.values().any(running)
     }
 
+    /// Ce que vaut l'analyse, vue du fichier `path` s'il y en a un.
+    pub fn health(&self, path: Option<&Path>, mode: AnalysisMode) -> Health {
+        let subject = path.and_then(|path| {
+            let language = language_of(path)?;
+            Some(health::Subject {
+                language,
+                missing: self.missing(path).is_some(),
+                install: self.installing(language.id),
+            })
+        });
+        let statuses = self.statuses.iter().map(|(id, s)| (id.as_str(), s));
+        health::health(mode, self.servers.is_none(), subject, statuses)
+    }
+
+    /// Langage de `path` qu'aucun serveur disponible n'analyse, proposition écartée ou non.
+    pub fn missing(&self, path: &Path) -> Option<&'static Language> {
+        self.servers.as_ref()?.missing_for(editor_language(path)?)
+    }
+
+    /// Repropose l'installation d'un langage écarté par « Plus tard ». N'installe rien.
+    pub fn restore_offer(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(servers) = &self.servers {
+            servers.restore_offer(id);
+        }
+        cx.notify();
+    }
+
     pub fn log(&self, language: &str) -> impl Iterator<Item = &String> {
         let log = self.logs.get(language);
         log.into_iter().flat_map(|log| &log.lines)
@@ -532,7 +563,7 @@ impl LspProject {
         (installed && idle).then_some(language)
     }
 
-    fn restart(&self, id: &'static str) {
+    pub(in crate::ui) fn restart(&self, id: &'static str) {
         if let Some(servers) = self.servers.clone() {
             executor::spawn(async move { servers.restart(id).await });
         }

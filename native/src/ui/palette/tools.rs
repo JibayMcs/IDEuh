@@ -13,9 +13,10 @@ use ideuh_core::local_store;
 
 use super::super::commands::{
     CloseTab, FileSymbols, NewConversation, NewTerminal, OpenUrl, Orchestrate, QuickOpen,
-    RenameSymbol, SearchFiles, SearchSymbols, SendActiveFile, ShowPalette, ToggleBypass,
-    UndoRefactor, keymap,
+    RenameSymbol, SearchFiles, SearchSymbols, SendActiveFile, Shortcuts, ShowHelp, ShowPalette,
+    ToggleBypass, UndoRefactor,
 };
+use super::super::help;
 use super::super::search::{SearchEvent, SearchView};
 use super::super::symbols::IndexIndicator;
 use super::super::titlebar;
@@ -135,7 +136,7 @@ impl Tools {
     ) {
         // Disponibilité lue depuis le focus courant, avant que la palette ne le prenne.
         self.close(window, cx);
-        let map = keymap(cx);
+        let shortcuts = Shortcuts::now(cx);
         let project = project.map(|project| project.read(cx));
         let entries = COMMANDS
             .iter()
@@ -143,7 +144,7 @@ impl Tools {
             .filter(|command| window.is_action_available(command.action().as_ref(), cx))
             .filter_map(|command| {
                 let title = offer(command, project, cx)?;
-                Some(Entry::new(command, title, map.combos(command.id).first()))
+                Some(Entry::new(command, title, shortcuts.keys(command.id)))
             })
             .collect();
         let recent = self.recent_commands.clone();
@@ -250,6 +251,20 @@ impl Tools {
         }
     }
 
+    /// Referme la recherche de l'onglet actif ; elle garde sa saisie et ses résultats.
+    pub fn hide_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.state.read(cx).tabs().active.clone();
+        self.fold_search(&active, window, cx);
+    }
+
+    fn fold_search(&mut self, id: &WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(search) = self.searches.get_mut(id) {
+            search.shown = false;
+            self.window_focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
     /// Affiche la recherche du projet actif et y place le curseur. La sélection de l'éditeur,
     /// sur une ligne, devient la recherche.
     pub fn show_search(
@@ -265,15 +280,9 @@ impl Tools {
         let id = workspace.read(cx).id().clone();
         let search = self.searches.entry(id.clone()).or_insert_with(|| {
             let view = cx.new(|cx| SearchView::new(workspace, editor.clone(), window, cx));
-            let events = cx.subscribe_in(&view, window, move |this, view, event, window, cx| {
+            let events = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
                 let SearchEvent::Close = event;
-                if let Some(search) = this.searches.get_mut(&id)
-                    && search.view == *view
-                {
-                    search.shown = false;
-                    this.window_focus.focus(window, cx);
-                    cx.notify();
-                }
+                this.fold_search(&id, window, cx);
             });
             Search {
                 view,
@@ -352,6 +361,7 @@ pub fn listen<E: InteractiveElement>(
             });
         })
         .on_action(|_: &OpenUrl, window, cx| web::ask(window, cx))
+        .on_action(|_: &ShowHelp, window, cx| help::show(window, cx))
         .on_action(|_: &ToggleBypass, window, cx| titlebar::toggle_bypass(window, cx));
     let Some(project) = project else {
         return element;

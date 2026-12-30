@@ -16,7 +16,7 @@ mod session;
 mod slash;
 #[cfg(test)]
 mod tests;
-mod usage;
+pub mod usage;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -24,12 +24,12 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px, size,
+    Anchor, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px, size,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariants, DropdownButton};
 use gpui_component::input::{Escape, InputEvent, InputState};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::scroll::Scrollbar;
 use gpui_component::spinner::Spinner;
 use gpui_component::{
@@ -39,6 +39,7 @@ use gpui_component::{
 use ideuh_core::assistants::{self, AssistantId};
 use ideuh_core::conversations::{self, Conversation, SessionStatus};
 use ideuh_core::core::{CoreEvent, ProjectEvent, executor};
+use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::handoff::{self, Activity};
 use ideuh_core::hooks::HookEvent;
 
@@ -48,7 +49,7 @@ use self::preview::Preview;
 use self::relaunch::Launched;
 use self::row::ROW_HEIGHT;
 use self::slash::SlashSheet;
-use self::usage::Meters;
+use super::commands::Shortcuts;
 use super::git::changes::ChangesView;
 use super::handoff::HandoffBoard;
 use super::i18n::{t, t_with};
@@ -57,11 +58,16 @@ use super::terminal::SessionPrepared;
 use crate::app::terminals::SessionShown;
 use crate::app::{self, Workspace};
 
+/// Le projet a au moins une conversation à montrer ; émis une fois.
+pub struct Found;
+
 pub struct ConversationsView {
     workspace: Entity<Workspace>,
     list: Vec<Conversation>,
     /// La liste a été lue au moins une fois.
     loaded: bool,
+    /// [`Found`] a été émis.
+    found: bool,
     /// Dernière lecture en échec.
     error: Option<SharedString>,
     /// Lecture en cours ; `true` : à relancer à son arrivée.
@@ -101,7 +107,6 @@ pub struct ConversationsView {
     /// Liste des commandes slash, quand elle est ouverte à la place des conversations.
     slash: Option<(Entity<SlashSheet>, Subscription)>,
     input: Entity<InputState>,
-    meters: Entity<Meters>,
     focus: FocusHandle,
     scroll: VirtualListScrollHandle,
     _subscriptions: [Subscription; 7],
@@ -173,11 +178,11 @@ impl ConversationsView {
             }),
         ];
         let preview = Preview::new(workspace.clone(), cx);
-        let meters = Meters::shared(cx);
         let mut this = Self {
             workspace,
             list: Vec::new(),
             loaded: false,
+            found: false,
             error: None,
             reading: None,
             open: HashMap::new(),
@@ -200,7 +205,6 @@ impl ConversationsView {
             handoffs: HandoffBoard::default(),
             slash: None,
             input,
-            meters,
             focus: cx.focus_handle(),
             scroll: VirtualListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -275,6 +279,10 @@ impl ConversationsView {
             selection.retain(|id| !open.contains_key(id) && list.iter().any(|c| c.id == *id));
         }
         self.settle(cx);
+        if !self.found && !self.visible().is_empty() {
+            self.found = true;
+            cx.emit(Found);
+        }
         cx.notify();
     }
 
@@ -302,6 +310,19 @@ impl ConversationsView {
     fn has_session(&self) -> bool {
         let live = |c: &Conversation| self.open.contains_key(&c.id) || self.busy.contains(&c.id);
         self.list.iter().any(live)
+    }
+
+    /// Ce que ses sessions ouvertes signalent : une réponse attendue, sinon du travail en cours.
+    pub fn activity(&self) -> GraphTabState {
+        let open = self
+            .list
+            .iter()
+            .filter_map(|c| self.open.get(&c.id)?.as_ref());
+        open.fold(GraphTabState::None, |found, activity| match activity {
+            Activity::Waiting => GraphTabState::Decision,
+            Activity::Working if found == GraphTabState::None => GraphTabState::Running,
+            _ => found,
+        })
     }
 
     fn toggle_selected(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -338,6 +359,11 @@ impl ConversationsView {
         let core = self.workspace.read(cx).core();
         let favorite = core.settings.get().assistants.conversations;
         let favorite = favorite.assistant().conversation_engine().assistant();
+        let hint = t_with(
+            "native.conversations.new_default",
+            &[("name", favorite.name())],
+        );
+        let hint = Shortcuts::now(cx).hint(hint, "claude.new");
         let view = cx.weak_entity();
         let choices: Vec<_> = engines.to_vec();
         let selected = self.selected();
@@ -350,31 +376,28 @@ impl ConversationsView {
             .px_2()
             .py_1()
             .child(
-                Button::new("nouvelle-conversation")
+                DropdownButton::new("nouvelle-conversation")
                     .small()
-                    .icon(IconName::Plus)
-                    .label(t("claude.newConversation"))
-                    .tooltip(t_with(
-                        "native.conversations.new_default",
-                        &[("name", favorite.name())],
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| this.create(None, window, cx))),
-            )
-            .child(
-                Button::new("choisir-assistant")
-                    .small()
-                    .ghost()
-                    .icon(IconName::ChevronDown)
-                    .tooltip(t("native.conversations.new_other"))
-                    .dropdown_menu(move |menu, _, _| {
+                    .button(
+                        Button::new("creer-conversation")
+                            .icon(IconName::Plus)
+                            .label(t("claude.newConversation"))
+                            .tooltip(hint)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.create(None, window, cx)),
+                            ),
+                    )
+                    .menu_accessibility_label(t("native.conversations.new_other"))
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                        let menu = menu.label(t("native.conversations.new_other"));
                         choices.iter().fold(menu, |menu, (id, name)| {
                             let (view, id) = (view.clone(), *id);
-                            menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                move |_, window, cx| {
-                                    let _ = view
-                                        .update(cx, |this, cx| this.create(Some(id), window, cx));
-                                },
-                            ))
+                            let item =
+                                PopupMenuItem::new(name.clone()).checked(id == favorite.id());
+                            menu.item(item.on_click(move |_, window, cx| {
+                                let _ =
+                                    view.update(cx, |this, cx| this.create(Some(id), window, cx));
+                            }))
                         })
                     }),
             )
@@ -414,12 +437,9 @@ impl ConversationsView {
             )
     }
 
-    /// Aucune session ouverte : un bouton par assistant, et la dernière conversation.
-    fn welcome(
-        &self,
-        engines: &[(AssistantId, String)],
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    /// Aucune session ouverte : la dernière conversation à reprendre. En commencer une se demande
+    /// au même endroit que toujours, dans la barre juste au-dessus.
+    fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let latest = self
             .visible()
             .first()
@@ -432,22 +452,6 @@ impl ConversationsView {
                 div()
                     .text_color(cx.theme().muted_foreground)
                     .child(t("native.conversations.no_session")),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap_2()
-                    .children(engines.iter().map(|(id, name)| {
-                        let id = *id;
-                        Button::new(SharedString::from(format!("nouvelle-{id}")))
-                            .small()
-                            .primary()
-                            .label(t_with("claude.newWith", &[("name", name)]))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.create(Some(id), window, cx)
-                            }))
-                    })),
             )
             .children(latest.map(|(id, title)| {
                 Button::new("reprendre-derniere")
@@ -471,7 +475,7 @@ impl Render for ConversationsView {
             Line::File(..) | Line::Note(_) => size(px(0.), px(FILE_HEIGHT)),
         });
         let lines = Rc::new(lines.collect::<Vec<_>>());
-        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+        let muted = cx.theme().muted_foreground;
         let list = v_virtual_list(cx.entity(), "conversations", lines, |this, range, _, cx| {
             let (visible, lines) = (this.visible(), this.lines());
             let shown = lines.get(range).unwrap_or_default().iter();
@@ -500,7 +504,7 @@ impl Render for ConversationsView {
                 panel
                     .child(self.toolbar(&engines, cx))
                     .when(self.loaded && !self.has_session(), |panel| {
-                        panel.child(self.welcome(&engines, cx))
+                        panel.child(self.welcome(cx))
                     })
             })
             .children(self.outdated_banner(cx))
@@ -533,11 +537,5 @@ impl Render for ConversationsView {
                         }),
                 ),
             })
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(self.meters.clone()),
-            )
     }
 }

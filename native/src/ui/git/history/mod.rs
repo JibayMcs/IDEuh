@@ -1,21 +1,28 @@
 //! Historique, équivalent de `src/components/History.tsx` : journal paginé avec le graphe des
-//! commits (`git_model::commit_graph`), détail d'un commit et de ses fichiers, revert, cherry-pick,
-//! branche ou tag depuis un commit, historique d'un fichier et annotations ([`blame`]).
+//! commits (`git_model::commit_graph`), commit actif avec ses fichiers et son diff, revert,
+//! cherry-pick, branche ou tag depuis un commit, historique d'un fichier et annotations ([`blame`]).
 //!
-//! Lu seulement quand le panneau est affiché, et relu à chaque changement de l'état Git.
+//! Le volet ([`refs`]) ne montre que les références : branches et étiquettes. Les commits sont dans
+//! un onglet du centre ([`page`]), et nulle part ailleurs. [`HistoryView`] est l'état des deux.
+//!
+//! Lu seulement quand le volet ou l'onglet existe, et relu à chaque changement de l'état Git.
 
 mod actions;
 mod blame;
 mod graph;
+mod page;
+mod refs;
 mod render;
 #[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    SharedString, Subscription, UniformListScrollHandle, Window,
+    KeyDownEvent, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window,
 };
 use gpui_component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_component::input::{InputEvent, InputState};
@@ -29,13 +36,18 @@ use ideuh_core::platform::Slash;
 
 use super::GitProject;
 use super::branches::BranchButton;
+use super::diff::DiffPage;
 use crate::editor::EditorView;
 use crate::ui::graph::flatten;
 use crate::ui::i18n::t;
 use blame::BlameMargin;
+use page::HistoryPage;
+use refs::Ref;
 
 /// Commits lus à la fois.
 const PAGE: usize = 300;
+/// Attente avant de lire un commit : parcourir la liste au clavier ne lit pas chacun d'eux.
+const READ_DELAY: Duration = Duration::from_millis(80);
 
 /// Ce que montre la liste ; un changement la fait relire.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,11 +60,18 @@ struct Source {
     file: Option<String>,
 }
 
-/// Commit dont le détail est affiché.
+/// Commit actif, dont le détail est affiché.
 struct Details {
     id: String,
+    /// Choisi par l'utilisateur ; sinon c'est le premier de la liste, et il la suit.
+    chosen: bool,
     /// `None` tant qu'ils ne sont pas lus.
     files: Option<std::result::Result<Vec<CommitFile>, SharedString>>,
+    /// Fichier montré, et son diff.
+    file: usize,
+    diff: Option<Entity<DiffPage>>,
+    /// Lecture des fichiers ; un autre commit choisi l'abandonne.
+    _reading: Option<Task<()>>,
 }
 
 /// Ce que l'on crée sur un commit.
@@ -72,14 +91,6 @@ struct Form {
 #[derive(Debug, Clone, PartialEq)]
 enum Row {
     Commit(usize),
-    /// Détail du commit ouvert : hash, auteur et date.
-    Meta(usize),
-    /// Une ligne de la suite de son message.
-    Body(usize, SharedString),
-    /// Un de ses fichiers.
-    File(usize, usize),
-    /// Texte à la place des fichiers.
-    Note(usize, SharedString),
     /// Lire les commits plus anciens.
     Older,
 }
@@ -111,8 +122,10 @@ pub struct HistoryView {
     /// Fichier affiché dans l'éditeur.
     edited: Option<PathBuf>,
     branch_button: Entity<BranchButton>,
-    /// Le panneau est affiché.
+    /// Le volet est affiché.
     active: bool,
+    /// Onglet des commits, tant qu'il est ouvert.
+    page: Option<WeakEntity<HistoryPage>>,
     rev: Option<String>,
     file: Option<String>,
     /// Ce que montre la dernière lecture lancée, et son numéro : une plus ancienne est ignorée.
@@ -132,7 +145,15 @@ pub struct HistoryView {
     details: Option<Details>,
     form: Option<Form>,
     name: Entity<InputState>,
+    /// Liste des commits : son défilement, et le focus qui la fait parcourir au clavier.
     scroll: UniformListScrollHandle,
+    list_focus: FocusHandle,
+    files_scroll: UniformListScrollHandle,
+    files_focus: FocusHandle,
+    refs_scroll: UniformListScrollHandle,
+    /// Référence atteinte au clavier ; `None` : celle dont les commits sont affichés.
+    ref_cursor: Option<Ref>,
+    /// Focus du volet, donc de la liste des références.
     focus: FocusHandle,
     _subscriptions: [Subscription; 5],
 }
@@ -181,6 +202,7 @@ impl HistoryView {
             edited,
             branch_button,
             active: false,
+            page: None,
             rev: None,
             file: None,
             source: None,
@@ -198,7 +220,12 @@ impl HistoryView {
             form: None,
             name,
             scroll: UniformListScrollHandle::new(),
-            focus: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_stop(true),
+            files_scroll: UniformListScrollHandle::new(),
+            files_focus: cx.focus_handle().tab_stop(true),
+            refs_scroll: UniformListScrollHandle::new(),
+            ref_cursor: None,
+            focus: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
     }
@@ -207,10 +234,17 @@ impl HistoryView {
     // Lecture
     // -----------------------------------------------------------------------
 
-    /// Relit la liste si ce qu'elle doit montrer a changé, et seulement si elle est affichée.
+    /// Le volet est affiché, ou l'onglet ouvert.
+    fn is_watched(&self) -> bool {
+        let page = self.page.as_ref();
+        self.active || page.is_some_and(|page| page.upgrade().is_some())
+    }
+
+    /// Relit la liste si ce qu'elle doit montrer a changé, et seulement si on la regarde.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let git = self.git.read(cx);
-        let Some(dir) = git.dir().filter(|_| self.active).map(String::from) else {
+        let watched = self.is_watched();
+        let Some(dir) = git.dir().filter(|_| watched).map(String::from) else {
             return;
         };
         let (revision, is_repo) = (git.revision(), git.status().is_repo);
@@ -236,6 +270,7 @@ impl HistoryView {
         let same = |s: &Source| s.rev == wanted.rev && s.file == wanted.file;
         if !self.source.as_ref().is_some_and(same) {
             self.clear();
+            self.details = None;
         }
         self.source = Some(wanted);
         if is_repo {
@@ -332,70 +367,128 @@ impl HistoryView {
         self.file.is_none() && self.filter.read(cx).value().trim().is_empty()
     }
 
-    /// Recompose les lignes : commits retenus, détail de celui qui est ouvert.
+    /// Recompose les lignes. Sans commit choisi, le premier est actif.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let query = self.filter.read(cx).value();
-        let mut rows = Vec::new();
-        for index in matching(&self.commits, &query) {
-            rows.push(Row::Commit(index));
-            let commit = &self.commits[index];
-            let Some(details) = self.details.as_ref().filter(|d| d.id == commit.id) else {
-                continue;
-            };
-            rows.push(Row::Meta(index));
-            let lines = body(&commit.message).lines();
-            rows.extend(lines.map(|line| Row::Body(index, line.to_string().into())));
-            match &details.files {
-                None => rows.push(Row::Note(index, t("history.loading"))),
-                Some(Err(error)) => rows.push(Row::Note(index, error.clone())),
-                Some(Ok(files)) if files.is_empty() => {
-                    rows.push(Row::Note(index, t("history.noFiles")));
-                }
-                Some(Ok(files)) => {
-                    rows.extend((0..files.len()).map(|file| Row::File(index, file)));
-                }
-            }
-        }
+        let shown = matching(&self.commits, &query);
+        let first = shown.first().map(|index| self.commits[*index].id.clone());
+        self.rows = shown.into_iter().map(Row::Commit).collect();
         if !self.complete && !self.commits.is_empty() && query.trim().is_empty() {
-            rows.push(Row::Older);
+            self.rows.push(Row::Older);
         }
-        self.rows = rows;
+        // Un commit choisi reste actif tant qu'il existe : une réécriture a pu l'emporter.
+        let kept = |details: &Details| {
+            details.id == *first.as_ref().unwrap_or(&details.id)
+                || (details.chosen && self.commit(&details.id).is_some())
+        };
+        if let Some(first) = first.clone()
+            && !self.details.as_ref().is_some_and(kept)
+        {
+            self.read_details(first, false, cx);
+        }
         cx.notify();
     }
 
-    /// Ouvre ou referme le détail d'un commit.
-    fn toggle(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.details.take().is_some_and(|d| d.id == id) {
-            return self.arrange(cx);
+    /// Rend un commit actif : ses fichiers, et le diff du premier.
+    fn choose(&mut self, id: &str, cx: &mut Context<Self>) {
+        match &mut self.details {
+            Some(details) if details.id == id => details.chosen = true,
+            _ => self.read_details(id.to_string(), true, cx),
         }
-        self.details = Some(Details {
-            id: id.to_string(),
-            files: None,
-        });
-        self.arrange(cx);
+        cx.notify();
+    }
+
+    fn read_details(&mut self, id: String, chosen: bool, cx: &mut Context<Self>) {
         let git = self.git.read(cx);
         let Some(dir) = git.dir().map(String::from) else {
             return;
         };
-        let (core, id) = (git.core(cx), id.to_string());
-        let commit = id.clone();
-        let reading = executor::spawn(async move { git_commit_files(&core, &dir, commit).await });
-        cx.spawn(async move |this, cx| {
+        let (core, commit) = (git.core(cx), id.clone());
+        let reading = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(READ_DELAY).await;
+            let reading =
+                executor::spawn(async move { git_commit_files(&core, &dir, commit).await });
             let files = flatten(reading.await).map_err(SharedString::from);
             let _ = this.update(cx, |this, cx| {
-                if let Some(details) = this.details.as_mut().filter(|d| d.id == id) {
+                if let Some(details) = &mut this.details {
                     details.files = Some(files);
-                    this.arrange(cx);
+                    this.show_changed(this.wanted_file(), cx);
                 }
             });
-        })
-        .detach();
+        });
+        self.details = Some(Details {
+            id,
+            chosen,
+            files: None,
+            file: 0,
+            diff: None,
+            _reading: Some(reading),
+        });
+    }
+
+    /// Ligne du commit actif, s'il est dans la liste.
+    fn active_row(&self) -> Option<usize> {
+        let id = &self.details.as_ref()?.id;
+        let is_it = |row: &Row| matches!(row, Row::Commit(at) if self.commits[*at].id == *id);
+        self.rows.iter().position(is_it)
+    }
+
+    /// Rend actif le commit atteint par une touche.
+    fn commits_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let count = self.rows.iter().filter(|row| **row != Row::Older).count();
+        let key = event.keystroke.key.as_str();
+        let current = self.active_row();
+        // Descendre depuis le dernier commit lu lit la suite.
+        let below = matches!(key, "down" | "pagedown" | "end") && current == count.checked_sub(1);
+        if below && self.rows.last() == Some(&Row::Older) {
+            cx.stop_propagation();
+            self.scroll.scroll_to_item(count, ScrollStrategy::Nearest);
+            self.load(true, cx);
+            return;
+        }
+        let Some(row) = reached(key, current, count) else {
+            return;
+        };
+        cx.stop_propagation();
+        self.choose_row(row, cx);
+    }
+
+    /// Montre le fichier du commit actif atteint par une touche ; Entrée ouvre son diff à part.
+    fn files_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let details = self.details.as_ref();
+        let Some((Some(Ok(files)), shown)) = details.map(|d| (d.files.as_ref(), d.file)) else {
+            return;
+        };
+        if event.keystroke.key == "enter" {
+            cx.stop_propagation();
+            self.open_diff(cx);
+        } else if let Some(at) = reached(&event.keystroke.key, Some(shown), files.len()) {
+            cx.stop_propagation();
+            if at != shown {
+                self.show_changed(at, cx);
+            }
+        }
+    }
+
+    fn choose_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        if let Some(Row::Commit(at)) = self.rows.get(row) {
+            let id = self.commits[*at].id.clone();
+            self.choose(&id, cx);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
     }
 
     /// Affiche une autre branche ([`ALL_BRANCHES`] : toutes ; `None` : la courante).
     fn show_branch(&mut self, rev: Option<String>, cx: &mut Context<Self>) {
         self.rev = rev;
         self.sync(cx);
+        cx.notify();
     }
 
     /// Affiche l'historique d'un fichier du projet, dans le dépôt qui le contient ; `None` : retour
@@ -410,6 +503,21 @@ impl HistoryView {
         self.file = path.map(|path| path.slash());
         self.sync(cx);
         cx.notify();
+    }
+}
+
+/// Ligne atteinte par une touche, depuis la ligne `current` d'une liste de `count` lignes.
+fn reached(key: &str, current: Option<usize>, count: usize) -> Option<usize> {
+    const STEP: usize = 10;
+    let last = count.checked_sub(1)?;
+    match key {
+        "down" => Some(current.map_or(0, |row| (row + 1).min(last))),
+        "up" => Some(current.map_or(last, |row| row.saturating_sub(1))),
+        "home" => Some(0),
+        "end" => Some(last),
+        "pagedown" => Some(current.map_or(0, |row| (row + STEP).min(last))),
+        "pageup" => Some(current.map_or(0, |row| row.saturating_sub(STEP))),
+        _ => None,
     }
 }
 
@@ -431,6 +539,8 @@ impl BasePanel for HistoryView {
         false
     }
 
+    /// N'ouvre pas l'onglet des commits : le dock appelle aussi ceci quand la zone se rouvre ou que
+    /// le projet s'ouvre. Voir [`HistoryView::show_commits`].
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.active = active;
         self.sync(cx);
@@ -439,6 +549,6 @@ impl BasePanel for HistoryView {
 
 impl Panel for HistoryView {
     fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        t("common.views.history")
+        t("native.git.history.references")
     }
 }

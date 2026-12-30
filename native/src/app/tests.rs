@@ -250,10 +250,14 @@ fn a_second_launch_opens_its_folder(cx: &mut TestAppContext) {
     };
     super::open_second_launches(&first, bench.core.clone());
     assert!(matches!(claim("projet"), Claim::Forwarded));
-    wait(cx, "dossier transmis", |_| {
-        (!tabs::roots(&bench.core).is_empty()).then_some(())
+    // Le cœur ajoute l'onglet, puis l'active : entre les deux, l'actif est encore l'ancien.
+    let active = wait(cx, "dossier transmis", |_| {
+        let info = tabs::list(&bench.core);
+        let mut opened = info.tabs.iter().filter(|tab| tab.root.is_some());
+        opened
+            .any(|tab| tab.label == info.active)
+            .then_some(info.active)
     });
-    let active = tabs::list(&bench.core).active;
     let workspace = bench.ready(&active, cx);
     workspace.read_with(cx, |w, _| assert_eq!(w.root(), Some(root.as_path())));
 }

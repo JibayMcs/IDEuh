@@ -2,8 +2,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, px,
+    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, px, rems,
     uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -17,19 +17,24 @@ use gpui_component::{
     ActiveTheme, Colorize, Disableable, Icon, Selectable, Sizable, h_flex, v_flex,
 };
 use ideuh_core::git::{ChangeKind, FileChange};
+use ideuh_core::git_model::messages::Refusal;
 
 use super::ChangesView;
 use super::filter::Kept;
 use crate::theme::{self, Palette};
+use crate::ui::commands::{CommitAndPush, Shortcuts};
 use crate::ui::conversations::mention::Mention;
 use crate::ui::explorer::file_icon;
 use crate::ui::git::repo_switch::repo_switch;
-use crate::ui::git::{LastFetch, conflicts, focus};
+use crate::ui::git::{LastFetch, MESSAGE_CONTEXT, conflicts, focus};
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::style::{SPACE_LG, SPACE_SM, SPACE_XS};
 
-/// Hauteur d'une ligne : la même pour toutes, condition de la virtualisation.
-const ROW_HEIGHT: f32 = 24.;
+/// Hauteur d'une ligne, en taille de texte : la même pour toutes, condition de la virtualisation.
+const ROW: f32 = 2.;
+/// Lignes gardées quand le volet manque de place : il défile alors en entier.
+const FLOOR: usize = 3;
 
 fn count(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -188,16 +193,17 @@ impl ChangesView {
             0 => String::new(),
             stashes => format!(" ({stashes})"),
         };
-        h_flex()
+        let branch = h_flex()
             .flex_wrap()
-            .gap_1()
-            .px_2()
-            .py_1()
+            .gap(SPACE_XS)
             .children(repo_switch)
             .child(self.branches.clone())
-            .children(ahead)
-            .children(behind)
             .child(div().flex_1())
+            .children(ahead)
+            .children(behind);
+        let remote = h_flex()
+            .flex_wrap()
+            .gap(SPACE_XS)
             .child(
                 button(
                     "fetch",
@@ -226,6 +232,7 @@ impl ChangesView {
                 .disabled(busy)
                 .on_click(cx.listener(|this, _, window, cx| this.push(true, window, cx)))
             }))
+            .child(div().flex_1())
             .child(filter)
             .child(
                 Button::new("rebase")
@@ -245,7 +252,14 @@ impl ChangesView {
                     .when(status.stashes > 0, |b| b.label(status.stashes.to_string()))
                     .selected(self.stash.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_stash(window, cx))),
-            )
+            );
+        v_flex()
+            .flex_none()
+            .gap(SPACE_XS)
+            .px(SPACE_SM)
+            .py(SPACE_XS)
+            .child(branch)
+            .child(remote)
     }
 
     fn filter_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -280,22 +294,42 @@ impl ChangesView {
             return div().into_any_element();
         };
         let FileChange { path, rel_path, .. } = change;
+        let conflicted = change.kind == ChangeKind::Conflicted;
+        let viewed = git.viewed() == Some(path);
         let theme = cx.theme();
-        let (muted, hover, dark) = (
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.mode.is_dark(),
-        );
+        let (muted, hover, selected) =
+            (theme.muted_foreground, theme.list_hover, theme.list_active);
+        let dark = theme.mode.is_dark();
         let (letter, kind_key, color) = kind(change.kind, theme::palette(cx));
+        // Un conflit se dit en toutes lettres : c'est lui qui attend l'utilisateur.
+        let state = if conflicted {
+            let attention = theme::color(theme::roles(cx).attention);
+            div()
+                .text_color(attention)
+                .child(t("native.git.changes.conflict"))
+        } else {
+            div()
+                .font_family(theme.mono_font_family.clone())
+                .text_color(color)
+                .child(letter)
+        };
         let checked = self.is_checked(path);
         let partial = self.excluded_hunks(path).len();
         let (dir, name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
-        let staged = if change.staged {
+        let staged = change.staged && !conflicted;
+        let suffix = if staged {
             t("git.kinds.staged")
         } else {
             SharedString::default()
         };
-        let hint = SharedString::from(format!("{rel_path} : {}{staged}", t(kind_key)));
+        let hint = SharedString::from(format!("{rel_path} : {}{suffix}", t(kind_key)));
+        let staged = staged.then(|| {
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(muted)
+                .child(t("native.git.changes.staged"))
+        });
         let deleted = change.kind == ChangeKind::Deleted;
         let (toggled, shown) = (path.clone(), path.clone());
         let (menu_path, menu_rel) = (path.clone(), rel_path.clone());
@@ -310,12 +344,14 @@ impl ChangesView {
         });
         h_flex()
             .id(("modification", index))
-            .h(px(ROW_HEIGHT))
+            .h(rems(ROW))
             .w_full()
             .gap_1p5()
-            .px_2()
+            .px(SPACE_SM)
+            .rounded(theme.radius)
             .cursor_pointer()
-            .hover(move |row| row.bg(hover))
+            .when(viewed, |row| row.bg(selected))
+            .when(!viewed, |row| row.hover(move |row| row.bg(hover)))
             .child(
                 // Le clic sur la case ne montre pas le diff.
                 div()
@@ -332,14 +368,6 @@ impl ChangesView {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .w(px(12.))
-                    .flex_none()
-                    .text_xs()
-                    .text_color(color)
-                    .child(letter),
-            )
             .child(img(file_icon(name, dark)).size_4().flex_none())
             .child(
                 h_flex()
@@ -350,12 +378,15 @@ impl ChangesView {
                     .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                     .child(
                         div()
-                            .flex_none()
-                            .text_color(if checked { color } else { muted })
+                            .min_w_0()
+                            .truncate()
+                            .when(!checked && !conflicted, |name| name.text_color(muted))
                             .child(name.to_string()),
                     )
                     .child(
+                        // Le dossier ne prend que la place que le nom laisse.
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_xs()
@@ -364,6 +395,8 @@ impl ChangesView {
                     ),
             )
             .children(partial)
+            .children(staged)
+            .child(state.flex_none().text_xs())
             .on_click(cx.listener(move |this, _, _, cx| this.show(&shown, cx)))
             .context_menu(move |menu, _, _| file_menu(menu, &view, &menu_path, &menu_rel, deleted))
             .into_any_element()
@@ -377,7 +410,7 @@ impl ChangesView {
         let muted = cx.theme().muted_foreground;
         if total == 0 {
             let empty = self.git.read(cx).changes().is_empty();
-            let body = v_flex().flex_1().p_3().text_color(muted);
+            let body = v_flex().flex_none().p_3().text_color(muted);
             return match self.kept(cx) {
                 _ if empty => body.child(t("git.changes.noChanges")),
                 Kept::Loading => body.child(Spinner::new().small()),
@@ -402,11 +435,30 @@ impl ChangesView {
         )
         .track_scroll(&self.scroll)
         .size_full();
-        v_flex()
-            .flex_1()
-            .min_h_0()
+        let heading = h_flex()
+            .flex_none()
+            .px(SPACE_SM)
+            .gap(SPACE_XS)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(muted)
+            .child(div().flex_1().child(t("native.git.changes.title")))
             .child(
-                h_flex().px_2().py_1().text_color(muted).child(
+                div()
+                    .px_1p5()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().secondary)
+                    .child(total.to_string()),
+            );
+        // La liste prend la hauteur de ses lignes, le commit la suit ; à l'étroit, elle défile.
+        v_flex()
+            .flex_initial()
+            .min_h(rems(ROW * (total.min(FLOOR) + 2) as f32))
+            .gap(SPACE_XS)
+            .pt(SPACE_XS)
+            .child(heading)
+            .child(
+                h_flex().flex_none().px(SPACE_LG).text_color(muted).child(
                     Checkbox::new("tout")
                         .small()
                         .label(title)
@@ -420,8 +472,10 @@ impl ChangesView {
             .child(
                 div()
                     .relative()
-                    .flex_1()
+                    .flex_initial()
+                    .h(rems(ROW * total as f32))
                     .min_h_0()
+                    .mx(SPACE_SM)
                     .child(list)
                     .child(Scrollbar::vertical(&self.scroll)),
             )
@@ -435,12 +489,41 @@ impl ChangesView {
         let amend = self.draft.as_ref().is_some_and(|d| d.amend());
         let generating = self.generating.is_some();
         let frozen = self.draft.is_none() || generating || self.committing(cx);
+        let push_hint =
+            Shortcuts::now(cx).hint(t("native.git.changes.pushHint"), "git.commitAndPush");
         let theme = cx.theme();
-        let blocked = self.blocked(cx).map(|refusal| {
-            div()
-                .text_xs()
-                .text_color(theme.warning)
-                .child(refusal.message(lang()))
+        let refusal = self.blocked(cx);
+        let locked = refusal.is_some();
+        let blocked = refusal.map(|refusal| {
+            let text = match refusal {
+                Refusal::OperationPending => conflicts::commit_locked(git),
+                _ => None,
+            };
+            let text = text.unwrap_or_else(|| refusal.message(lang()).into());
+            h_flex()
+                .items_start()
+                .gap(SPACE_SM)
+                .text_color(theme::color(theme::roles(cx).attention))
+                .child(
+                    Icon::new(IconName::LockKeyhole)
+                        .small()
+                        .flex_none()
+                        .mt_0p5(),
+                )
+                .child(div().flex_1().min_w_0().child(text))
+        });
+        let why = locked.then(|| {
+            h_flex()
+                .pt(SPACE_XS)
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    Button::new("pourquoi")
+                        .link()
+                        .small()
+                        .label(t("native.git.operation.why"))
+                        .on_click(cx.listener(|this, _, _, cx| this.explain(cx))),
+                )
         });
         let generate = if generating {
             Button::new("arreter")
@@ -461,21 +544,29 @@ impl ChangesView {
                 .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx)))
         };
         v_flex()
-            .gap_2()
-            .p_2()
+            .flex_none()
+            .gap(SPACE_SM)
+            .p(SPACE_SM)
+            .mt(SPACE_SM)
             .border_t_1()
             .border_color(theme.border)
             .child(
-                Textarea::new(&self.message)
-                    .small()
-                    .h(px(90.))
-                    .disabled(frozen),
+                div()
+                    .key_context(MESSAGE_CONTEXT)
+                    .on_action(cx.listener(|this, _: &CommitAndPush, window, cx| {
+                        this.commit(true, window, cx);
+                    }))
+                    .child(
+                        Textarea::new(&self.message)
+                            .small()
+                            .h(px(90.))
+                            .disabled(frozen),
+                    ),
             )
-            .children(blocked)
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap_1()
+                    .gap(SPACE_XS)
                     .child(
                         Checkbox::new("amend")
                             .small()
@@ -487,33 +578,39 @@ impl ChangesView {
                                 this.set_amend(*on, window, cx);
                             })),
                     )
-                    .child(generate)
                     .child(div().flex_1())
-                    .child(
-                        Button::new("commit-push")
-                            .small()
-                            .label(t("git.commit.commitAndPush"))
-                            .tooltip(t("git.commit.commitAndPushTitle"))
-                            .disabled(!can_commit)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.commit(true, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("commit")
-                            .small()
-                            .primary()
-                            .label(t(if amend {
-                                "git.commit.amend"
-                            } else {
-                                "git.commit.commit"
-                            }))
-                            .disabled(!can_commit)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.commit(false, window, cx);
-                            })),
-                    ),
+                    .child(generate),
             )
+            .children(blocked)
+            .child(
+                Button::new("commit")
+                    .small()
+                    .primary()
+                    .w_full()
+                    .icon(IconName::GitCommitHorizontal)
+                    .label(t(if amend {
+                        "native.git.changes.amend"
+                    } else {
+                        "native.git.changes.create"
+                    }))
+                    .disabled(!can_commit)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.commit(false, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("commit-push")
+                    .small()
+                    .outline()
+                    .w_full()
+                    .label(t("git.commit.commitAndPush"))
+                    .tooltip(push_hint)
+                    .disabled(!can_commit)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.commit(true, window, cx);
+                    })),
+            )
+            .children(why)
             .children(busy.map(|op| {
                 h_flex()
                     .gap_2()
@@ -534,6 +631,7 @@ impl Render for ChangesView {
             .cloned()
             .map(|error| div().p_2().text_color(theme.danger).child(error));
         let body = v_flex()
+            .id("modifications-et-commit")
             .track_focus(&self.focus)
             .size_full()
             .text_sm()
@@ -553,8 +651,9 @@ impl Render for ChangesView {
                 )
                 .child(div().p_3().text_color(muted).child(t("git.notRepo")));
         }
-        let banner = conflicts::banner(&self.git, Some(&self.editor), cx);
-        body.child(self.toolbar(cx))
+        let banner = conflicts::banner(&self.git, &self.editor, cx);
+        body.overflow_y_scroll()
+            .child(self.toolbar(cx))
             .children(focus::banner(&self.git, cx))
             .children(self.stash.clone())
             .children(banner)

@@ -35,7 +35,9 @@ impl ConversationsView {
         Some((workspace.core().clone(), root))
     }
 
-    /// Nouvelle conversation, avec l'assistant des réglages si `engine` est absent.
+    /// Nouvelle conversation, avec l'assistant des réglages si `engine` est absent. Celui qu'on
+    /// choisit ne vaut que pour elle : la préférence, commune à tous les projets, ne se change que
+    /// dans les Préférences.
     pub fn create(
         &mut self,
         engine: Option<AssistantId>,
