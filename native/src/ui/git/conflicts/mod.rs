@@ -12,7 +12,7 @@ mod render;
 #[cfg(all(test, unix))]
 pub(super) mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -38,7 +38,7 @@ use super::GitProject;
 use crate::editor::{EditorEvent, EditorView, Layer, LineMark, SideText};
 use crate::ui::git::diff::margins::region_color;
 use crate::ui::graph::flatten;
-use crate::ui::graph::pages::{OpenPage, RenamePage};
+use crate::ui::graph::pages::{ClosePage, OpenPage, RenamePage};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
 
@@ -112,6 +112,11 @@ pub struct ConflictsPage {
     /// Fichiers en conflit de chaque dossier montré jusqu'ici, à sa dernière lecture : une
     /// résolution commencée dans l'un compte encore quand un autre est affiché.
     conflicted: HashMap<String, Vec<PathBuf>>,
+    /// Fichiers montrés ici : tant que l'un d'eux n'est pas enregistré, la page ne se ferme pas
+    /// d'elle-même.
+    seen: HashSet<PathBuf>,
+    /// Dossier où cette page a vu une opération ou un conflit à finir.
+    operating: Option<String>,
     revision: u64,
     focus: FocusHandle,
     _subscriptions: [Subscription; 3],
@@ -142,6 +147,8 @@ impl ConflictsPage {
             title: t("conflicts.title"),
             resolving: None,
             conflicted: HashMap::new(),
+            seen: HashSet::new(),
+            operating: None,
             revision,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -162,13 +169,44 @@ impl ConflictsPage {
         self.resolving.is_some() || conflicted.any(|path| editor.is_dirty(path))
     }
 
-    /// Retient les conflits du dossier affiché, une fois lu.
+    /// Retient les conflits du dossier affiché, une fois lu, et s'il a quelque chose à finir.
     fn note_conflicts(&mut self, cx: &App) {
         let git = self.git.read(cx);
         if let Some(dir) = git.dir().filter(|_| git.is_read()) {
-            let paths = git.conflicted().map(|c| PathBuf::from(&c.path)).collect();
+            let paths: Vec<_> = git.conflicted().map(|c| PathBuf::from(&c.path)).collect();
+            if git.status().operation.is_some() || !paths.is_empty() {
+                self.operating = Some(dir.to_string());
+            }
             self.conflicted.insert(dir.to_string(), paths);
         }
+    }
+
+    /// L'opération suivie ici est terminée ou abandonnée.
+    fn is_over(&self, cx: &App) -> bool {
+        let git = self.git.read(cx);
+        git.is_read()
+            && git.error().is_none()
+            && git.dir().is_some()
+            && git.dir() == self.operating.as_deref()
+            && git.status().operation.is_none()
+            && git.conflicted().next().is_none()
+    }
+
+    /// Ferme l'onglet d'une opération finie. Un texte pas enregistré le garde ouvert, jusqu'à ce
+    /// qu'il le soit ou qu'il soit abandonné.
+    fn close_if_over(&mut self, cx: &mut Context<Self>) {
+        if !self.is_over(cx) || self.in_progress(cx) {
+            return;
+        }
+        let editor = self.editor.read(cx);
+        if self.seen.iter().any(|path| editor.is_dirty(path)) {
+            return;
+        }
+        // Une seule demande.
+        self.operating = None;
+        let key = KEY.into();
+        let workspace = self.git.read(cx).workspace().clone();
+        workspace.update(cx, |_, cx| cx.emit(ClosePage { key }));
     }
 
     fn is_conflicted(&self, path: &str, cx: &App) -> bool {
@@ -192,6 +230,7 @@ impl ConflictsPage {
             return self.load(window, cx);
         }
         self.resolving = None;
+        self.seen.insert(PathBuf::from(&path));
         let file = Path::new(&path);
         let missing = !file.exists();
         let [ours, theirs] = self.editor.update(cx, |editor, cx| {
@@ -286,12 +325,16 @@ impl ConflictsPage {
             self.select_next(window, cx);
         }
         self.retitle(cx);
+        self.close_if_over(cx);
     }
 
-    /// L'onglet nomme le fichier en conflit montré ; résolu, il dit où en est l'opération.
+    /// L'onglet nomme le fichier en conflit montré ; résolu, il dit où en est l'opération. Une
+    /// opération finie, gardé pour un texte pas enregistré, il nomme ce fichier.
     fn retitle(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown.as_ref().map(|shown| shown.path.as_str());
-        let title = match shown.filter(|path| self.is_conflicted(path, cx)) {
+        let over = self.is_over(cx);
+        let title = match shown.filter(|path| over || self.is_conflicted(path, cx)) {
+            Some(path) if over => file_name(path).to_string().into(),
             Some(path) => {
                 let name = [("name", file_name(path))];
                 t_with("native.git.conflicts.tab", &name)
@@ -313,6 +356,14 @@ impl ConflictsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Enregistré, abandonné ou revenu au texte du disque : la page d'une opération finie n'a
+        // peut-être plus rien à garder.
+        if matches!(
+            event,
+            EditorEvent::Saved { .. } | EditorEvent::Closed { .. } | EditorEvent::Edited { .. }
+        ) {
+            self.close_if_over(cx);
+        }
         let Some(shown) = &mut self.shown else { return };
         let file = Path::new(&shown.path);
         match event {

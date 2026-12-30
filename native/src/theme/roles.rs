@@ -27,6 +27,8 @@ macro_rules! roles {
 roles!(
     /// Fond du document : éditeur, page.
     base,
+    /// Fond de la ligne courante de l'éditeur, à peine détaché du document.
+    line,
     /// Fond du canevas du graphe.
     canvas,
     /// Points du canevas.
@@ -79,6 +81,7 @@ roles!(
 
 pub const DARK: Roles = Roles {
     base: "#17191e",
+    line: "#21242b",
     canvas: "#15181e",
     canvas_dots: "#303641",
     panel: "#1d2027",
@@ -107,6 +110,7 @@ pub const DARK: Roles = Roles {
 
 pub const LIGHT: Roles = Roles {
     base: "#ffffff",
+    line: "#f3f5f9",
     canvas: "#f4f6fa",
     canvas_dots: "#d4d9e2",
     panel: "#f8f9fc",
@@ -181,7 +185,7 @@ mod tests {
     #[test]
     fn texts_and_states_are_readable_on_every_surface() {
         for (theme, r) in [("sombre", &DARK), ("clair", &LIGHT)] {
-            let surfaces = [r.base, r.canvas, r.panel, r.bar, r.sunken, r.raised];
+            let surfaces = [r.base, r.canvas, r.panel, r.bar, r.sunken, r.raised, r.line];
             let texts = [r.text, r.text_soft, r.text_dim, r.focus];
             let tones = [r.active, r.check, r.attention, r.failure, r.success];
             for text in texts.into_iter().chain(tones) {
