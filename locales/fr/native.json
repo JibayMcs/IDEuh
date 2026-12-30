@@ -481,6 +481,11 @@
     "home": "Afficher l'accueil",
     "help": "Aide : raccourcis et commandes",
     "foldLeft": "Replier le volet gauche",
+    "moveTo": {
+      "left": "Déplacer à gauche",
+      "bottom": "Déplacer en bas",
+      "right": "Déplacer à droite"
+    },
     "foldRight": "Replier le volet droit",
     "foldBottom": "Replier le volet du bas",
     "unfoldBottom": "Déplier le volet du bas",

@@ -981,3 +981,62 @@ fn a_restored_project_tells_its_pending_decision(cx: &mut TestAppContext) {
         .read_with(cx, |main, _| main.project_view(&id).is_some());
     assert!(!opened, "le projet n'a pas été ouvert pour autant");
 }
+
+/// Le terminal est souvent seul en bas : le glisser vide la zone, qui disparaît, et le menu l'y
+/// ramène.
+#[gpui::test]
+fn the_only_view_of_a_zone_can_be_dragged_away_and_sent_back(cx: &mut TestAppContext) {
+    const BOTTOM: DockPlacement = DockPlacement::Bottom;
+    const RIGHT: DockPlacement = DockPlacement::Right;
+    let base = tempfile::tempdir().unwrap();
+    let (bench, cx) = window(base.path(), cx);
+    let view = bench.open(&base.path().join("projet"), cx);
+    edit(&view, cx, |layout, window, cx| {
+        layout.hide(View::Problems, window, cx);
+        layout.hide(View::Debug, window, cx);
+        layout.show(View::Terminal, window, cx);
+        layout.show(View::Claude, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(arrangement(&view, cx).views(BOTTOM), [View::Terminal]);
+
+    let center = |name: &'static str, cx: &mut VisualTestContext| {
+        cx.debug_bounds(name)
+            .unwrap_or_else(|| panic!("{name} n'est pas à l'écran"))
+            .center()
+    };
+    let (from, to) = (center("onglet-du-bas-0", cx), center("titre-de-vue", cx));
+    // Le premier titre est celui de gauche ou de droite : l'un comme l'autre reçoit la vue.
+    let none = Modifiers::default();
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+    let near = from + gpui::point(gpui::px(12.), gpui::px(0.));
+    cx.simulate_mouse_move(near, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+    cx.run_until_parked();
+    let moved = arrangement(&view, cx);
+    assert!(moved.views(BOTTOM).is_empty(), "{moved:?}");
+    assert!(moved.is_shown(View::Terminal), "{moved:?}");
+    assert!(cx.debug_bounds("onglets-du-bas").is_none(), "zone vide");
+
+    edit(&view, cx, |layout, window, cx| {
+        layout.send_to(View::Terminal, RIGHT, window, cx)
+    });
+    cx.run_until_parked();
+    let right = arrangement(&view, cx);
+    assert_eq!(right.views(RIGHT), [View::Claude, View::Terminal]);
+    assert!(right.is_shown(View::Terminal));
+    // Deux vues dans la colonne : un onglet chacune.
+    let tab = center("onglet-de-cote-0", cx);
+    cx.simulate_click(tab, none);
+    cx.run_until_parked();
+    assert!(arrangement(&view, cx).is_shown(View::Claude));
+
+    edit(&view, cx, |layout, window, cx| {
+        layout.send_to(View::Terminal, BOTTOM, window, cx)
+    });
+    cx.run_until_parked();
+    let back = arrangement(&view, cx);
+    assert!(back.is_shown(View::Terminal) && back.views(RIGHT) == [View::Claude]);
+    assert!(cx.debug_bounds("onglet-du-bas-0").is_some());
+}

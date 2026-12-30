@@ -23,7 +23,7 @@
     "reset": "Réinitialiser la disposition",
     "resetTitle": "Réinitialiser la disposition ?",
     "resetOk": "Réinitialiser",
-    "dragHint": "Glisser la barre d'un panneau pour le déplacer.",
+    "dragHint": "Pour déplacer un panneau : glisser sa barre, ou clic droit.",
     "editor": "Éditeur",
     "center": "Zone centrale"
   }

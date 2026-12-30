@@ -1,10 +1,11 @@
 //! Habillage du dock d'un projet, par-dessus celui de gpui-component : à gauche et à droite, le
-//! titre de la vue active à la place des onglets (la barre d'activité choisit la vue) ; en bas, des
-//! onglets qui restent quand la zone est repliée. Le centre garde l'habillage d'origine.
+//! titre de la vue active, ou des onglets quand quelques vues s'y partagent la place (au-delà, la
+//! barre d'activité choisit la vue) ; en bas, des onglets qui restent quand la zone est repliée. Le centre garde l'habillage d'origine.
 //!
-//! Une vue se déplace en glissant son titre ou son onglet, comme avant : seul le dessin change.
+//! Une vue se déplace en glissant son titre ou son onglet, même seule dans sa zone, ou par le clic
+//! droit.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -20,25 +21,37 @@ use gpui_component::dock::{
     BasePanelView, DockArea, DockAreaRenderer, DockContext, DockPlacement, DockSkin, DragPanel,
     DropIndicator, NodeId, PanelHandle, PanelState, TabGroupContext, TabGroupRenderer,
 };
+use gpui_component::menu::ContextMenuExt;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, ElementExt, Icon, Sizable, StyledExt, h_flex};
 
 use super::arrangement::View;
+use super::layout::Layout;
 use crate::theme::{color, roles};
 use crate::ui::commands::{Shortcuts, run};
 use crate::ui::i18n::t;
 use crate::ui::icons::IconName;
 use crate::ui::style::{COMFORTABLE, Frame, SPACE_SM, SPACE_XS};
 use crate::ui::tabs::focus_ring;
+use crate::ui::titlebar::view_menu;
+
+/// Au-delà, le titre de la vue active n'aurait plus de place à côté des onglets.
+const SIDE_TABS: usize = 4;
+
+/// Disposition que suit le dock, connue une fois ses panneaux créés.
+pub type Owner = Rc<OnceCell<WeakEntity<Layout>>>;
 
 /// Le dock d'un projet, ainsi habillé.
-pub fn dock_area(id: String, window: &mut Window, cx: &mut App) -> Entity<DockArea> {
+pub fn dock_area(id: String, window: &mut Window, cx: &mut App) -> (Entity<DockArea>, Owner) {
     let mut skin = None;
+    let owner = Owner::default();
     let area = cx.new(|cx| {
         let own = DockSkin::new(cx);
         skin = Some(own.clone());
         let chrome = Chrome {
             skin: own,
             area: cx.weak_entity(),
+            owner: owner.clone(),
             size: Cell::new(COMFORTABLE),
         };
         DockArea::new(id, Some(1), window, cx).with_renderer(Rc::new(chrome))
@@ -47,12 +60,13 @@ pub fn dock_area(id: String, window: &mut Window, cx: &mut App) -> Entity<DockAr
     if let Some(skin) = skin {
         skin.set_toggle_button_visible(false, cx);
     }
-    area
+    (area, owner)
 }
 
 struct Chrome {
     skin: Rc<DockSkin>,
     area: WeakEntity<DockArea>,
+    owner: Owner,
     /// Dimensions pour la fenêtre du dessin en cours : une zone repliée n'est pas mesurée avec elle.
     size: Cell<Frame>,
 }
@@ -107,6 +121,7 @@ impl DockAreaRenderer for Chrome {
         Rc::new(Group {
             inner: self.skin.tab_group_renderer(),
             area: self.area.clone(),
+            owner: self.owner.clone(),
         })
     }
 }
@@ -115,6 +130,7 @@ struct Group {
     /// Habillage d'origine, pour le centre et tout ce qui n'est pas un en-tête.
     inner: Rc<dyn TabGroupRenderer>,
     area: WeakEntity<DockArea>,
+    owner: Owner,
 }
 
 fn view_of(panel: &Arc<dyn BasePanelView>, cx: &App) -> Option<View> {
@@ -163,7 +179,10 @@ fn draggable<E: StatefulInteractiveElement>(
     cx: &App,
 ) -> E {
     // Une zone repliée n'a pas de contenu : rien à y ranger.
-    let movable = group.is_draggable() && !group.is_collapsed();
+    // La bibliothèque refuse de déplacer la dernière vue d'une zone ; ici une zone peut se vider, elle
+    // disparaît alors jusqu'à ce qu'une vue y revienne. Le dépôt n'est refusé qu'à un groupe
+    // verrouillé ou agrandi, qui ne se réarrange pas non plus.
+    let movable = group.is_droppable() && !group.is_collapsed();
     let drag = movable.then(|| group.drag_panel(index, cx)).flatten();
     let (Some(drag), Some(panel)) = (drag, group.panels().get(index).cloned()) else {
         return element;
@@ -288,13 +307,21 @@ impl Group {
                 "layout.left",
             ),
         };
-        let title = div()
-            .id("titre-de-vue")
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .font_semibold()
-            .child(title);
+        let views = group.panels().iter().filter(|panel| panel.visible(cx));
+        let title = match views.count() {
+            2..=SIDE_TABS => self.side_tabs(group, index, title, cx),
+            _ => {
+                let title = div()
+                    .id("titre-de-vue")
+                    .debug_selector(|| "titre-de-vue".into())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    // Pas sur l'élément lui-même : son menu en hériterait.
+                    .child(div().font_semibold().child(title));
+                self.with_menu(draggable(title, group, index, cx), view_of(&panel, cx))
+            }
+        };
         let row = h_flex()
             .id("en-tete-de-vue")
             .flex_none()
@@ -305,12 +332,102 @@ impl Group {
             .bg(color(roles(cx).bar))
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(draggable(title, group, index, cx))
+            .child(title)
             .children(suffix)
             .children(buttons.into_iter().flatten().map(|b| b.ghost().small()))
             .children(zoom_button(group, cx))
             .children(fold_button(group, icon, label, command, cx));
         droppable(row, group, None).into_any_element()
+    }
+
+    /// `element`, dont le clic droit ouvre le menu de la vue : la replier, la masquer, la déplacer.
+    fn with_menu<E>(&self, element: E, view: Option<View>) -> AnyElement
+    where
+        E: InteractiveElement + ParentElement + Styled + IntoElement + 'static,
+    {
+        let Some(view) = view else {
+            return element.into_any_element();
+        };
+        let owner = self.owner.clone();
+        element
+            .context_menu(
+                move |menu, _, cx| match owner.get().and_then(WeakEntity::upgrade) {
+                    Some(layout) => view_menu(menu, &layout, view, cx),
+                    None => menu,
+                },
+            )
+            .into_any_element()
+    }
+
+    /// Vues d'une colonne de côté : chacune son icône, et le titre de celle qui est affichée.
+    fn side_tabs(
+        &self,
+        group: &TabGroupContext,
+        shown: usize,
+        title: AnyElement,
+        cx: &mut App,
+    ) -> AnyElement {
+        let panels = group.panels().iter().cloned().enumerate();
+        let panels: Vec<_> = panels.filter(|(_, panel)| panel.visible(cx)).collect();
+        let mut title = Some(title);
+        let tabs: Vec<_> = panels
+            .into_iter()
+            .map(|(index, panel)| {
+                let view = view_of(&panel, cx);
+                let active = index == shown;
+                let theme = roles(cx);
+                let (text, hover) = (color(theme.text), color(theme.hover));
+                let (base, mark) = (color(theme.base), color(theme.focus));
+                let label = view.map(View::label);
+                let tab = Tab::new(("onglet-de-cote", index))
+                    .debug_selector(move || format!("onglet-de-cote-{index}"))
+                    .selected(active)
+                    .relative()
+                    .h_full()
+                    .px(SPACE_SM)
+                    .gap(SPACE_SM)
+                    .cursor_pointer()
+                    .text_color(color(theme.text_soft))
+                    .hover(move |style| style.bg(hover))
+                    .focus_visible(move |style| focus_ring(style, mark))
+                    .when_some(label.clone(), |tab, label| tab.accessibility_label(label))
+                    .children(view.map(|view| Icon::new(view.icon()).small().flex_none()))
+                    .map(|tab| match (active, label) {
+                        (true, _) => {
+                            let line = div().absolute().top_0().left(SPACE_XS).right(SPACE_XS);
+                            tab.min_w_0()
+                                .text_color(text)
+                                .bg(base)
+                                .children(title.take().map(|title| {
+                                    div().min_w_0().truncate().font_semibold().child(title)
+                                }))
+                                .child(line.h(px(2.)).bg(mark))
+                        }
+                        (false, Some(label)) => tab.flex_none().tooltip(move |window, cx| {
+                            Tooltip::new(label.clone()).build(window, cx)
+                        }),
+                        (false, None) => tab.flex_none(),
+                    })
+                    .on_click({
+                        let (group, panel) = (group.clone(), panel.clone());
+                        move |_, window, cx| {
+                            group.select_tab(index, window, cx);
+                            panel.focus_handle(cx).focus(window, cx);
+                        }
+                    });
+                let tab = droppable(draggable(tab, group, index, cx), group, Some(index));
+                self.with_menu(tab, view)
+            })
+            .collect();
+        Tabs::new("liste-de-cote")
+            .flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            // Le premier onglet s'aligne sur le bord, pas sur le texte d'un titre.
+            .ml(px(-8.))
+            .children(tabs)
+            .into_any_element()
     }
 
     /// Onglets de la zone du bas, présents aussi quand elle est repliée : un clic l'ouvre.
@@ -363,7 +480,8 @@ impl Group {
                             panel.focus_handle(cx).focus(window, cx);
                         }
                     });
-                droppable(draggable(tab, group, index, cx), group, Some(index))
+                let tab = droppable(draggable(tab, group, index, cx), group, Some(index));
+                self.with_menu(tab, view)
             })
             .collect();
         let (icon, label) = match folded {

@@ -211,7 +211,7 @@ pub struct Views {
 /// Le dock d'un projet, dans la disposition enregistrée.
 pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> Views {
     let id = workspace.read(cx).id().to_string();
-    let area = chrome::dock_area(format!("projet-{id}"), window, cx);
+    let (area, owner) = chrome::dock_area(format!("projet-{id}"), window, cx);
     let editor = cx.new(|cx| EditorView::new(workspace.clone(), window, cx));
     open_requested(workspace, &editor, window, cx);
     let explorer = cx.new(|cx| ExplorerView::new(workspace.clone(), editor.clone(), window, cx));
@@ -268,6 +268,8 @@ pub fn dock(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     .filter_map(|panel| Some((View::from_panel(panel.panel_name(cx))?, panel)))
     .collect();
     let layout = cx.new(|cx| Layout::new(area.clone(), panels, window, cx));
+    // Une seule disposition par dock : la place est libre.
+    let _ = owner.set(layout.downgrade());
     tabs.update(cx, |tabs, cx| {
         tabs.follow_zoom(&area, cx);
         tabs.follow_session(&changes, &history, window, cx);

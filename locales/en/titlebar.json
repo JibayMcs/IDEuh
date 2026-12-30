@@ -23,7 +23,7 @@
     "reset": "Reset Layout",
     "resetTitle": "Reset layout?",
     "resetOk": "Reset",
-    "dragHint": "Drag a panel's title bar to move it.",
+    "dragHint": "To move a panel: drag its title bar, or right-click it.",
     "editor": "Editor",
     "center": "Center"
   }

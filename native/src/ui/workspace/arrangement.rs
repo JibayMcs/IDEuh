@@ -528,7 +528,7 @@ impl Arrangement {
         }
     }
 
-    #[cfg(test)]
+    /// Range un panneau dans une zone, après les autres.
     pub fn move_to(&mut self, view: View, placement: DockPlacement) {
         self.hide(view);
         self.hidden.retain(|hidden| hidden.view != view);

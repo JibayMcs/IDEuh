@@ -145,8 +145,14 @@ fn zone_toggles(layout: &Entity<Layout>, cx: &App) -> impl IntoElement + use<> {
     h_flex().gap_1().children(zones)
 }
 
-/// Entrées d'un panneau : l'afficher ou replier sa zone, et le masquer tout à fait.
-fn view_menu(menu: PopupMenu, layout: &Entity<Layout>, view: View, cx: &App) -> PopupMenu {
+/// Entrées d'un panneau : l'afficher ou replier sa zone, le masquer tout à fait, et le ranger dans
+/// une autre zone.
+pub(super) fn view_menu(
+    menu: PopupMenu,
+    layout: &Entity<Layout>,
+    view: View,
+    cx: &App,
+) -> PopupMenu {
     let arrangement = layout.read(cx).arrangement();
     let name = view.label();
     let act = |key: &str,
@@ -168,10 +174,28 @@ fn view_menu(menu: PopupMenu, layout: &Entity<Layout>, view: View, cx: &App) -> 
         )),
         false => menu.item(act("palette.cmd.showView", IconName::Eye, Layout::show)),
     };
-    match hidden {
+    let menu = match hidden {
         true => menu,
         false => menu.item(act("palette.cmd.hideView", IconName::EyeOff, Layout::hide)),
-    }
+    };
+    let here = arrangement.zone_of(view);
+    let zones = ZONES.into_iter().filter(|placement| *placement != here);
+    zones.fold(menu.separator(), |menu, placement| {
+        let icon = match placement {
+            DockPlacement::Left => IconName::PanelLeft,
+            DockPlacement::Right => IconName::PanelRight,
+            _ => IconName::PanelBottom,
+        };
+        let layout = layout.clone();
+        let label = format!("native.frame.moveTo.{}", zone_name(placement));
+        menu.item(
+            PopupMenuItem::new(t(&label))
+                .icon(icon)
+                .on_click(move |_, window, cx| {
+                    layout.update(cx, |layout, cx| layout.send_to(view, placement, window, cx));
+                }),
+        )
+    })
 }
 
 /// Menu Affichage : chaque panneau sous sa zone, l'éditeur, et la disposition par défaut.

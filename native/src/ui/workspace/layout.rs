@@ -159,6 +159,22 @@ impl Layout {
         }
     }
 
+    /// Range un panneau dans une autre zone et l'y montre.
+    pub fn send_to(
+        &mut self,
+        view: View,
+        placement: DockPlacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.unzoom_for(view, window, cx);
+        self.edit(window, cx, |arrangement| {
+            arrangement.move_to(view, placement);
+            arrangement.show(view);
+        });
+        cx.emit(Chosen(view));
+    }
+
     /// Range un panneau dans une autre zone, comme le ferait un glisser-déposer.
     #[cfg(test)]
     pub fn move_to(
@@ -333,8 +349,13 @@ impl Layout {
                 cx.emit(Chosen(view));
             }
         }
-        // Une zone ouverte ou fermée alors que le centre est vide : sa place change de main.
-        if self.arrangement.fill() != self.fill {
+        // Une zone qui a perdu son dernier panneau ne garde pas sa place vide. Une zone ouverte ou
+        // fermée alors que le centre est vide : sa place change de main.
+        let emptied = ZONES.into_iter().any(|placement| {
+            let left = |arrangement: &Arrangement| !arrangement.views(placement).is_empty();
+            left(&before) && !left(&self.arrangement)
+        });
+        if emptied || self.arrangement.fill() != self.fill {
             self.apply(window, cx);
         }
         self.save(cx);

@@ -481,6 +481,11 @@
     "home": "Show the home page",
     "help": "Help: shortcuts and commands",
     "foldLeft": "Collapse the left panel",
+    "moveTo": {
+      "left": "Move to the left",
+      "bottom": "Move to the bottom",
+      "right": "Move to the right"
+    },
     "foldRight": "Collapse the right panel",
     "foldBottom": "Collapse the bottom panel",
     "unfoldBottom": "Expand the bottom panel",
