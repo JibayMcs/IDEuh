@@ -31,16 +31,19 @@ use ideuh_core::git_model::conflicts::{
 use ideuh_core::git_model::file_diff::unix_lines;
 
 pub use self::blocked::explain;
-use self::ops::ask_side;
 pub use self::ops::{Side, ask_abort};
 pub(in crate::ui::git) use self::ops::{announce, banner, commit_locked};
+use self::ops::{ask_side, file_name};
 use super::GitProject;
 use crate::editor::{EditorEvent, EditorView, Layer, LineMark, SideText};
 use crate::ui::git::diff::margins::region_color;
 use crate::ui::graph::flatten;
-use crate::ui::graph::pages::OpenPage;
-use crate::ui::i18n::t;
+use crate::ui::graph::pages::{OpenPage, RenamePage};
+use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
+
+/// Clé de la page, une par projet.
+pub(super) const KEY: &str = "conflits";
 
 /// Page des conflits du projet, sur le fichier `path` s'il est donné.
 pub fn page(
@@ -50,7 +53,7 @@ pub fn page(
 ) -> OpenPage {
     let (git, editor, wanted) = (git.clone(), editor.clone(), path.clone());
     OpenPage {
-        key: "conflits".into(),
+        key: KEY.into(),
         title: t("conflicts.title"),
         icon: IconName::GitMerge,
         build: Rc::new(move |window, cx| {
@@ -102,6 +105,8 @@ pub struct ConflictsPage {
     git: Entity<GitProject>,
     editor: Entity<EditorView>,
     shown: Option<Shown>,
+    /// Titre de son onglet.
+    title: SharedString,
     /// Fichier à marquer résolu une fois enregistré.
     resolving: Option<PathBuf>,
     /// Fichiers en conflit de chaque dossier montré jusqu'ici, à sa dernière lecture : une
@@ -126,9 +131,7 @@ impl ConflictsPage {
             }),
             cx.subscribe_in(&editor, window, Self::editor_event),
             cx.on_release(|this, cx| {
-                if let Some(shown) = &this.shown {
-                    this.git.update(cx, |git, cx| git.unview(&shown.path, cx));
-                }
+                this.git.update(cx, |git, cx| git.resolve_in_page(None, cx));
             }),
         ];
         let revision = git.read(cx).revision();
@@ -136,6 +139,7 @@ impl ConflictsPage {
             git,
             editor,
             shown: None,
+            title: t("conflicts.title"),
             resolving: None,
             conflicted: HashMap::new(),
             revision,
@@ -181,15 +185,8 @@ impl ConflictsPage {
 
     pub fn select(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        let left = self.shown.as_ref().filter(|shown| shown.path != path);
-        let left = left.map(|shown| shown.path.clone());
-        self.git.update(cx, |git, cx| {
-            // Passage au suivant : le précédent n'est plus montré.
-            if let Some(left) = left {
-                git.unview(&left, cx);
-            }
-            git.view(&path, cx);
-        });
+        self.git
+            .update(cx, |git, cx| git.resolve_in_page(Some(&path), cx));
         if self.shown.as_ref().is_some_and(|shown| shown.path == path) {
             // Son onglet a pu être fermé entre-temps.
             return self.load(window, cx);
@@ -211,6 +208,7 @@ impl ConflictsPage {
             current: 0,
             reveal: true,
         });
+        self.retitle(cx);
         self.read_sides(window, cx);
         self.load(window, cx);
         self.count(cx);
@@ -286,6 +284,25 @@ impl ConflictsPage {
         } else {
             // Résolu : au suivant.
             self.select_next(window, cx);
+        }
+        self.retitle(cx);
+    }
+
+    /// L'onglet nomme le fichier en conflit montré ; résolu, il dit où en est l'opération.
+    fn retitle(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown.as_ref().map(|shown| shown.path.as_str());
+        let title = match shown.filter(|path| self.is_conflicted(path, cx)) {
+            Some(path) => {
+                let name = [("name", file_name(path))];
+                t_with("native.git.conflicts.tab", &name)
+            }
+            None => blocked::title(self.git.read(cx)),
+        };
+        if self.title != title {
+            self.title = title.clone();
+            let key = KEY.into();
+            let workspace = self.git.read(cx).workspace().clone();
+            workspace.update(cx, |_, cx| cx.emit(RenamePage { key, title }));
         }
     }
 

@@ -7,19 +7,19 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, MoveUp};
+use gpui_component::kbd::Kbd;
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, h_flex, v_flex};
 use ideuh_core::dap_session::launch::adapter_for;
 use ideuh_core::dap_session::{ConsoleKind, DebugStatus, Frame, Phase};
 use ideuh_core::platform::Slash;
 
 use super::variables::Row;
 use super::{DebugView, file_name};
-use crate::app::commands::keymap::Keymap;
-use crate::ui::commands::keymap;
+use crate::ui::commands::Shortcuts;
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
 
@@ -53,9 +53,9 @@ fn one_line(value: &str) -> String {
 }
 
 /// Libellé suivi du raccourci de la commande, s'il y en a un.
-fn hint(label: SharedString, command: &str, map: &Keymap) -> SharedString {
-    match map.combos(command).first() {
-        Some(combo) => format!("{label} ({combo})").into(),
+fn hint(label: SharedString, command: &str, shortcuts: &Shortcuts) -> SharedString {
+    match shortcuts.keys(command) {
+        Some(keys) => format!("{label} ({keys})").into(),
         None => label,
     }
 }
@@ -119,7 +119,7 @@ impl DebugView {
         let status = self.state.status;
         let (stopped, idle) = (status == DebugStatus::Stopped, status == DebugStatus::Idle);
         let choice = self.config_choice(cx);
-        let map = keymap(cx);
+        let shortcuts = Shortcuts::now(cx);
         let config = self.configs.selected();
         let can_debug = config.is_some_and(|c| adapter_for(c).is_some());
         let start_hint = match config.filter(|_| can_debug) {
@@ -127,7 +127,7 @@ impl DebugView {
             None => t("debug.unsupportedConfig"),
         };
         let button = |id: &'static str, icon: IconName, label: SharedString, command: &str| {
-            let hint = hint(label, command, &map);
+            let hint = hint(label, command, &shortcuts);
             Button::new(id).ghost().small().icon(icon).tooltip(hint)
         };
         let run = if stopped {
@@ -155,11 +155,12 @@ impl DebugView {
         };
         let muted = cx.theme().muted_foreground;
         let state = match (&self.state.phase, status) {
-            (_, DebugStatus::Idle) => t("native.debug.idleHint"),
-            (Some(phase), DebugStatus::Starting) => phase_text(phase),
-            (None, DebugStatus::Starting) => t("debug.status.starting"),
-            (_, DebugStatus::Running) => t("debug.status.running"),
-            (_, DebugStatus::Stopped) => t("debug.status.stopped"),
+            // Au repos, seulement pour dire pourquoi « Démarrer » est grisé.
+            (_, DebugStatus::Idle) => (!can_debug).then(|| t("debug.unsupportedConfig")),
+            (Some(phase), DebugStatus::Starting) => Some(phase_text(phase)),
+            (None, DebugStatus::Starting) => Some(t("debug.status.starting")),
+            (_, DebugStatus::Running) => Some(t("debug.status.running")),
+            (_, DebugStatus::Stopped) => Some(t("debug.status.stopped")),
         };
         let name = (!idle).then(|| self.state.name.clone());
         // Sans débogueur : lancer (ou relancer) la configuration choisie, et l'arrêter.
@@ -176,75 +177,109 @@ impl DebugView {
             button("arreter-lancement", IconName::CircleStop, label, "run.stop")
                 .on_click(cx.listener(|this, _, _, cx| this.stop_run(cx)))
         });
-        h_flex()
-            .flex_none()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        let row = || {
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+        };
+        let root = self.workspace.read(cx).root();
+        let project = root.and_then(|root| root.file_name());
+        let project = project.map(|name| name.to_string_lossy().into_owned());
+        let project = project.unwrap_or_default();
+        let keys = shortcuts.keys("debug.start");
+        let start = idle.then(|| {
+            Button::new("deboguer")
+                .outline()
+                .small()
+                .icon(IconName::Play)
+                .label(t("native.debug.startButton"))
+                .children(keys.map(|keys| Kbd::label(keys).outline()))
+                .tooltip(start_hint)
+                .disabled(!can_debug)
+                .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
+        });
+        let header = row()
+            .child(Icon::new(IconName::Bug))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_semibold()
+                    .child(t_with("native.debug.header", &[("name", &project)])),
+            )
+            .child(div().w_2())
             .child(choice)
             .child(launch)
             .children(halt)
-            .child(
-                button("deboguer", IconName::Bug, start_hint, "debug.start")
-                    .disabled(!can_debug)
-                    .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
-            )
-            .child(div().w_2())
-            .child(run)
-            .child(step(
-                "pas-principal",
-                IconName::RedoDot,
-                "debug.actions.stepOver",
-                "debug.stepOver",
-                Self::step_over,
-            ))
-            .child(step(
-                "pas-entrant",
-                IconName::ArrowDownToDot,
-                "debug.actions.stepIn",
-                "debug.stepIn",
-                Self::step_in,
-            ))
-            .child(step(
-                "pas-sortant",
-                IconName::ArrowUpFromDot,
-                "debug.actions.stepOut",
-                "debug.stepOut",
-                Self::step_out,
-            ))
-            .child(
-                button(
-                    "relancer",
-                    IconName::RefreshCw,
-                    t("debug.actions.restart"),
-                    "debug.restart",
-                )
-                .disabled(idle)
-                .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
-            )
-            .child(
-                button(
-                    "arreter",
-                    IconName::Square,
-                    t("debug.actions.stop"),
-                    "debug.stop",
-                )
-                .disabled(idle)
-                .on_click(cx.listener(|this, _, _, _| this.stop())),
-            )
-            .child(div().w_2())
-            .children((status == DebugStatus::Starting).then(|| Spinner::new().small()))
-            .children(name.map(|name| div().flex_none().max_w(px(260.)).truncate().child(name)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_color(muted)
-                    .child(state),
+                    .children(state.clone().filter(|_| idle)),
             )
+            .children(start);
+        // Les commandes d'une session n'ont d'objet que pendant une session.
+        let session = (!idle).then(|| {
+            row()
+                .child(run)
+                .child(step(
+                    "pas-principal",
+                    IconName::RedoDot,
+                    "debug.actions.stepOver",
+                    "debug.stepOver",
+                    Self::step_over,
+                ))
+                .child(step(
+                    "pas-entrant",
+                    IconName::ArrowDownToDot,
+                    "debug.actions.stepIn",
+                    "debug.stepIn",
+                    Self::step_in,
+                ))
+                .child(step(
+                    "pas-sortant",
+                    IconName::ArrowUpFromDot,
+                    "debug.actions.stepOut",
+                    "debug.stepOut",
+                    Self::step_out,
+                ))
+                .child(
+                    button(
+                        "relancer",
+                        IconName::RefreshCw,
+                        t("debug.actions.restart"),
+                        "debug.restart",
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
+                )
+                .child(
+                    button(
+                        "arreter",
+                        IconName::Square,
+                        t("debug.actions.stop"),
+                        "debug.stop",
+                    )
+                    .on_click(cx.listener(|this, _, _, _| this.stop())),
+                )
+                .child(div().w_2())
+                .children((status == DebugStatus::Starting).then(|| Spinner::new().small()))
+                .children(name.map(|name| div().flex_none().max_w(px(260.)).truncate().child(name)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(muted)
+                        .children(state),
+                )
+        });
+        v_flex().flex_none().child(header).children(session)
     }
 
     fn title(&self, key: &str, cx: &App) -> gpui::Div {

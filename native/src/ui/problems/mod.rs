@@ -65,6 +65,12 @@ pub fn describe(health: &Health, cx: &App) -> (IconName, Hsla, SharedString, Sha
                 .clone()
                 .unwrap_or_else(|| t("problems.state.startingDetail")),
         ),
+        Health::Analyzing(progress) => (
+            IconName::LoaderCircle,
+            theme.info,
+            t("problems.state.analyzingTitle"),
+            progress.clone(),
+        ),
         Health::Missing(language) => (
             IconName::CircleQuestionMark,
             theme.warning,
@@ -79,7 +85,7 @@ pub fn describe(health: &Health, cx: &App) -> (IconName, Hsla, SharedString, Sha
             t_with("problems.state.failedTitle", &[("name", language.name)]),
             reason
                 .clone()
-                .unwrap_or_else(|| t("problems.state.offDetail")),
+                .unwrap_or_else(|| t("problems.state.failedDetail")),
         ),
         Health::Idle(_) => (
             IconName::CircleQuestionMark,
@@ -97,6 +103,11 @@ pub fn describe(health: &Health, cx: &App) -> (IconName, Hsla, SharedString, Sha
             ),
         ),
     }
+}
+
+/// Un serveur répond pour ce qui est affiché, au travail ou non : la liste se suffit.
+pub(super) fn answering(health: &Health) -> bool {
+    matches!(health, Health::Ready(_) | Health::Analyzing(_))
 }
 
 /// Gravités affichées ; les informations et suggestions sont masquées au départ.
@@ -558,7 +569,9 @@ impl ProblemsView {
                         cx.listener(move |this, _, _, cx| this.lsp.read(cx).start_now(language)),
                     ),
             ],
-            Health::Idle(None) | Health::Starting(_) | Health::Ready(_) => Vec::new(),
+            Health::Idle(None) | Health::Starting(_) | Health::Analyzing(_) | Health::Ready(_) => {
+                Vec::new()
+            }
         }
     }
 
@@ -570,7 +583,7 @@ impl ProblemsView {
         let actions = self.actions(&health, subject, cx);
         let theme = cx.theme();
         let (icon, color, title, detail) = describe(&health, cx);
-        let (title, detail) = match hidden && matches!(health, Health::Ready(_)) {
+        let (title, detail) = match hidden && answering(&health) {
             true => (t("problems.state.filtered"), None),
             false => (title, Some(detail)),
         };
@@ -597,7 +610,7 @@ impl ProblemsView {
     /// Au-dessus d'une liste que rien ne complète : d'autres problèmes peuvent exister.
     fn notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (health, subject) = self.health(cx);
-        if matches!(health, Health::Ready(_)) {
+        if answering(&health) {
             return None;
         }
         let actions = self.actions(&health, subject, cx);

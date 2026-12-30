@@ -22,10 +22,11 @@ use ideuh_core::git_model::messages::Refusal;
 use super::ChangesView;
 use super::filter::Kept;
 use crate::theme::{self, Palette};
+use crate::ui::commands::{CommitAndPush, keymap};
 use crate::ui::conversations::mention::Mention;
 use crate::ui::explorer::file_icon;
 use crate::ui::git::repo_switch::repo_switch;
-use crate::ui::git::{LastFetch, MESSAGE_CONTEXT, PushMessage, conflicts, focus};
+use crate::ui::git::{LastFetch, MESSAGE_CONTEXT, conflicts, focus};
 use crate::ui::i18n::{lang, t, t_count, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::style::{SPACE_LG, SPACE_SM, SPACE_XS};
@@ -488,6 +489,11 @@ impl ChangesView {
         let amend = self.draft.as_ref().is_some_and(|d| d.amend());
         let generating = self.generating.is_some();
         let frozen = self.draft.is_none() || generating || self.committing(cx);
+        let push_hint = t("native.git.changes.pushHint");
+        let push_hint = match keymap(cx).combos("git.commitAndPush").first() {
+            Some(combo) => format!("{push_hint} ({combo})").into(),
+            None => push_hint,
+        };
         let theme = cx.theme();
         let refusal = self.blocked(cx);
         let locked = refusal.is_some();
@@ -550,7 +556,7 @@ impl ChangesView {
             .child(
                 div()
                     .key_context(MESSAGE_CONTEXT)
-                    .on_action(cx.listener(|this, _: &PushMessage, window, cx| {
+                    .on_action(cx.listener(|this, _: &CommitAndPush, window, cx| {
                         this.commit(true, window, cx);
                     }))
                     .child(
@@ -584,7 +590,7 @@ impl ChangesView {
                     .small()
                     .primary()
                     .w_full()
-                    .icon(IconName::Check)
+                    .icon(IconName::GitCommitHorizontal)
                     .label(t(if amend {
                         "native.git.changes.amend"
                     } else {
@@ -601,7 +607,7 @@ impl ChangesView {
                     .outline()
                     .w_full()
                     .label(t("git.commit.commitAndPush"))
-                    .tooltip(t("git.commit.commitAndPushTitle"))
+                    .tooltip(push_hint)
                     .disabled(!can_commit)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.commit(true, window, cx);

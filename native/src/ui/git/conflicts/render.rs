@@ -247,8 +247,8 @@ impl ConflictsPage {
             )
     }
 
-    /// Aide sur la prochaine étape ; plus aucun fichier en conflit d'après Git, l'opération se
-    /// continue ou s'abandonne d'ici aussi.
+    /// Aide sur la prochaine étape. L'opération s'abandonne d'ici à tout moment, et se continue une
+    /// fois qu'il n'y a plus aucun fichier en conflit d'après Git.
     fn hint(&self, shown: &Shown, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let git = self.git.read(cx);
         let others = git.conflicted().next().is_some();
@@ -263,12 +263,11 @@ impl ConflictsPage {
             }
             Stage::Unknown => None,
         };
-        let operation = git.resumable().filter(|_| !others);
-        let actions = operation.map(|operation| {
-            let abort = abort_button(&self.git, operation, cx).small().ghost();
-            let resume = continue_button(&self.git, cx).small().primary();
-            [abort, resume]
-        });
+        let operation = git.resumable();
+        let abort = operation.map(|name| abort_button(&self.git, name, cx).small().ghost());
+        let resume = operation
+            .filter(|_| !others)
+            .map(|_| continue_button(&self.git, cx).small().primary());
         let soft = color(theme::roles(cx).text_soft);
         h_flex()
             .flex_none()
@@ -282,7 +281,8 @@ impl ConflictsPage {
             .text_color(soft)
             .child(Icon::new(IconName::Info).small().flex_none())
             .child(div().flex_1().min_w_0().children(text))
-            .children(actions.into_iter().flatten())
+            .children(abort)
+            .children(resume)
     }
 
     /// Un des trois textes, sous son titre ; `state` absent : `note` à la place.

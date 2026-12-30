@@ -13,6 +13,7 @@ use crate::ui::git::changes::tests::{
     Opened, accept, confirm, frame, git, idle, lines, open, press, repository, wait,
 };
 use crate::ui::graph::tabs::CenterTabs;
+use crate::ui::i18n::{t, t_with};
 
 /// Fusion arrêtée : `a.txt` change des deux côtés aux lignes 2 et 8, `b.txt` est supprimé par la
 /// branche fusionnée.
@@ -345,7 +346,7 @@ fn one_conflict_is_settled_by_git_only(cx: &mut TestAppContext) {
         Some("autre".into())
     );
     assert_eq!(
-        project.read_with(cx, |g, _| g.viewed().map(String::from)),
+        project.read_with(cx, |g, _| g.resolving.clone()),
         Some(main.slash())
     );
     frame(cx);
@@ -408,7 +409,7 @@ fn two_conflicted_files_are_resolved_one_after_the_other(cx: &mut TestAppContext
             && stage(&page, cx) == Stage::Conflicts(1)
     });
     assert_eq!(
-        project.read_with(cx, |g, _| g.viewed().map(String::from)),
+        project.read_with(cx, |g, _| g.resolving.clone()),
         Some(main)
     );
     wait(cx, "dépôt libre", |cx| {
@@ -457,6 +458,8 @@ fn the_blocked_commit_is_explained(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let page = tabs.read_with(cx, |t, _| t.active_page().map(String::from));
     assert_eq!(page.as_deref(), Some("commit-bloque"));
+    let title = |cx: &mut VisualTestContext| tabs.read_with(cx, |t, _| t.active_title().unwrap());
+    assert_eq!(title(cx), t("native.git.operation.title.merge"));
     let reasons =
         |cx: &mut VisualTestContext| opened.git.read_with(cx, |g, _| super::blocked::reasons(g));
     assert_eq!(reasons(cx).len(), 3);
@@ -466,4 +469,51 @@ fn the_blocked_commit_is_explained(cx: &mut TestAppContext) {
         operation(&opened, cx).is_none()
     });
     assert_eq!(reasons(cx).len(), 1);
+    // Son onglet suit : la fusion n'est plus en cours.
+    assert_eq!(title(cx), t("native.git.operation.none"));
+}
+
+/// L'onglet des conflits nomme le fichier montré, et la ligne repérée est celle de l'onglet affiché.
+#[gpui::test]
+fn the_tab_names_the_file_and_the_row_follows_the_tab(cx: &mut TestAppContext) {
+    let (opened, root, cx) = open(cx, "exit 1", |root| merge_of(root, &["lib.rs", "main.rs"]));
+    let editor = opened.editor(cx);
+    let workspace = opened.git.read_with(cx, |g, _| g.workspace().clone());
+    let tabs =
+        cx.update(|window, cx| cx.new(|cx| CenterTabs::new(workspace, editor.clone(), window, cx)));
+    let [lib, main, un] = ["lib.rs", "main.rs", "un.txt"].map(|name| root.join(name).slash());
+    let viewed = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        opened
+            .git
+            .read_with(cx, |g, _| g.viewed().map(String::from))
+    };
+    let title = |cx: &mut VisualTestContext| tabs.read_with(cx, |t, _| t.active_title().unwrap());
+    let conflict = |name: &str| t_with("native.git.conflicts.tab", &[("name", name)]);
+    let show = |path: &str, cx: &mut VisualTestContext| {
+        opened.view.update(cx, |v, cx| v.show(path, cx));
+    };
+    for (path, name) in [(&main, "main.rs"), (&lib, "lib.rs")] {
+        show(path, cx);
+        assert_eq!(viewed(cx).as_ref(), Some(path));
+        assert_eq!(title(cx), conflict(name));
+    }
+    show(&un, cx);
+    assert_eq!(viewed(cx), Some(un.clone()));
+    // Un autre onglet, sans rien ouvrir ni fermer.
+    editor.update_in(cx, |e, window, cx| {
+        e.request_open(root.join("un.txt"), window, cx);
+    });
+    assert_eq!(viewed(cx), None);
+    show(&un, cx);
+    assert_eq!(viewed(cx), Some(un));
+    tabs.update_in(cx, |t, window, cx| t.close_active(window, cx));
+    assert_eq!(viewed(cx), Some(lib), "l'onglet voisin prend la place");
+    show(&main, cx);
+    cx.run_until_parked();
+    git(&root, &["merge", "--abort"]);
+    wait(cx, "fusion abandonnée", |cx| {
+        operation(&opened, cx).is_none()
+    });
+    assert_eq!(title(cx), t("native.git.operation.none"));
 }

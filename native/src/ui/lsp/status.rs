@@ -75,7 +75,7 @@ fn label(health: &Health) -> SharedString {
     };
     match health {
         Health::Off => t("lsp.menu.analysisOff"),
-        Health::Starting(Some(progress)) => progress.clone(),
+        Health::Starting(Some(progress)) | Health::Analyzing(progress) => progress.clone(),
         Health::Starting(None) => t("problems.state.startingTitle"),
         Health::Missing(language) => server(language, "native.status.serverMissing"),
         Health::Failed { language, .. } => server(language, "native.status.serverFailed"),
@@ -351,7 +351,7 @@ mod tests {
         let labels: std::collections::HashSet<_> = states.iter().map(label).collect();
         assert_eq!(labels.len(), states.len());
         assert!(labels.contains("rust-analyzer"));
-        let indexing = Health::Starting(Some("Indexing 3/9".into()));
+        let indexing = Health::Analyzing("Indexing 3/9".into());
         assert_eq!(label(&indexing), "Indexing 3/9");
         let off = AnalysisMode::Off;
         assert_eq!(server_label(None, off), t("lsp.menu.analysisOff"));

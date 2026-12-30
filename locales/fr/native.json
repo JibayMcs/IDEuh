@@ -59,6 +59,7 @@
         "ok": "Fermer quand même"
       },
       "deletedSide": "Fichier supprimé dans cette version",
+      "tab": "Conflit · {name}",
       "edit": "Éditer",
       "files_one": "{count} fichier en conflit",
       "files_other": "{count} fichiers en conflit",
@@ -91,6 +92,7 @@
       "conflict": "Conflit",
       "staged": "indexé",
       "create": "Créer le commit",
+      "pushHint": "Commit, puis push",
       "amend": "Modifier le dernier commit"
     },
     "diff": {
@@ -161,6 +163,7 @@
       "remote": "Distantes",
       "tags": "Étiquettes",
       "tagsRead": "Étiquettes des commits lus",
+      "references": "Références",
       "openDiff": "Ouvrir le diff dans un onglet",
       "files_one": "{count} fichier",
       "files_other": "{count} fichiers"
@@ -237,7 +240,8 @@
     "handoffDocs": "Documents de passation",
     "handoffDocsHint": "réglés par projet, dans la section Extension Claude",
     "keysIntro": "Raccourcis d'IDEuh, appliqués aussitôt. « Modifier » puis la combinaison au clavier ; Échap annule. Enregistrés dans [keys] de settings.toml.",
-    "keyRefused": "{combo} sert à la frappe : ajoutez Ctrl ou Alt, ou prenez une touche de fonction."
+    "keyRefused": "{combo} sert à la frappe : ajoutez Ctrl ou Alt, ou prenez une touche de fonction.",
+    "keyInMessage": "Dans le message de commit seulement. Un raccourci choisi ici vaut partout."
   },
   "cleanup": {
     "accept": "Supprimer",
@@ -328,7 +332,8 @@
     "toggleBreakpoint": "Poser ou retirer un point d'arrêt",
     "conditionIgnored": "{file}:{line} : condition non gérée par ce débogueur, l'arrêt a toujours lieu",
     "copyConsole": "Copier la console",
-    "idleHint": "Choisissez une configuration puis « Déboguer » (F5).",
+    "header": "{name} · debug",
+    "startButton": "Démarrer",
     "noBreakpoints": "Cliquez dans la marge de l'éditeur, à côté des numéros de ligne, ou F9.",
     "notReady": "Le projet n'est pas encore prêt : réessayez dans un instant."
   },

@@ -221,16 +221,11 @@ fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
         cx.stop_propagation();
         return;
     }
-    let Some(command) = keymap(cx).command_for(&combo) else {
+    let inside = |context: &str| window.context_stack().iter().any(|c| c.contains(context));
+    let Some(command) = keymap(cx).command_for(&combo, inside) else {
         return;
     };
-    let in_terminal = || {
-        window
-            .context_stack()
-            .iter()
-            .any(|c| c.contains("Terminal"))
-    };
-    if !command.terminal && in_terminal() {
+    if !command.terminal && inside("Terminal") {
         return;
     }
     let action = command.action();

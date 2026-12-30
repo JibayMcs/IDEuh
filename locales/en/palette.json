@@ -66,5 +66,16 @@
     "recent": "Recent Files",
     "indexing": "Indexing…",
     "empty": "No files"
+  },
+  "title": {
+    "commands": "Commands",
+    "files": "Open a file",
+    "outline": "File symbols"
+  },
+  "footer": {
+    "enter": "Enter",
+    "open": "Open",
+    "escape": "Esc",
+    "close": "Close"
   }
 }
