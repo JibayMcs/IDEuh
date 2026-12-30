@@ -8,7 +8,7 @@ usage() {
 Usage : build-installer.sh [--binary CHEMIN] [--version X.Y.Z] [--output DOSSIER]
 
   --binary CHEMIN   ideuh-native.exe déjà construit (sinon : cargo build --release, sous Windows)
-  --version X.Y.Z   version installée (sinon : native/Cargo.toml)
+  --version X.Y.Z   version installée, ou X.Y.Z-beta.N (sinon : native/Cargo.toml)
   --output DOSSIER  dossier de sortie (sinon : native/target/installer)
 
 MAKENSIS : chemin de makensis s'il n'est pas dans le PATH.
@@ -48,7 +48,8 @@ makensis=${MAKENSIS:-makensis}
 command -v "$makensis" >/dev/null || die "outil manquant : makensis"
 
 [ -n "$version" ] || version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$native/Cargo.toml" | head -n 1)
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version attendue sous la forme X.Y.Z : « $version »"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] ||
+    die "version attendue sous la forme X.Y.Z ou X.Y.Z-beta.N : « $version »"
 [ -n "$output" ] || output=$native/target/installer
 
 if [ -z "$binary" ]; then
@@ -75,5 +76,5 @@ fi
 
 # `-D` et non `/D` : Git Bash prendrait ce dernier pour un chemin. -WX : un avertissement arrête.
 (cd "$here" && "$makensis" -WX -V2 -INPUTCHARSET UTF8 \
-    "-DVERSION=$version" "-DEXE=$binary" "-DOUTFILE=$out" installer.nsi)
+    "-DVERSION=$version" "-DVERSIONWITHBUILD=${version%%-*}.0" "-DEXE=$binary" "-DOUTFILE=$out" installer.nsi)
 echo "$output/IDEuh-$version-x64-setup.exe"
