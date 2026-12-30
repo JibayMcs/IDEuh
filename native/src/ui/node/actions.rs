@@ -1,4 +1,4 @@
-//! Actions possibles sur un nœud selon son type et son état, comme `src/lib/nodeActions.ts`.
+//! Actions possibles sur un nœud selon son type et son état.
 //! Règles pures ; ce que fait chaque action est dans la vue.
 
 use ideuh_core::graph_model::edit;

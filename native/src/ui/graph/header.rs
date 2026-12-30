@@ -60,7 +60,7 @@ enum Banner<'a> {
 }
 
 /// Devenir du travail une fois le graphe terminé (fusionné, run abandonné), sinon le message du
-/// graphe : un run clos n'invite plus à fusionner. Comme `banner` de `GraphView.tsx`.
+/// graphe : un run clos n'invite plus à fusionner.
 fn banner(graph: &Graph) -> Vec<Banner<'_>> {
     let done = graph.status == GraphStatus::Done;
     let closed: Vec<Banner> = graph

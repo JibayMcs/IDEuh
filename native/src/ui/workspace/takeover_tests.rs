@@ -1,5 +1,5 @@
-//! Premier lancement après la version Tauri : son `local-storage.json`, fabriqué ici au format écrit
-//! par `src/lib`, est repris sans rien lancer, et ce que la version native a déjà enregistré gagne.
+//! Premier lancement après la version Tauri : son `local-storage.json`, fabriqué ici au format qu'elle
+//! écrivait, est repris sans rien lancer, et ce que la version native a déjà enregistré gagne.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

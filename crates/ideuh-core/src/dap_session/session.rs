@@ -1,4 +1,4 @@
-//! La session de débogage, portée de `src/lib/debug/session.ts` : lancement d'une configuration
+//! La session de débogage : lancement d'une configuration
 //! sous son adaptateur, points d'arrêt, arrêts (pile d'appels, variables), pas à pas, console.
 //!
 //! Deux compteurs écartent les réponses périmées : `run` change à chaque lancement ou arrêt,

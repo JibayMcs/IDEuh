@@ -1,5 +1,5 @@
 //! Coloration ligne par ligne des fichiers dont aucune grammaire tree-sitter n'est fournie : les
-//! fichiers d'environnement (`.env`), portés de `src/lib/languages/dotenv.ts`, et les fichiers
+//! fichiers d'environnement (`.env`) et les fichiers
 //! `clé = valeur` à sections (INI, scènes et ressources Godot).
 
 use std::ops::Range;

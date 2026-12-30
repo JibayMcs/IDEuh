@@ -1,4 +1,4 @@
-//! Panneau Problèmes, équivalent de `src/components/Problems.tsx` : les diagnostics des serveurs de
+//! Panneau Problèmes : les diagnostics des serveurs de
 //! langage, par fichier. Un clic ouvre le fichier à l'endroit signalé.
 
 #[cfg(test)]

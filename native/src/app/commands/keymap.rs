@@ -1,4 +1,4 @@
-//! Raccourcis personnalisables, portés de `src/lib/keymap.ts` : chaque commande a ses
+//! Raccourcis personnalisables : chaque commande a ses
 //! combinaisons par défaut, que `[keys]` de `settings.toml` remplace ("" = désactivée ; plusieurs
 //! combinaisons séparées par des espaces).
 //!
@@ -199,7 +199,6 @@ impl Keymap {
     }
 }
 
-/// Cas de `src/lib/keymap.test.ts`.
 #[cfg(test)]
 mod tests {
     use super::*;

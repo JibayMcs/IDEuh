@@ -635,7 +635,7 @@ pub async fn system_stats(core: &Core, root: Option<String>) -> Result<SystemSta
     .await
 }
 
-/// Relevés de la sonde de performance de l'interface (src/lib/perf.ts), lisibles sans outils
+/// Relevés de la sonde de performance de l'interface, lisibles sans outils
 /// de développement : `~/.cache/ideuh/perf-<onglet>.json`.
 pub fn perf_dump(label: String, json: String) -> Result<()> {
     let dir = dirs::cache_dir()

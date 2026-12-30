@@ -5,8 +5,6 @@
 //!
 //! - [`plan`] : construction, sélection et aperçu (sans écriture) ;
 //! - `apply` : application atomique et annulation du dernier refactoring.
-//!
-//! Portage de `src/lib/refactor/` (l'interface Solid garde le sien).
 
 mod apply;
 pub mod plan;

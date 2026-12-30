@@ -26,8 +26,7 @@ const STOPPED: i64 = 2;
 /// porte une marque [`STOPPED`] et la pause attend sa vraie fin.
 const ENDED: &str = "'merged', 'skipped', 'blocked', 'failed'";
 
-/// Règle de pose d'un point de pause, la même que `canPauseAfter` côté interface
-/// (src/lib/orchestrator.ts) et que la doc MCP de `node_pause_after` : graphe modifiable (brouillon,
+/// Règle de pose d'un point de pause, la même que celle de la doc MCP de `node_pause_after` : graphe modifiable (brouillon,
 /// en cours, en pause) et nœud pas encore terminé. Terminé : intégré, ignoré, ou relayé par une
 /// montée (`escalated`). Un nœud arrêté en attente d'une décision reste permis.
 pub(crate) fn allowed(status: GraphStatus, state: NodeState) -> bool {

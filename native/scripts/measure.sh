@@ -6,17 +6,16 @@
 # Linux sous X11, sur le vrai écran : des fenêtres s'ouvrent et prennent le focus pendant environ
 # un quart d'heure. Ne pas utiliser la machine pendant ce temps.
 #
-# Variables : IDEUH_ROOT (racine du dépôt principal), TAURI_BIN (binaire Tauri déjà construit,
-# avec l'identifiant fr.jibaymcs.ideuh.mesure).
+# Variables : IDEUH_ROOT (racine du dépôt principal), TAURI_BIN (binaire d'une version 0.4.x déjà
+# construit avec l'identifiant fr.jibaymcs.ideuh.mesure ; sans lui, seul le natif est mesuré).
 set -euo pipefail
 
 # Environnement reconstruit : rien ne doit venir d'un IDEuh qui aurait lancé ce script
 # (LD_LIBRARY_PATH d'une AppImage, variables IDEUH_*, modules GTK).
 if [[ -z "${MEASURE_CLEAN_ENV:-}" ]]; then
-    node_dir="$(dirname "$(command -v node)")"
     exec env -i MEASURE_CLEAN_ENV=1 \
         HOME="$HOME" USER="${USER:-$(id -un)}" LANG="${LANG:-C.UTF-8}" \
-        PATH="$node_dir:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" \
+        PATH="$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" \
         DISPLAY="${DISPLAY:-}" XAUTHORITY="${XAUTHORITY:-}" \
         XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-}" \
         XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-}" \
@@ -25,8 +24,7 @@ if [[ -z "${MEASURE_CLEAN_ENV:-}" ]]; then
 fi
 
 native="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-repo="$(dirname "$native")"
-root="${IDEUH_ROOT:-$repo}"
+root="${IDEUH_ROOT:-$(dirname "$native")}"
 target="$root/.ideuh/native-target"
 
 skip_build=0
@@ -35,27 +33,18 @@ args=()
 for arg in "$@"; do
     case "$arg" in
         --skip-build) skip_build=1 ;;
-        --skip-tauri) skip_tauri=1 args+=("$arg") ;;
+        --skip-tauri) skip_tauri=1 ;;
         *) args+=("$arg") ;;
     esac
 done
+[[ -n "${TAURI_BIN:-}" ]] || skip_tauri=1
+[[ "$skip_tauri" == 0 ]] || args+=(--skip-tauri)
 
 if [[ "$skip_build" == 0 ]]; then
     (cd "$native" && CARGO_TARGET_DIR="$target" cargo build --release --bin ideuh-native-proto)
-    if [[ "$skip_tauri" == 0 && -z "${TAURI_BIN:-}" ]]; then
-        # Identifiant distinct : données, stockage web et instance unique à part de l'IDEuh
-        # installé. Dossier de construction propre à la mesure.
-        (cd "$repo" && CARGO_TARGET_DIR="$target/tauri" npm run tauri build -- --no-bundle \
-            --config '{"identifier":"fr.jibaymcs.ideuh.mesure"}')
-    fi
 fi
 
 python3 -B -I "$native/scripts/measure.py" \
     --native "$target/release/ideuh-native-proto" \
-    --tauri "${TAURI_BIN:-$target/tauri/release/ideuh}" \
+    --tauri "${TAURI_BIN:-aucun}" \
     "${args[@]}"
-
-# Le JSON du dépôt suit le formatage du projet.
-if [[ -f "$native/results/measures.json" && -x "$repo/node_modules/.bin/prettier" ]]; then
-    "$repo/node_modules/.bin/prettier" --write "$native/results/measures.json" >/dev/null
-fi

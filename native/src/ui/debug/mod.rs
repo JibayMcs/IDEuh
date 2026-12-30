@@ -1,5 +1,4 @@
-//! Débogage, équivalent de `src/components/DebugPanel.tsx` et de la partie débogage de
-//! `RunToolbar.tsx`, sur la session du cœur (`ideuh_core::dap_session`) : configuration, points
+//! Débogage, sur la session du cœur (`ideuh_core::dap_session`) : configuration, points
 //! d'arrêt dans la marge de l'éditeur, ligne courante, pile, variables, console.
 //!
 //! La session vit hors du fil principal ; la vue garde une copie de son état, relue à chaque

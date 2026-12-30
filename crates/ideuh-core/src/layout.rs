@@ -1,7 +1,7 @@
-//! Fichier de disposition des panneaux, `~/.config/ideuh/layout.json`, commun aux deux versions
-//! d'IDEuh. Les champs de la version Tauri (`src/lib/layoutModel.ts`) sont à la racine ; ceux de la
-//! version native, dont les panneaux s'empilent et se divisent autrement, sous la clé [`NATIVE`].
-//! Chaque version laisse intact ce qu'elle ne connaît pas.
+//! Fichier de disposition des panneaux, `~/.config/ideuh/layout.json`, commun avec les
+//! installations Tauri (0.4.x). Leurs champs sont à la racine ; ceux de l'application actuelle, dont
+//! les panneaux s'empilent et se divisent autrement, sous la clé [`NATIVE`]. Ce qu'elle ne connaît
+//! pas reste intact.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

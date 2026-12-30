@@ -1,4 +1,4 @@
-# Release de la version native : un tag vX.Y.Z (ou vX.Y.Z-beta.N, publié en préversion) construit
+# Release d'IDEuh : un tag vX.Y.Z (ou vX.Y.Z-beta.N, publié en préversion) construit
 # l'AppImage et l'installateur Windows, les signe et les publie dans les Releases du dépôt.
 #
 # La release reste un brouillon, invisible du serveur de mises à jour (ideuh-backend écarte les
@@ -41,8 +41,8 @@ jobs:
             echo "::error::Version « $VERSION » : X.Y.Z ou X.Y.Z-beta.N attendu"
             exit 1
           fi
-          if ! grep -qF "\"version\": \"$VERSION\"" src-tauri/tauri.conf.json; then
-            echo "::error::native/Cargo.toml et src-tauri/tauri.conf.json n'ont pas la même version : scripts/release.sh <version>"
+          if ! grep -qxF "version = \"$VERSION\"" crates/ideuh-core/Cargo.toml; then
+            echo "::error::native/Cargo.toml et crates/ideuh-core/Cargo.toml n'ont pas la même version : scripts/release.sh <version>"
             exit 1
           fi
           if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then

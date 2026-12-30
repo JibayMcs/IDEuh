@@ -71,7 +71,7 @@ pub enum LockMode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Lock {
-    /// Motif de chemins relatif au projet (`src/lib/**`, `package.json`).
+    /// Motif de chemins relatif au projet (`src/lib/**`, `Cargo.toml`).
     pub pattern: String,
     pub mode: LockMode,
 }

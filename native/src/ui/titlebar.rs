@@ -1,6 +1,5 @@
 //! Barre de titre de l'application : la marque, les onglets de projet, le champ des commandes au
-//! centre ; à droite, le bypass, les volets, le thème et les réglages. Équivalent de
-//! `src/components/TitleBar.tsx`.
+//! centre ; à droite, le bypass, les volets, le thème et les réglages.
 
 use gpui::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,

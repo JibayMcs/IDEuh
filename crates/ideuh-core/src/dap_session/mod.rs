@@ -1,5 +1,4 @@
-//! Session de débogage du cœur, pour l'interface native (l'interface Solid garde la sienne, dans
-//! `src/lib/debug/`). Une seule session à la fois par projet.
+//! Session de débogage du cœur. Une seule session à la fois par projet.
 //!
 //! - [`session`] : [`DebugSession`], lancement, points d'arrêt, arrêts, pile, variables, pas à
 //!   pas, console ;

@@ -1,6 +1,4 @@
-//! Modèle Git pour l'interface : la logique du panneau Git, de l'Historique et des conflits,
-//! portée du TypeScript (`src/lib/commitGraph.ts`, `conflicts.ts`, `conflictEditor.ts`,
-//! `blame.ts` et `git.ts`).
+//! Modèle Git pour l'interface : la logique du panneau Git, de l'Historique et des conflits.
 //!
 //! - [`commit_graph`] : voies du graphe des commits ;
 //! - [`conflicts`] : blocs de conflit d'un texte et leur résolution ;

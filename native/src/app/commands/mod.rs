@@ -1,7 +1,7 @@
 //! Registre des commandes : identifiant, titre traduit, raccourcis par défaut et action.
 //!
-//! Les identifiants et les raccourcis sont ceux de la version Tauri (`src/lib/keymap.ts`), pour
-//! que `[keys]` de `settings.toml` vaille pour les deux versions. Une commande dont l'action n'a
+//! Les identifiants et les raccourcis sont ceux de la version Tauri, pour que
+//! `[keys]` de `settings.toml` d'une installation existante reste valable. Une commande dont l'action n'a
 //! aucun écouteur (fonction pas encore portée, ou sans objet à cet endroit) n'est ni proposée par
 //! la palette ni interceptée au clavier : il suffit d'écouter son action pour la rendre active.
 

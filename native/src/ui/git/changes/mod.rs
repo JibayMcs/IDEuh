@@ -1,4 +1,4 @@
-//! Panneau des modifications, équivalent de `src/components/Changes.tsx` : fichiers à cocher pour
+//! Panneau des modifications : fichiers à cocher pour
 //! le prochain commit, message (écrit, repris ou rédigé par l'assistant), commit, dépôt distant et
 //! mises de côté.
 //!

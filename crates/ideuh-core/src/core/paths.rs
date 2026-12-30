@@ -82,7 +82,7 @@ fn known<'a>(dir: &'a Option<PathBuf>, what: &str) -> Result<&'a Path> {
         .ok_or_else(|| Error::msg(format!("dossier introuvable : {what}")))
 }
 
-/// Nom du paquet, sous lequel Tauri range les ressources (celui de `src-tauri`).
+/// Nom du paquet, sous lequel les versions Tauri (0.4.x) rangeaient les ressources.
 const BUNDLE_NAME: &str = "ideuh";
 
 /// Dossier des ressources livrées, résolu comme Tauri le fait pour ses paquets. `os` : système

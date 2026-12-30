@@ -1,8 +1,7 @@
 //! Copie du localStorage de l'interface dans `local-storage.json`, dossier de données de
 //! l'application : la version native ne peut pas relire le stockage de la webview.
 //!
-//! L'interface (`src/lib/localStoreMirror.ts`) envoie l'ensemble de ses clés `ideuh.*` après
-//! ses écritures ; le fichier est un objet JSON `clé -> valeur`, les valeurs étant les chaînes
+//! La version Tauri y recopiait ses clés `ideuh.*` ; le fichier est un objet JSON `clé -> valeur`, les valeurs étant les chaînes
 //! du localStorage telles quelles. Inventaire des clés : `tests/contracts/README.md`, section
 //! « Données de l'interface ». La lecture typée ([`read`]) ne dépend que de serde.
 
@@ -1201,7 +1200,7 @@ mod tests {
         assert_eq!(files, 1);
     }
 
-    /// Session d'un projet telle que `src/lib/project.ts` l'écrit.
+    /// Session d'un projet telle que la version Tauri l'écrivait.
     fn tauri_session(root: &str) -> String {
         serde_json::json!({
             "tabs": [

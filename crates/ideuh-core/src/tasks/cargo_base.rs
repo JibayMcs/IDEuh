@@ -65,7 +65,7 @@ fn enabled(cfg: &Tasks) -> bool {
 }
 
 /// Espaces de travail Cargo du projet, relatifs à `cwd` : la racine, sinon les sous-dossiers
-/// directs (`src-tauri/`…). Sans `Cargo.lock` versionné, rien ne dit quand refaire la base.
+/// directs (`native/`…). Sans `Cargo.lock` versionné, rien ne dit quand refaire la base.
 fn workspaces(cwd: &Path) -> Vec<PathBuf> {
     if cwd.join("Cargo.toml").is_file() {
         return if cwd.join("Cargo.lock").is_file() {

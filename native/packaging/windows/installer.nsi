@@ -6,11 +6,11 @@
 ; intégrée de la version Tauri. Toutes les valeurs ci-dessous doivent donc rester les siennes.
 ;
 ; Source : gabarit NSIS de tauri-bundler 2.10.1, celui de `@tauri-apps/cli` 2.12.1
-; (package-lock.json, la CLI avec laquelle la CI construit les versions Tauri). Étiquette
+; (la CLI avec laquelle la CI construisait les versions Tauri 0.4.x). Étiquette
 ; `tauri-cli-v2.12.1` de https://github.com/tauri-apps/tauri, dossier
 ; crates/tauri-bundler/src/bundle/windows/nsis/ : installer.nsi, utils.nsh, mod.rs.
 ;
-; - PRODUCTNAME "IDEuh"          : `productName` de src-tauri/tauri.conf.json.
+; - PRODUCTNAME "IDEuh"          : `productName` de la configuration Tauri 0.4.x.
 ; - BUNDLEID "fr.jibaymcs.ideuh" : `identifier` du même fichier.
 ; - MANUFACTURER "jibaymcs"      : mod.rs, `publisher()` (absent ici), sinon
 ;                                  `bundle_id.split('.').nth(1)`.
@@ -23,7 +23,7 @@
 ;                                  "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 ; - Exécutable "ideuh.exe"       : installer.nsi, "$INSTDIR\${MAINBINARYNAME}.exe". mod.rs prend le
 ;                                  nom du binaire cargo (`main_binary.name()`), "ideuh"
-;                                  (src-tauri/Cargo.toml), faute de `mainBinaryName`.
+;                                  (crate de la version Tauri), faute de `mainBinaryName`.
 ; - Raccourcis                   : pas de `start_menu_folder`, donc "$SMPROGRAMS\IDEuh.lnk" et
 ;                                  "$DESKTOP\IDEuh.lnk", AppUserModelID = BUNDLEID.
 ;

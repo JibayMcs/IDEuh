@@ -4,7 +4,7 @@
 pub const NODE_COUNT: usize = 200;
 const SEED: u64 = 0x1DE0_0200;
 
-/// Dimensions des cartes, en unités du monde (celles de `src/lib/graphLayout.ts`).
+/// Dimensions des cartes, en unités du monde.
 pub const NODE_W: f32 = 236.;
 pub const NODE_H: f32 = 88.;
 /// Hauteur d'une carte qui porte des vignettes.

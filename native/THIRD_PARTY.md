@@ -33,7 +33,7 @@ accompagnent toute redistribution.
   CDLA-Permissive-2.0, une licence de données permissive.
 - La licence déclarée est celle du paquet Rust, pas toujours celle du code C qu'il embarque :
   `libgit2-sys` (par `git2`, dans le cœur) compile libgit2, sous GPL-2.0 avec une exception qui
-  permet de la lier à un programme de toute licence. La version Tauri l'embarque déjà.
+  permet de la lier à un programme de toute licence.
 - Les paquets Apache-2.0 seuls (gpui, gpui-component, gpui-kit-assets, alacritty_terminal, etc.)
   ne comportent aucun fichier NOTICE dans leurs sources : aucun NOTICE amont n'a donc à être
   reproduit. Seul `cfg_aliases` a un fichier `NOTICES.md`, sous licence MIT.

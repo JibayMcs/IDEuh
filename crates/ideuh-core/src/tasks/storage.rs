@@ -24,7 +24,7 @@ pub fn shared_target(root: &Path) -> PathBuf {
     worktrees_dir(root).join(SHARED_TARGET)
 }
 
-/// Projet Rust : `Cargo.toml` à la racine ou dans un sous-dossier direct (`src-tauri/`…).
+/// Projet Rust : `Cargo.toml` à la racine ou dans un sous-dossier direct (`native/`…).
 fn uses_cargo(root: &Path) -> bool {
     root.join("Cargo.toml").is_file()
         || std::fs::read_dir(root).is_ok_and(|entries| {

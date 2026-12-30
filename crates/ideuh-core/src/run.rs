@@ -268,7 +268,7 @@ fn set_string(table: &mut dyn TableLike, key: &str, value: &str) {
 // Détection
 // ---------------------------------------------------------------------------
 
-/// Dossiers où chercher : la racine et ses sous-dossiers directs (`src-tauri/`, `app/`…).
+/// Dossiers où chercher : la racine et ses sous-dossiers directs (`native/`, `app/`…).
 fn candidate_dirs(root: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![root.to_path_buf()];
     if let Ok(entries) = std::fs::read_dir(root) {

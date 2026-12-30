@@ -1,11 +1,11 @@
-# Version native d'IDEuh (gpui), voir README.md, et son prototype, voir PROTO.md. Projet
-# indépendant : il a son propre espace de travail et son Cargo.lock, et ne partage avec la version
-# Tauri que le cœur (crates/ideuh-core).
+# IDEuh (gpui), voir README.md, et son prototype, voir PROTO.md. Projet indépendant : il a son
+# propre espace de travail et son Cargo.lock, et dépend du cœur (crates/ideuh-core) par chemin.
 [workspace]
 
 [package]
 name = "ideuh-native"
-# Celle de l'application (src-tauri/tauri.conf.json) : les mises à jour s'y comparent, un test le vérifie.
+# Version de l'application, la même que celle d'ideuh-core (un test le vérifie) : les mises à jour
+# s'y comparent. scripts/release.sh change les deux.
 version = "0.4.37"
 edition = "2024"
 license = "MIT"
@@ -13,7 +13,7 @@ publish = false
 default-run = "ideuh-native"
 
 [dependencies]
-# Toute la logique d'IDEuh, partagée avec la version Tauri.
+# Toute la logique d'IDEuh.
 ideuh-core = { path = "../crates/ideuh-core" }
 
 # Interface. Les cinq crates sont épinglées et vont ensemble : toute montée de version se fait
@@ -132,7 +132,7 @@ gpui = { version = "=0.3.0", features = ["test-support"] }
 ideuh-core = { path = "../crates/ideuh-core", features = ["test-support"] }
 tempfile = "3"
 
-# Mêmes profils que src-tauri, pour comparer les deux versions à armes égales.
+# Développement : informations de débogage réduites. Release : taille et vitesse.
 [profile.dev]
 debug = "line-tables-only"
 

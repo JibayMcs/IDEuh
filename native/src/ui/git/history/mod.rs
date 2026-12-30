@@ -1,4 +1,4 @@
-//! Historique, équivalent de `src/components/History.tsx` : journal paginé avec le graphe des
+//! Historique : journal paginé avec le graphe des
 //! commits (`git_model::commit_graph`), commit actif avec ses fichiers et son diff, revert,
 //! cherry-pick, branche ou tag depuis un commit, historique d'un fichier et annotations ([`blame`]).
 //!
