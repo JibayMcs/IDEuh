@@ -22,7 +22,7 @@ use ideuh_core::git_model::messages::Refusal;
 use super::ChangesView;
 use super::filter::Kept;
 use crate::theme::{self, Palette};
-use crate::ui::commands::{CommitAndPush, keymap};
+use crate::ui::commands::{CommitAndPush, Shortcuts};
 use crate::ui::conversations::mention::Mention;
 use crate::ui::explorer::file_icon;
 use crate::ui::git::repo_switch::repo_switch;
@@ -489,11 +489,8 @@ impl ChangesView {
         let amend = self.draft.as_ref().is_some_and(|d| d.amend());
         let generating = self.generating.is_some();
         let frozen = self.draft.is_none() || generating || self.committing(cx);
-        let push_hint = t("native.git.changes.pushHint");
-        let push_hint = match keymap(cx).combos("git.commitAndPush").first() {
-            Some(combo) => format!("{push_hint} ({combo})").into(),
-            None => push_hint,
-        };
+        let push_hint =
+            Shortcuts::now(cx).hint(t("native.git.changes.pushHint"), "git.commitAndPush");
         let theme = cx.theme();
         let refusal = self.blocked(cx);
         let locked = refusal.is_some();

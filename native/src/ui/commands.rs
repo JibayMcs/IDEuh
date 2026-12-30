@@ -191,6 +191,14 @@ pub fn run(id: &str, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Combinaison du registre (« Ctrl+Shift+Enter »), ses touches nommées dans la langue de
+/// l'interface.
+pub fn shown_keys(combo: &str) -> String {
+    combo
+        .replace("Shift", &t("native.frame.shift"))
+        .replace("Enter", &t("native.frame.enter"))
+}
+
 /// Raccourcis en vigueur, tels qu'on les montre dans une infobulle ou à côté d'un libellé.
 pub struct Shortcuts(Keymap);
 
@@ -201,8 +209,7 @@ impl Shortcuts {
 
     /// Touches du premier raccourci d'une commande, dans la langue de l'interface.
     pub fn keys(&self, id: &str) -> Option<String> {
-        let combo = self.0.combos(id).first()?;
-        Some(combo.replace("Shift", &t("native.frame.shift")))
+        self.0.combos(id).first().map(|combo| shown_keys(combo))
     }
 
     /// `label`, suivi du raccourci s'il y en a un.

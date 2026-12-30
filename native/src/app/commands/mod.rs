@@ -148,9 +148,10 @@ pub static COMMANDS: &[Command] = commands![
     "run.edit", "run.edit", Debug, EditRunConfigs, false, [];
     // Propre au natif, sans raccourci par défaut : la version Tauri n'en a pas.
     "tab.new", "native.tab.new", File, NewTab, false, [];
-    // Écoutées quand il y a plus d'un onglet de projet.
-    "tab.next", "native.tab.next", File, NextProject, true, ["Ctrl+PageDown"];
-    "tab.previous", "native.tab.previous", File, PreviousProject, true, ["Ctrl+PageUp"];
+    // Écoutées quand il y a plus d'un onglet de projet. Dans un terminal, ces touches sont à son
+    // programme (les onglets de Vim).
+    "tab.next", "native.tab.next", File, NextProject, false, ["Ctrl+PageDown"];
+    "tab.previous", "native.tab.previous", File, PreviousProject, false, ["Ctrl+PageUp"];
     // Passe par la fermeture protégée. Ctrl+Q seul appartient aux programmes des terminaux.
     "app.quit", "native.close.quit", File, Quit, true,
         [if cfg!(target_os = "macos") { "Meta+Q" } else { "Ctrl+Shift+Q" }];
@@ -270,6 +271,13 @@ mod tests {
     fn identifiers_are_unique() {
         let ids: HashSet<_> = COMMANDS.iter().map(|c| c.id).collect();
         assert_eq!(ids.len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn project_tabs_leave_their_keys_to_the_terminal() {
+        for id in ["tab.next", "tab.previous"] {
+            assert!(!find(id).unwrap().terminal, "{id}");
+        }
     }
 
     #[test]

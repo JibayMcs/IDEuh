@@ -474,6 +474,11 @@ pub(crate) fn open_db(root: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+/// Version du schéma de cette version d'IDEuh.
+pub(crate) fn schema() -> usize {
+    MIGRATIONS.len()
+}
+
 /// Version du schéma de la base ; erreur si elle dépasse les migrations connues.
 fn schema_version(db: &Connection) -> Result<usize> {
     let version = db

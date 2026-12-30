@@ -455,6 +455,8 @@
   },
   "frame": {
     "shift": "Maj",
+    "enter": "Entrée",
+    "resetMessage": "Positions, tailles et panneaux masqués reviennent à la disposition par défaut. Le volet du bas se replie, et celui de droite aussi si le projet n'a pas de conversation.",
     "commands": "Commandes",
     "toggleTheme": "Basculer entre thème clair et sombre",
     "home": "Afficher l'accueil",

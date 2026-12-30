@@ -12,6 +12,7 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, WindowExt};
 use ideuh_core::core::{CoreEvent, WorkspaceId, executor};
 use ideuh_core::graph_model::tab_status::GraphTabState;
+use ideuh_core::orchestrator::activity;
 use ideuh_core::sysmon::NodeUsage;
 
 use super::activity_bar::activity_bar;
@@ -162,7 +163,8 @@ impl MainWindow {
     }
 
     /// Cherche une fois si un onglet restauré, pas encore affiché, attend une décision : son projet
-    /// n'est pas ouvert, et rien d'autre ne le dirait. Affiché, sa vue prend le relais.
+    /// n'est pas ouvert, et rien d'autre ne le dirait. Sa base est seulement lue : ses graphes ne
+    /// changent pas d'état. Affiché, sa vue prend le relais.
     fn look_at_restored(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let core = state.core().clone();
@@ -176,7 +178,7 @@ impl MainWindow {
             }
             let core = core.clone();
             let reading =
-                executor::spawn(async move { tabs::activity::awaits_decision(&core, &root).await });
+                executor::spawn(async move { activity::awaits_decision(&core, &root).await });
             cx.spawn(async move |this, cx| {
                 // Illisible : l'ouverture du projet dira pourquoi.
                 if !matches!(reading.await, Ok(Ok(true))) {

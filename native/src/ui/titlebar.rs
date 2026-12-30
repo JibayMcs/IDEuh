@@ -67,7 +67,7 @@ pub fn ask_reset(layout: &Entity<Layout>, window: &mut Window, cx: &mut App) {
     let layout = layout.downgrade();
     Question::new(
         t("titlebar.viewMenu.resetTitle"),
-        t("titlebar.viewMenu.resetMessage"),
+        t("native.frame.resetMessage"),
         t("titlebar.viewMenu.resetOk"),
     )
     .ask(window, cx, move |window, cx| {

@@ -11,6 +11,7 @@ use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use super::SettingsView;
 use crate::app::commands::keymap::Keymap;
 use crate::app::commands::{COMMANDS, Command};
+use crate::ui::commands::shown_keys;
 use crate::ui::i18n::{t, t_with};
 
 /// Saisie d'une combinaison en cours.
@@ -189,13 +190,18 @@ impl SettingsView {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.muted)
-                    .child(combo.clone())
+                    .child(shown_keys(combo))
                     .into_any_element()
             });
             keys.collect()
         };
         let problem = refused
-            .map(|combo| t_with("native.settings.keyRefused", &[("combo", combo)]))
+            .map(|combo| {
+                t_with(
+                    "native.settings.keyRefused",
+                    &[("combo", &shown_keys(combo))],
+                )
+            })
             .or_else(|| {
                 (!others.is_empty())
                     .then(|| t_with("prefs.keys.conflict", &[("other", &others.join(", "))]))
