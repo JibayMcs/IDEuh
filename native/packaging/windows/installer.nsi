@@ -2,7 +2,7 @@
 ;
 ;   makensis -INPUTCHARSET UTF8 -DVERSION=X.Y.Z -DEXE=chemin\ideuh-native.exe [-DOUTFILE=...] installer.nsi
 ;
-; Il REMPLACE l'installateur que Tauri v2 génère : les utilisateurs le reçoivent par la mise à jour
+; Il REMPLACE l'installateur que Tauri v2 générait : les utilisateurs le reçoivent par la mise à jour
 ; intégrée de la version Tauri. Toutes les valeurs ci-dessous doivent donc rester les siennes.
 ;
 ; Source : gabarit NSIS de tauri-bundler 2.10.1, celui de `@tauri-apps/cli` 2.12.1
@@ -538,6 +538,9 @@ Section Uninstall
   Call un.EnsureClosed
 
   Delete "$INSTDIR\${MAINBINARY}"
+  ; Restes d'un remplacement interrompu (voir ReplaceMainBinary).
+  Delete "$INSTDIR\${MAINBINARY}.old"
+  Delete "$INSTDIR\${MAINBINARY}.new"
   Delete "$INSTDIR\uninstall.exe"
   ; Sans /r : ce que l'utilisateur aurait mis dans le dossier reste.
   RMDir "$INSTDIR"

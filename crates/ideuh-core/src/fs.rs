@@ -10,8 +10,8 @@ use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Slash;
 
-/// Au-delà, on refuse d'ouvrir le fichier dans l'éditeur. Seule limite du genre : le natif et
-/// la version Tauri l'appliquent par [`read_editable`].
+/// Au-delà, on refuse d'ouvrir le fichier dans l'éditeur. Seule limite du genre, appliquée
+/// par [`read_editable`].
 pub const MAX_EDITABLE_SIZE: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]

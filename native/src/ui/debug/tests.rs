@@ -147,7 +147,7 @@ impl Bench {
         marks.iter().map(|mark| mark.line).collect()
     }
 
-    /// Attend que le fichier commun avec la version Tauri donne ces points d'arrêt.
+    /// Attend que le fichier repris de la version Tauri donne ces points d'arrêt.
     #[track_caller]
     fn saved(&self, name: &str, lines: &[u32], cx: &mut VisualTestContext) {
         let store = self.core.paths.data_dir().unwrap().join(local_store::FILE);

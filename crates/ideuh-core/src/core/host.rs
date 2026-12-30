@@ -1,4 +1,4 @@
-//! Ce que le cœur demande à l'interface qui l'héberge (Tauri aujourd'hui, gpui demain).
+//! Ce que le cœur demande à l'interface qui l'héberge.
 //!
 //! Les méthodes s'appellent depuis n'importe quel fil. Le presse-papiers n'y est pas : le cœur
 //! le lit et l'écrit lui-même (`clipboard.rs`, par `arboard`).
@@ -56,7 +56,7 @@ pub trait Host: Views {
     /// Affiche la fenêtre principale, dé-réduite ; faux si elle n'existe pas.
     fn show_window(&self) -> bool;
 
-    /// Met la fenêtre principale au premier plan avec le focus clavier (voir `focus.rs`).
+    /// Met la fenêtre principale au premier plan avec le focus clavier.
     fn raise_window(&self);
 
     /// Ouvre une adresse (http, https, mailto) avec l'application du système.

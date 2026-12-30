@@ -47,7 +47,7 @@ pub struct Appearance {
     pub language: Language,
     /// Coûts (équivalent API) et jetons affichés dans l'interface.
     pub show_costs: bool,
-    /// Ressources de la machine dans la barre de titre.
+    /// Ressources de la machine dans la barre d'état.
     pub show_system: bool,
 }
 
@@ -68,8 +68,8 @@ pub struct Terminal {
     pub font_size: u32,
     /// Vide = `$SHELL`.
     pub shell: String,
-    /// Rendu WebGL de xterm. Nouvelle clé (l'ancienne `webgl`, vraie par défaut, est ignorée) :
-    /// sous WebKitGTK il provoque des à-coups de plusieurs centaines de ms à la frappe.
+    /// Sans effet : rendu des terminaux de la version Tauri (0.4.x). Acceptée et conservée pour
+    /// les fichiers existants.
     pub webgl_renderer: bool,
     pub scrollback: u32,
 }
@@ -659,7 +659,7 @@ pub fn settings_path() -> Result<PathBuf> {
     Ok(dir.join("ideuh").join("settings.toml"))
 }
 
-/// Le TOML utilise des clés snake_case (convention TOML), le frontend du camelCase :
+/// Le TOML utilise des clés snake_case (convention TOML), les structures du camelCase :
 /// on passe par une représentation intermédiaire pour ne pas dupliquer les structures.
 /// Les valeurs hors bornes sont ramenées ; le message de chaque correction est renvoyé.
 fn parse_checked(text: &str) -> Result<(Settings, Vec<String>)> {
@@ -901,7 +901,7 @@ ui_font_size = {ui_font_size}
 language = "{language}"
 # Coûts (équivalent API) et nombres de jetons dans l'interface ; false les masque partout
 show_costs = {show_costs}
-# Processeur et mémoire de la machine dans la barre de titre (et part des nœuds des graphes)
+# Processeur et mémoire de la machine dans la barre d'état (et part des nœuds des graphes)
 show_system = {show_system}
 
 [editor]
@@ -916,8 +916,7 @@ minimap = {minimap}
 font_size = {term_font_size}
 # Shell des terminaux ; vide = $SHELL
 shell = {shell}
-# Rendu WebGL des terminaux : sous WebKitGTK, il fige l'affichage jusqu'à une demi-seconde
-# pendant la frappe ; le rendu par défaut (DOM) reste réactif
+# Sans effet : réglage des terminaux des anciennes versions, conservé tel quel
 webgl_renderer = {webgl}
 scrollback = {scrollback}
 

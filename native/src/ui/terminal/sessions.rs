@@ -1,5 +1,5 @@
-//! Conversations et sessions de tâches retrouvées à la réouverture du projet, dans la même session
-//! que la version Tauri (`claudeTabs` et `activeClaude`, `ideuh_core::local_store`).
+//! Conversations et sessions de tâches retrouvées à la réouverture du projet, dans la session
+//! qu'écrivait aussi la version Tauri (`claudeTabs` et `activeClaude`, `ideuh_core::local_store`).
 //!
 //! Leurs onglets reviennent arrêtés, sans rien lancer : une session relancée consommerait du quota.
 //! Entrée dans l'onglet, ou la conversation choisie dans son panneau, la reprend.

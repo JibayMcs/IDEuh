@@ -8,7 +8,7 @@
 //!   un plantage ;
 //! - `native-instance.sock` : socket local où l'instance reçoit les demandes.
 //!
-//! La version Tauri a sa propre instance unique, sous un autre nom : les deux peuvent tourner en
+//! Une installation Tauri 0.4.x a sa propre instance unique, sous un autre nom : les deux peuvent tourner en
 //! même temps, et le bail de chaque projet (`ideuh_core::lease`) départage qui le pilote.
 
 use std::fs::{File, OpenOptions, TryLockError};

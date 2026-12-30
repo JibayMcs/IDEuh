@@ -1,6 +1,6 @@
 //! Rôles de couleur des surfaces natives, repris de la maquette de la refonte (`tokens.json`).
 //!
-//! La palette partagée avec la version Tauri ([`super::Palette`]) nomme des usages précis (états
+//! La palette reprise de la version Tauri ([`super::Palette`]) nomme des usages précis (états
 //! Git, Claude, avertissements) et reste telle quelle. Les rôles disent, eux, à quoi sert une
 //! couleur dans l'interface native : sur quelle surface on est, ce qui sépare, ce qui est
 //! sélectionné, et le ton d'un état. Une vue prend ses surfaces ici ou dans `cx.theme()`, que

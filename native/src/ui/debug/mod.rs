@@ -236,7 +236,7 @@ impl DebugView {
     }
 
     /// Crée la session une fois le projet ouvert, avec les points d'arrêt et la configuration
-    /// enregistrés, communs avec la version Tauri.
+    /// enregistrés, ceux de la version Tauri compris.
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.is_some() || self.opening.is_some() {
             return;

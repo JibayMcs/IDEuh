@@ -299,7 +299,7 @@ impl Arrangement {
         first
     }
 
-    /// Zones, tailles et panneaux masqués de la version Tauri. Ses panneaux se partagent la
+    /// Zones, tailles et panneaux masqués de la version Tauri. Ses panneaux se partageaient la
     /// hauteur d'une zone : ici ils deviennent des onglets, le premier déplié affiché.
     fn from_tauri(file: &Value) -> Option<Self> {
         let zones = file.get("zones")?.as_object()?;

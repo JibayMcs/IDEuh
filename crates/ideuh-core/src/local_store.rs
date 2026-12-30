@@ -1,8 +1,7 @@
 //! Copie du localStorage de l'interface dans `local-storage.json`, dossier de données de
-//! l'application : la version native ne peut pas relire le stockage de la webview.
-//!
-//! La version Tauri y recopiait ses clés `ideuh.*` ; le fichier est un objet JSON `clé -> valeur`, les valeurs étant les chaînes
-//! du localStorage telles quelles. Inventaire des clés : `tests/contracts/README.md`, section
+//! l'application. La version Tauri (0.4.x) y recopiait ses clés `ideuh.*`, que la version native ne
+//! peut pas relire dans le stockage de la webview. Le fichier est un objet JSON `clé -> valeur`, les
+//! valeurs étant les chaînes du localStorage telles quelles. Inventaire des clés : `tests/contracts/README.md`, section
 //! « Données de l'interface ». La lecture typée ([`read`]) ne dépend que de serde.
 
 use std::collections::{BTreeMap, HashSet};
@@ -16,7 +15,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::Core;
-use crate::error::{Error, Result, blocking};
+use crate::error::{Error, Result};
 use crate::platform::Canonicalize;
 
 pub const FILE: &str = "local-storage.json";
@@ -25,16 +24,6 @@ const PREFIX: &str = "ideuh.";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Une modification à la fois : chacune relit le fichier avant de le réécrire.
 static CHANGES: Mutex<()> = Mutex::new(());
-
-pub async fn save(core: &Core, entries: BTreeMap<String, String>) -> Result<()> {
-    let base = core.paths.data_dir()?.to_path_buf();
-    blocking(move || write(&base.join(FILE), entries)).await
-}
-
-fn write(path: &Path, mut entries: BTreeMap<String, String>) -> Result<()> {
-    entries.retain(|key, _| key.starts_with(PREFIX));
-    write_atomic(path, &entries)
-}
 
 /// Écriture atomique : fichier temporaire du même dossier, puis renommage.
 fn write_atomic(path: &Path, entries: &impl Serialize) -> Result<()> {
@@ -535,11 +524,10 @@ fn change_session(path: &Path, root: &str, edit: impl FnOnce(&mut Map<String, Va
     })
 }
 
-// Lecture : utilisée par la version native ; dans la version Tauri, seulement par les tests.
+// Lecture typée.
 
 /// Contenu du fichier. Une clé inconnue, ou dont la valeur est illisible, est gardée brute
 /// dans `unknown`. Les clés « par projet » sont indexées par la racine du projet.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Default, PartialEq)]
 pub struct LocalStore {
     pub sessions: BTreeMap<String, Session>,
@@ -789,7 +777,6 @@ pub struct GraphLook {
 }
 
 /// Lit le fichier ; `None` s'il n'existe pas encore.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn read(path: &Path) -> Result<Option<LocalStore>> {
     Ok(read_entries(path)?.map(parse))
 }
@@ -897,6 +884,12 @@ mod tests {
 
     fn entries(list: &[(&str, &str)]) -> BTreeMap<String, String> {
         list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// Fabrique un fichier entier, comme la version Tauri l'écrivait : ses seules clés `ideuh.*`.
+    fn write(path: &Path, mut entries: BTreeMap<String, String>) -> Result<()> {
+        entries.retain(|key, _| key.starts_with(PREFIX));
+        write_atomic(path, &entries)
     }
 
     fn temp_dir() -> PathBuf {

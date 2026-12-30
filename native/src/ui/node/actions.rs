@@ -327,7 +327,7 @@ mod tests {
         );
     }
 
-    // `reject` s'ajoute aux boutons de la version Tauri.
+    // La version Tauri n'avait pas de bouton `reject`.
     #[test]
     fn human_and_approval() {
         assert_eq!(

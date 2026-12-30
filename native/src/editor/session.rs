@@ -1,5 +1,5 @@
-//! Onglets de fichiers retrouvés à la réouverture du projet, dans la même session que la version
-//! Tauri (`ideuh_core::local_store`).
+//! Onglets de fichiers retrouvés à la réouverture du projet, dans la session qu'écrivait aussi la
+//! version Tauri (`ideuh_core::local_store`).
 
 use std::path::PathBuf;
 
@@ -12,7 +12,7 @@ use super::area::EditorView;
 use crate::app::Status;
 
 impl EditorView {
-    /// Racine du projet, telle que la version Tauri la nomme dans ses données.
+    /// Racine du projet, telle que la version Tauri la nommait dans ses données.
     fn root(&self, cx: &App) -> Option<String> {
         let workspace = self.workspace.read(cx);
         let root = workspace.root()?.to_string_lossy().into_owned();

@@ -1,5 +1,4 @@
-//! Presse-papiers riche (fichiers, images) : le module Tauri ne connaît que le texte et le
-//! moteur web ne lit rien sous Linux. On passe par `arboard` (X11 ou Wayland), gardé ouvert
+//! Presse-papiers riche (fichiers, images). On passe par `arboard` (X11 ou Wayland), gardé ouvert
 //! pour toute la vie de l'application : sous X11, c'est le propriétaire du presse-papiers qui
 //! sert les données copiées, il doit survivre à la commande. Les fichiers copiés sous Linux sont
 //! proposés par `linux`, dans les formats des gestionnaires de fichiers.

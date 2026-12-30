@@ -685,7 +685,7 @@ Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIM
 
 ## AppImage (Linux)
 
-`packaging/linux/build-appimage.sh` construit `IDEuh-{version}-x86_64.AppImage`, :
+`packaging/linux/build-appimage.sh` construit `IDEuh-{version}-x86_64.AppImage` :
 
 ```sh
 native/packaging/linux/build-appimage.sh                      # construit en release puis emballe

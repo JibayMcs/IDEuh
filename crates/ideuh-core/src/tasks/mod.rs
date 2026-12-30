@@ -1117,7 +1117,7 @@ mod db_tests {
             );
         }
         // Seul test qui déclare une langue d'interface : elle est commune au processus. Sans elle,
-        // le texte que la version Tauri reconnaît ; avec elle, `app.newerDatabase`.
+        // le texte d'origine ; avec elle, `app.newerDatabase`.
         let [error, _] = errors;
         assert!(
             error

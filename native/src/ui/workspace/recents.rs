@@ -1,5 +1,5 @@
 //! Derniers fichiers ouverts d'un projet, proposés par Ctrl+P sans saisie. Gardés dans sa session
-//! (`recentFiles`), que la version Tauri partage.
+//! (`recentFiles`), sous la clé de la version Tauri.
 
 use std::path::{Path, PathBuf};
 
