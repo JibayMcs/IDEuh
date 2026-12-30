@@ -24,7 +24,7 @@ use ideuh_core::core::CoreEvent;
 use self::fit::{Part, Widths, given_up};
 use super::commands::{Shortcuts, run};
 use super::conversations::usage::Meters;
-use super::i18n::{lang, t, t_with};
+use super::i18n::{lang, t, t_count, t_with};
 use super::icons::IconName;
 use super::lsp::{self, Health};
 use super::status::system::{ShowNode, SystemView};
@@ -133,8 +133,14 @@ fn problems(known: &Known, cx: &App) -> impl IntoElement + use<> {
         _ => t_with(
             "native.status.problems",
             &[
-                ("errors", &counts.errors.to_string()),
-                ("warnings", &counts.warnings.to_string()),
+                (
+                    "errors",
+                    &t_count("native.status.errors", counts.errors as i64, &[]),
+                ),
+                (
+                    "warnings",
+                    &t_count("native.status.warnings", counts.warnings as i64, &[]),
+                ),
             ],
         ),
     };

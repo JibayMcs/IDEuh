@@ -9,6 +9,7 @@ pub mod roles;
 use std::rc::Rc;
 
 use gpui::{App, WindowAppearance, px};
+use gpui_component::highlighter::HighlightTheme;
 use gpui_component::{Theme, ThemeConfig, ThemeMode};
 use ideuh_core::settings::{Appearance, Theme as ThemeSetting};
 use serde_json::json;
@@ -224,14 +225,28 @@ fn config(mode: ThemeMode) -> ThemeConfig {
     } else {
         "IDEuh clair"
     };
-    serde_json::from_value(json!({
+    let mut config: ThemeConfig = serde_json::from_value(json!({
         "name": name,
         "mode": mode.name(),
         "radius": style::RADIUS_CONTROL,
         "radius.lg": style::RADIUS_CARD,
         "colors": colors,
     }))
-    .expect("thème d'IDEuh")
+    .expect("thème d'IDEuh");
+    // La coloration syntaxique reste celle des composants, mais pas ses surfaces : la gouttière a
+    // le fond du code, et la ligne courante s'en détache à peine.
+    let mut highlight = if mode.is_dark() {
+        HighlightTheme::default_dark()
+    } else {
+        HighlightTheme::default_light()
+    }
+    .style
+    .clone();
+    highlight.editor_background = Some(roles::color(r.base));
+    highlight.editor_gutter_background = Some(roles::color(r.base));
+    highlight.editor_active_line = Some(roles::color(r.line));
+    config.highlight = Some(highlight);
+    config
 }
 
 /// Applique le thème et la taille du texte des réglages à toutes les fenêtres, avec la police à
@@ -329,6 +344,10 @@ mod tests {
                 let theme = Theme::global(cx);
                 let color = |hex| try_parse_color(hex).unwrap();
                 assert_eq!(theme.background, color(roles.base));
+                let code = &theme.highlight_theme.style;
+                assert_eq!(code.editor_background, Some(color(roles.base)));
+                assert_eq!(code.editor_gutter_background, Some(color(roles.base)));
+                assert_eq!(code.editor_active_line, Some(color(roles.line)));
                 assert_eq!(theme.foreground, color(roles.text));
                 assert_eq!(theme.primary, color(roles.action));
                 assert_eq!(theme.tab_bar, color(roles.bar));

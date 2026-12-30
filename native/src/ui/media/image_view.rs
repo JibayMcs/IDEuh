@@ -16,14 +16,13 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use ideuh_core::clipboard;
 use ideuh_core::core::Core;
-use ideuh_core::disk::human;
 use ideuh_core::error::Error;
 use ideuh_core::open;
 
 use super::decode::{self, Picture, Source};
 use super::viewport::{STEP, Viewport};
 use super::{Stamp, open_button, reveal_button, stamp};
-use crate::ui::i18n::t;
+use crate::ui::i18n::{byte_size, t};
 use crate::ui::icons::IconName;
 
 /// Zoom par pixel de molette, comme la version Tauri.
@@ -302,7 +301,7 @@ impl ImageView {
             facts.push(format!("{} × {} px", picture.size.0, picture.size.1));
         }
         if let Some(stamp) = self.version.as_ref().and_then(|v| v.stamp) {
-            facts.push(human(stamp.bytes));
+            facts.push(byte_size(stamp.bytes));
         }
         let button = |id: &'static str, icon: IconName, hint: &str| {
             let button = Button::new(id).ghost().xsmall().icon(icon);
