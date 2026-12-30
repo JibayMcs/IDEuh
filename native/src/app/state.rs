@@ -29,10 +29,12 @@ use ideuh_core::project::{self, ProjectInfo};
 use ideuh_core::settings::{Settings, settings_path, settings_save_to};
 use ideuh_core::tabs::{self, TabsInfo};
 
+use super::NextLaunch;
 use super::asks::{AutoAccepted, PendingAsk};
 use super::closing::Closing;
 use super::host::{self, Request, Requests, ViewRequest};
 use super::layout::LayoutFile;
+use super::updates::Updates;
 use crate::ui::i18n::t;
 
 /// L'état de l'application, retrouvé par [`super::state`].
@@ -59,6 +61,10 @@ pub struct AppState {
     settings_file: Option<PathBuf>,
     /// Disposition des panneaux (voir [`super::layout`]).
     pub(super) layout: LayoutFile,
+    /// Mises à jour (voir [`super::updates`]).
+    pub(super) updates: Updates,
+    /// Ce qui sera lancé une fois l'application fermée.
+    pub(super) next: NextLaunch,
     /// Lecture du canal : s'arrête avec l'état.
     _requests: Task<()>,
 }
@@ -147,6 +153,8 @@ impl AppState {
                 asks: Vec::new(),
                 closing: None,
                 close_ticket: 0,
+                updates: Updates::default(),
+                next: NextLaunch::default(),
                 _requests: reading,
             }
         });
@@ -407,7 +415,7 @@ impl<T: Send + 'static> Running<T> {
 }
 
 /// Un travail qui panique est un échec comme un autre.
-fn flatten<T, E: std::fmt::Display>(
+pub(super) fn flatten<T, E: std::fmt::Display>(
     joined: std::result::Result<Result<T>, E>,
 ) -> std::result::Result<T, SharedString> {
     match joined {

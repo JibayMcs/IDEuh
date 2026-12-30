@@ -25,8 +25,17 @@ pub const POLL: Duration = Duration::from_millis(500);
 pub enum CloseTarget {
     /// La fenêtre, donc l'application.
     Application,
+    /// L'application, relancée ensuite dans la version installée (voir [`super::updates`]).
+    Restart,
     /// Un onglet de projet.
     Tab(WorkspaceId),
+}
+
+impl CloseTarget {
+    /// Toute l'application se ferme, et non un onglet.
+    pub fn is_application(&self) -> bool {
+        matches!(self, Self::Application | Self::Restart)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,7 +54,7 @@ pub struct Closing {
     pub target: CloseTarget,
     /// Projets où quelque chose tourne.
     pub projects: Vec<ProjectActivity>,
-    /// Pour un onglet : ce qui tourne dans ses terminaux et s'arrêtera avec lui.
+    /// Pour un onglet ou un redémarrage : ce qui tourne dans les terminaux et s'arrêtera avec.
     pub terminals: Vec<String>,
     pub phase: ClosePhase,
     /// Échec de la dernière mise en pause.
@@ -71,7 +80,7 @@ pub fn decide(
 /// Les projets visés par la fermeture où quelque chose tourne.
 fn busy_projects(core: &Core, target: &CloseTarget) -> Vec<ProjectActivity> {
     match target {
-        CloseTarget::Application => activity::running(core),
+        CloseTarget::Application | CloseTarget::Restart => activity::running(core),
         CloseTarget::Tab(id) => tabs::root_of(core, id)
             .map(|root| activity::of_project(&root))
             .filter(|project| !project.is_idle())
@@ -108,27 +117,32 @@ fn examine(core: &Core, target: &CloseTarget, unsaved: &[PathBuf]) -> Verdict {
             return Verdict::Abandoned;
         }
     }
-    let terminals = match target {
+    let busy_in = |id: &WorkspaceId| {
+        let names = core.pty.busy(id).into_iter();
+        names.map(|name| core.assistants.session_label(&name).unwrap_or(name))
+    };
+    let terminals: Vec<String> = match target {
         CloseTarget::Application => Vec::new(),
-        CloseTarget::Tab(id) => core
-            .pty
-            .busy(id)
-            .into_iter()
-            .map(|name| {
-                let session = core.assistants.session_label(&name);
-                session.unwrap_or(name)
-            })
-            .collect(),
+        // Quitter est un geste de l'utilisateur ; un redémarrage dit ce qu'il va couper.
+        CloseTarget::Restart => {
+            let tabs = tabs::loaded_labels(core);
+            tabs.iter().flat_map(busy_in).collect()
+        }
+        CloseTarget::Tab(id) => busy_in(id).collect(),
     };
     let projects = busy_projects(core, target);
     if let Some(closing) = decide(target.clone(), projects, terminals.clone()) {
         return Verdict::Refused(closing);
     }
+    let (title, accept) = match target {
+        CloseTarget::Restart => (t("native.update.restartBusy"), t("native.update.restart")),
+        _ => (t("native.tab.close_busy"), t("native.tab.close")),
+    };
     let agreed = terminals.is_empty()
         || core.host.confirm(Confirm {
-            title: t("native.tab.close_busy").into(),
+            title: title.into(),
             message: terminals.join("\n"),
-            accept: t("native.tab.close").into(),
+            accept: accept.into(),
             cancel: t("common.actions.cancel").into(),
         });
     if agreed {
@@ -175,7 +189,7 @@ impl AppState {
     fn unsaved(&self, target: &CloseTarget, cx: &Context<Self>) -> Vec<PathBuf> {
         let concerned = self.workspaces().map(|workspace| workspace.read(cx));
         let concerned = concerned.filter(|workspace| match target {
-            CloseTarget::Application => true,
+            CloseTarget::Application | CloseTarget::Restart => true,
             CloseTarget::Tab(id) => workspace.id() == id,
         });
         let mut files: Vec<PathBuf> = concerned.flat_map(|w| w.unsaved().to_vec()).collect();
@@ -307,20 +321,26 @@ impl AppState {
         self.cancel_close(cx);
         // La fenêtre va disparaître : les réglages se ferment d'abord, ce qui enregistre la saisie
         // en cours.
-        if target == CloseTarget::Application {
+        if target.is_application() {
             self.show_settings(false, cx);
         }
         match target {
             // Les programmes débogués et le Planner s'arrêtent d'abord, fenêtre encore ouverte : la retirer
             // ferme l'application, qui tue les adaptateurs.
-            CloseTarget::Application => self
+            CloseTarget::Application | CloseTarget::Restart => self
                 .background(cx, |core| {
                     core.projects.run_before_close(None);
                     Ok(())
                 })
-                .on_done(cx, |this, (), cx| this.remove_window(cx)),
+                .on_done(cx, move |this, (), cx| {
+                    if target == CloseTarget::Restart {
+                        this.arm_restart();
+                    }
+                    this.remove_window(cx)
+                }),
             // `tabs::close` fait de même pour ce qui tourne dans l'onglet.
-            CloseTarget::Tab(id) => {
+            CloseTarget::Tab(ref id) => {
+                let id = id.clone();
                 self.background(cx, move |core| tabs::close(core, &id))
                     .on_done(cx, |_, _, _| {});
             }
