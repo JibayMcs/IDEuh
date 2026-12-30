@@ -269,7 +269,11 @@ impl GraphView {
         let reading = executor::spawn(async move {
             let planned = graph_get(&core, &root, id).await?;
             let kept = match kept.flatten() {
-                Some(files) => executor::spawn_blocking(move || files.read()).await.ok(),
+                Some(files) => {
+                    let created_at = planned.graph.created_at;
+                    let reading = executor::spawn_blocking(move || files.read(created_at));
+                    reading.await.ok()
+                }
                 None => None,
             };
             Ok((planned, kept))

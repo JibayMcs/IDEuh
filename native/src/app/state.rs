@@ -145,7 +145,7 @@ impl AppState {
                 settings_open: false,
                 edits: save_edits(core.clone()),
                 settings_file: settings_path().ok(),
-                layout: LayoutFile::of_user(),
+                layout: LayoutFile::of_user(&core),
                 tabs: tabs::list(&core),
                 core,
                 workspaces: HashMap::new(),

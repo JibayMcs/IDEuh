@@ -19,6 +19,7 @@ mod paint;
 mod panel;
 mod revision;
 mod scene;
+mod session;
 mod settings;
 pub mod state;
 #[cfg(test)]
@@ -27,6 +28,8 @@ mod stats;
 mod sync;
 pub mod tabs;
 mod view;
+#[cfg(all(test, unix))]
+pub(super) use view::view_file;
 #[cfg(test)]
 mod view_tests;
 mod waiting;

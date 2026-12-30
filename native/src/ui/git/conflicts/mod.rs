@@ -161,6 +161,11 @@ impl ConflictsPage {
         this
     }
 
+    /// Fichier affiché.
+    pub fn path(&self) -> Option<&str> {
+        self.shown.as_ref().map(|shown| shown.path.as_str())
+    }
+
     /// Une résolution est commencée et pas encore marquée, dans le dossier affiché ou un autre :
     /// fermer la page la laisserait en plan.
     pub fn in_progress(&self, cx: &App) -> bool {

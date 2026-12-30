@@ -115,6 +115,13 @@ impl Tree {
         &self.rows
     }
 
+    /// Dossiers dépliés, racine comprise, dans l'ordre alphabétique.
+    pub fn expanded(&self) -> Vec<String> {
+        let mut dirs: Vec<String> = self.expanded.iter().cloned().collect();
+        dirs.sort();
+        dirs
+    }
+
     pub fn is_expanded(&self, dir: &str) -> bool {
         self.expanded.contains(dir)
     }
@@ -284,6 +291,23 @@ impl Tree {
             return Vec::new();
         }
         let reads = self.read(vec![dir.to_string()]);
+        self.rebuild();
+        reads
+    }
+
+    /// Redéplie les dossiers d'une session précédente. Seuls ceux qui sont affichés sont lus ; les
+    /// autres le seront à la lecture de leur parent.
+    pub fn restore(&mut self, dirs: Vec<String>) -> Reads {
+        let inside = |dir: &String| is_under(dir, &self.root);
+        let dirs: Vec<String> = dirs.into_iter().filter(inside).collect();
+        self.expanded.extend(dirs.iter().cloned());
+        let (listings, reading) = (&self.listings, &self.reading);
+        let shown = |dir: &String| {
+            listings.contains_key(parent(dir))
+                && !listings.contains_key(dir)
+                && !reading.contains_key(dir)
+        };
+        let reads = self.read(dirs.into_iter().filter(shown).collect());
         self.rebuild();
         reads
     }

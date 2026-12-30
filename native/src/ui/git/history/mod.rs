@@ -10,7 +10,7 @@
 mod actions;
 mod blame;
 mod graph;
-mod page;
+pub mod page;
 mod refs;
 mod render;
 #[cfg(test)]

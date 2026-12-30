@@ -18,6 +18,7 @@ use ideuh_core::core::{CoreEvent, ProjectEvent};
 
 use super::GraphView;
 use super::pages::{ClosePage, OpenPage, Page, PageShown, RenamePage};
+use super::session::Session;
 use crate::app::Workspace;
 use crate::editor::{EditorView, Requested};
 use crate::ui::git::Question;
@@ -78,6 +79,12 @@ impl Shown {
     }
 }
 
+/// Onglet d'une session précédente, prêt à rouvrir.
+pub(super) enum Reopened {
+    Graph(i64),
+    Page(OpenPage),
+}
+
 /// Contenu du volet central : l'éditeur, puis un onglet par graphe et par page ouverts.
 pub struct CenterTabs {
     workspace: Entity<Workspace>,
@@ -100,6 +107,10 @@ pub struct CenterTabs {
     zoomed: bool,
     /// L'éditeur avait un fichier ouvert à son dernier changement.
     had_files: bool,
+    /// Un onglet a été demandé : la session retrouvée ne change plus ce qui est affiché.
+    asked: bool,
+    /// Onglets gardés d'une session à l'autre.
+    pub(super) session: Session,
     _subscriptions: [Subscription; 6],
 }
 
@@ -144,6 +155,7 @@ impl CenterTabs {
             // Un fichier demandé, même déjà ouvert, ramène à l'éditeur.
             cx.subscribe(&editor, |this, _, _: &Requested, cx| {
                 this.shown = Shown::Editor;
+                this.asked = true;
                 cx.notify();
             }),
             // Ses onglets sont dessinés ici.
@@ -196,6 +208,8 @@ impl CenterTabs {
             focus: cx.focus_handle(),
             zoomed: false,
             had_files: false,
+            asked: false,
+            session: Session::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -251,6 +265,11 @@ impl CenterTabs {
         self.page().map(|page| page.key.as_str())
     }
 
+    #[cfg(all(test, unix))]
+    pub fn page_keys(&self) -> Vec<String> {
+        self.pages.iter().map(|page| page.key.clone()).collect()
+    }
+
     /// Titre de l'onglet de la page affichée.
     #[cfg(test)]
     pub fn active_title(&self) -> Option<SharedString> {
@@ -276,17 +295,20 @@ impl CenterTabs {
     /// Affiche une page, dans son onglet si elle est déjà ouverte.
     fn open_page(&mut self, request: &OpenPage, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.pages.iter().position(|page| page.key == request.key);
-        let index = match open {
-            Some(index) => {
-                (request.again)(&self.pages[index].view, window, cx);
-                index
-            }
-            None => {
-                self.pages.push(Page::build(request, window, cx));
-                self.pages.len() - 1
-            }
-        };
+        if let Some(index) = open {
+            (request.again)(&self.pages[index].view, window, cx);
+        }
+        let index = self.page_tab(request, window, cx);
         self.show(Shown::Page(index), window, cx);
+    }
+
+    /// Place d'une page, ouverte sans être affichée si elle ne l'est pas déjà.
+    fn page_tab(&mut self, page: &OpenPage, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let open = self.pages.iter().position(|open| open.key == page.key);
+        open.unwrap_or_else(|| {
+            self.pages.push(Page::build(page, window, cx));
+            self.pages.len() - 1
+        })
     }
 
     /// Ferme la page et revient au nœud d'où elle a été ouverte, tel qu'il a été laissé.
@@ -304,8 +326,14 @@ impl CenterTabs {
 
     /// Affiche un graphe, dans son onglet s'il est déjà ouvert.
     pub fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.graph_tab(id, window, cx);
+        self.show(Shown::Graph(index), window, cx);
+    }
+
+    /// Place d'un graphe, ouvert sans être affiché s'il ne l'est pas déjà.
+    fn graph_tab(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let known = |graph: &Opened| graph.view.read(cx).id() == id;
-        let index = match self.graphs.iter().position(known) {
+        match self.graphs.iter().position(known) {
             Some(index) => index,
             None => {
                 let opened = match self.kept.iter().position(known) {
@@ -323,8 +351,52 @@ impl CenterTabs {
                 self.graphs.push(opened);
                 self.graphs.len() - 1
             }
+        }
+    }
+
+    /// Rouvre un onglet de la session d'avant, sans prendre le focus. `active` : c'était celui
+    /// affiché ; il le redevient, sauf si l'utilisateur a demandé autre chose depuis.
+    pub(super) fn reopen(
+        &mut self,
+        tab: Reopened,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (shown, view) = match tab {
+            Reopened::Graph(id) => {
+                let index = self.graph_tab(id, window, cx);
+                (Shown::Graph(index), self.graphs[index].view.entity_id())
+            }
+            Reopened::Page(page) => {
+                let index = self.page_tab(&page, window, cx);
+                (Shown::Page(index), self.pages[index].view.entity_id())
+            }
         };
-        self.show(Shown::Graph(index), window, cx);
+        if active && !self.asked {
+            self.shown = shown;
+            self.seen.push(view);
+        }
+        cx.notify();
+    }
+
+    /// Graphes, puis pages, avec la place de l'onglet affiché ; `None` : l'éditeur.
+    pub(super) fn opened(&self) -> (Vec<&Entity<GraphView>>, &[Page], Option<usize>) {
+        let graphs: Vec<_> = self.graphs.iter().map(|graph| &graph.view).collect();
+        let shown = match self.shown {
+            Shown::Editor => None,
+            Shown::Graph(index) => Some(index),
+            Shown::Page(index) => Some(graphs.len() + index),
+        };
+        (graphs, &self.pages, shown)
+    }
+
+    pub(super) fn workspace(&self) -> &Entity<Workspace> {
+        &self.workspace
+    }
+
+    pub(super) fn editor(&self) -> &Entity<EditorView> {
+        &self.editor
     }
 
     /// Affiche un graphe tout juste créé, prêt à être modifié.
@@ -456,6 +528,7 @@ impl CenterTabs {
 
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        self.asked = true;
         let seen = match (self.active(), self.page()) {
             (Some(graph), _) => Some(graph.entity_id()),
             (_, Some(page)) => Some(page.view.entity_id()),

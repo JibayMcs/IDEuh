@@ -28,6 +28,8 @@ use crate::ui::i18n::{lang, t, t_count};
 use crate::ui::icons::IconName;
 use crate::ui::style::{SPACE_LG, SPACE_SM, SPACE_XS};
 
+/// Clé de l'onglet Historique, un par projet.
+pub const KEY: &str = "historique";
 /// Lignes de la liste montrées à l'ouverture ; la séparation se déplace ensuite.
 const ROWS: f32 = 8.;
 /// Largeur de la liste des fichiers d'un commit.
@@ -75,6 +77,22 @@ impl Render for HistoryPage {
     }
 }
 
+/// L'onglet des commits.
+pub fn tab(history: Entity<HistoryView>) -> OpenPage {
+    OpenPage {
+        key: KEY.into(),
+        title: t("common.views.history"),
+        icon: IconName::Clock,
+        build: Rc::new(move |_, cx| {
+            let history = history.clone();
+            let view = cx.new(|cx| HistoryPage::new(history, cx));
+            let focus = view.focus_handle(cx);
+            (view.into(), focus)
+        }),
+        again: Rc::new(|_, _, _| {}),
+    }
+}
+
 impl HistoryView {
     /// L'utilisateur a demandé l'historique : ses commits sont montrés, sauf hors d'un dépôt.
     pub fn show_commits(&mut self, cx: &mut Context<Self>) {
@@ -86,19 +104,7 @@ impl HistoryView {
 
     /// Montre l'onglet des commits.
     pub(super) fn open_page(&mut self, cx: &mut Context<Self>) {
-        let history = cx.entity();
-        let page = OpenPage {
-            key: "historique".into(),
-            title: t("common.views.history"),
-            icon: IconName::Clock,
-            build: Rc::new(move |_, cx| {
-                let history = history.clone();
-                let view = cx.new(|cx| HistoryPage::new(history, cx));
-                let focus = view.focus_handle(cx);
-                (view.into(), focus)
-            }),
-            again: Rc::new(|_, _, _| {}),
-        };
+        let page = tab(cx.entity());
         let workspace = self.git.read(cx).workspace().clone();
         workspace.update(cx, |_, cx| cx.emit(page));
     }
