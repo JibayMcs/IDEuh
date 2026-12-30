@@ -1,6 +1,6 @@
 [package]
 name = "ideuh-core"
-version = "0.4.37"
+version = "1.0.0"
 description = "Cœur d'IDEuh, sans Tauri : toute la logique, derrière les traits Host et EventSink"
 authors = ["JibayMcs"]
 edition = "2024"

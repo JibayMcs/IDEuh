@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "ideuh-core"
-version = "0.4.37"
+version = "1.0.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
