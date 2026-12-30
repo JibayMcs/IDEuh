@@ -1,5 +1,5 @@
 //! Onglets du centre retrouvés à la réouverture du projet : graphes, diffs, conflits et historique,
-//! dans la même session que la version Tauri (`ideuh_core::local_store`). Les pages web n'ont pas
+//! dans la session qu'écrivait aussi la version Tauri (`ideuh_core::local_store`). Les pages web n'ont pas
 //! d'onglet ici : elles restent dans la session, comme tout ce qui n'est pas reconnu.
 //!
 //! Rouvrir un graphe ne fait que le lire : aucun agent ne repart.

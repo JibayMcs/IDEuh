@@ -1,8 +1,9 @@
-node_modules
-dist
 /target
-/src-tauri/gen/schemas
+/native/target
 .idea/
 graphify-out/
 docs/
-/native/target
+# Restes possibles de l'ancienne application dans une copie de travail existante.
+node_modules
+dist
+/src-tauri/

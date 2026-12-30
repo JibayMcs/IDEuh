@@ -54,6 +54,14 @@ pub enum UpdatePhase {
     },
 }
 
+/// La recherche compare à la version en cours, pas à celle qui est installée et attend.
+fn offered(phase: &UpdatePhase, info: UpdateInfo) -> Option<UpdateInfo> {
+    match phase {
+        UpdatePhase::Ready { version } if !updater::newer_version(&info.version, version) => None,
+        _ => Some(info),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Updates {
     /// Partagé avec la recherche de fond du cœur.
@@ -81,14 +89,10 @@ impl AppState {
         updater::available(self.core())
     }
 
-    /// Mise à jour à proposer. Celle qui est déjà installée n'en est plus une, même si une recherche
-    /// la retrouve avant le redémarrage.
+    /// Mise à jour à proposer. Si une version attend le redémarrage, seule une plus récente qu'elle
+    /// en est une.
     pub fn update_found(&self) -> Option<UpdateInfo> {
-        let info = updater::status(&self.updates.found)?;
-        match &self.updates.phase {
-            UpdatePhase::Ready { version } if updater::same_version(version, &info.version) => None,
-            _ => Some(info),
-        }
+        offered(&self.updates.phase, updater::status(&self.updates.found)?)
     }
 
     pub fn update_phase(&self) -> &UpdatePhase {
@@ -208,13 +212,36 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    /// `npm run release` change la version de l'application : la version native doit suivre, sinon
-    /// elle se verrait proposer sa propre version, ou jamais la suivante.
+    /// `scripts/release.sh` change la version de l'application : la version native doit suivre,
+    /// sinon elle se verrait proposer sa propre version, ou jamais la suivante.
     #[test]
     fn the_version_is_the_one_of_the_application() {
-        let tauri: Value =
-            serde_json::from_str(include_str!("../../../src-tauri/tauri.conf.json")).unwrap();
-        assert_eq!(tauri["version"], config().current_version.as_str());
+        let version = config().current_version;
+        let line = format!("version = \"{version}\"");
+        let core = include_str!("../../../crates/ideuh-core/Cargo.toml");
+        assert!(core.lines().any(|l| l == line), "cœur : {line} attendu");
+    }
+
+    #[test]
+    fn only_a_newer_version_than_the_pending_one_is_offered() {
+        let ready = UpdatePhase::Ready {
+            version: "1.2.0".into(),
+        };
+        let found = |phase: &UpdatePhase, version: &str| {
+            let info = UpdateInfo {
+                version: version.into(),
+                current: "1.0.0".into(),
+                notes: String::new(),
+                date: None,
+            };
+            offered(phase, info).is_some()
+        };
+        for version in ["1.1.9", "1.2.0", "v1.2.0", "1.2.0-rc.1", "illisible"] {
+            assert!(!found(&ready, version), "{version}");
+        }
+        assert!(found(&ready, "1.2.1"));
+        assert!(found(&ready, "v1.10.0"));
+        assert!(found(&UpdatePhase::Idle, "1.1.9"));
     }
 
     /// Vecteurs signés par une clé de test (la clé de production n'est pas disponible ici) pour le
@@ -254,5 +281,20 @@ mod tests {
             serde_json::json!(config.endpoints)
         );
         assert_eq!(contract["cle_publique"]["base64"], config.pubkey.as_str());
+    }
+
+    /// Le cœur lance l'installateur avec `/P` (mode passif, voir ses tests) : le script NSIS de la
+    /// version native doit le comprendre.
+    #[test]
+    fn the_windows_installer_understands_the_mode_of_the_contract() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../crates/ideuh-core/tests/contracts/updater.json"
+        ))
+        .unwrap();
+        assert_eq!(contract["installation_windows"], "passive");
+        let script = include_str!("../../packaging/windows/installer.nsi");
+        for option in ["\"/P\"", "\"/UPDATE\"", "\"/R\""] {
+            assert!(script.contains(option), "installer.nsi ignore {option}");
+        }
     }
 }

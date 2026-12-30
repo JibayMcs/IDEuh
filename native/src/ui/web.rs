@@ -18,7 +18,7 @@ use crate::app;
 const AFTER_HOST: [char; 4] = [':', '/', '?', '#'];
 
 /// Adresse http(s) à ouvrir, ou `None` si la saisie n'en est pas une. Sans schéma, https est
-/// supposé (http pour la machine locale). Équivalent de `normalizeWebUrl` (`src/lib/webUrl.ts`).
+/// supposé (http pour la machine locale).
 fn normalize(typed: &str) -> Option<String> {
     let text = typed.trim();
     if text.is_empty() || text.contains(char::is_whitespace) {
@@ -159,7 +159,6 @@ impl Render for Prompt {
 mod tests {
     use super::*;
 
-    /// Cas de `src/lib/webUrl.test.ts`.
     #[test]
     fn addresses_are_completed_or_refused() {
         for (typed, url) in [

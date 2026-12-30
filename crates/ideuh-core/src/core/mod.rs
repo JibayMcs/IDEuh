@@ -9,8 +9,8 @@
 //! - [`executor`] : les travaux bloquants et asynchrones ;
 //! - [`Core`] : le contexte qui regroupe tout cela et l'état partagé.
 //!
-//! L'implémentation pour Tauri est dans `src-tauri/src/adapter.rs`, celle pour gpui dans
-//! `native/src/app/host.rs`. Conventions : `README.md`.
+//! L'implémentation de l'application (gpui) est dans `native/src/app/host.rs`. Conventions :
+//! `README.md`.
 
 mod context;
 mod event;
@@ -27,7 +27,7 @@ mod workspace;
 mod boundary;
 
 pub use context::{Core, CoreParts, Shared};
-pub use event::{CoreEvent, EventSink, ProjectEvent, Scope, UpdateInfo, WebPageChange};
+pub use event::{CoreEvent, EventSink, ProjectEvent, Scope, UpdateInfo};
 pub use host::{Confirm, Host, SaveFile, Views};
 pub use paths::{APP_ID, AppPaths};
 pub use stream::{Closed, Sink, StreamSink, UpdateProgress};

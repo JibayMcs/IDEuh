@@ -1,5 +1,4 @@
-//! Édition des configurations enregistrées (`.ideuh/run.toml`), comme `RunConfigsDialog` de
-//! `RunToolbar.tsx` : ajouter, modifier, supprimer, copier un programme détecté. Rien n'est écrit
+//! Édition des configurations enregistrées (`.ideuh/run.toml`) : ajouter, modifier, supprimer, copier un programme détecté. Rien n'est écrit
 //! avant « Enregistrer ».
 
 use std::collections::BTreeMap;

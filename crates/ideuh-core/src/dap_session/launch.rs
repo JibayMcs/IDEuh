@@ -1,5 +1,5 @@
 //! Débogage d'une configuration d'exécution : adaptateur à utiliser, et arguments de la requête
-//! `launch`. Fonctions pures, portées de `src/lib/debug/launch.ts`.
+//! `launch`. Fonctions pures.
 
 use serde_json::{Value, json};
 

@@ -1,6 +1,6 @@
 //! Tampons des fichiers ouverts, partagés entre l'onglet du fichier et le côté « modifié » du
 //! diff : modifié ou non, version connue du disque, rechargement ou conflit quand le fichier
-//! change sur le disque. Porté de `src/lib/documents.ts`.
+//! change sur le disque.
 //!
 //! Rien ici ne lit ni n'écrit. L'interface passe par [`crate::fs::read_file`] et
 //! [`crate::fs::write_file`], et rend compte :
@@ -256,6 +256,7 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
     }
 
     /// Fichiers dont le tampon est ouvert : ceux à relire quand le disque change.
+    #[cfg(test)]
     pub fn open_paths(&self) -> impl Iterator<Item = &str> {
         self.0
             .iter()

@@ -1,7 +1,6 @@
 //! Débogueur : sessions DAP (Debug Adapter Protocol) avec les adaptateurs de la boîte à
 //! outils. Ce module transporte les messages (encadrés par `Content-Length`, comme LSP) ; le
-//! protocole est mené par l'interface Solid (src/lib/debug/) ou, pour l'interface native, par
-//! [`crate::dap_session`].
+//! protocole est mené par [`crate::dap_session`].
 //!
 //! - CodeLLDB (Rust, C, C++) : processus dialoguant sur stdin / stdout.
 //! - js-debug (JavaScript / TypeScript) : serveur TCP local ; chaque session enfant
@@ -429,12 +428,6 @@ pub fn debug_find_program(core: &Core, root: &str, cwd: &str, name: &str) -> Res
     found
         .map(|p| p.slash())
         .ok_or_else(|| Error::msg(format!("{name} introuvable (ni dans le PATH ni dans ~/.local/bin)")))
-}
-
-/// Fichiers sources de la pile d'appels présents sur le disque (ceux d'une bibliothèque
-/// compilée ailleurs, comme le glue C# de Godot, n'y sont pas).
-pub fn debug_paths_exist(paths: Vec<String>) -> Vec<bool> {
-    paths.iter().map(|p| Path::new(p).is_file()).collect()
 }
 
 #[cfg(test)]

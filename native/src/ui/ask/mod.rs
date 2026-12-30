@@ -1,7 +1,6 @@
 //! Boîte d'une question du cœur, par-dessus toute la fenêtre : demande de Claude par le MCP
 //! (lancer un graphe, fusionner un run, nettoyer le disque) ou modifications locales à mettre de
 //! côté avant une fusion. Il faut choisir un bouton ; sans réponse, le cœur la referme.
-//! Textes et boutons comme `src/lib/mcpAsk.ts`.
 
 use std::time::{Duration, Instant};
 

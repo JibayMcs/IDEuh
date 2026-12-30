@@ -1,5 +1,4 @@
 //! Correction d'un nœud arrêté : choix par point de relecture, puis demande envoyée au cœur.
-//! Comme `src/lib/nodeFix.ts`.
 
 use ideuh_core::reviewer::Severity;
 use ideuh_core::scheduler::FixRequest;

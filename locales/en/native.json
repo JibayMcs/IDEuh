@@ -243,7 +243,7 @@
     "installHint": "The signature is checked before the application is replaced. Restarting closes terminals and sessions; if they are busy, IDEuh asks first.",
     "noNotes": "No notes for this version.",
     "restart": "Restart",
-    "restartBusy": "Restarting IDEuh stops what is still running in the terminals",
+    "restartBusy": "Restarting IDEuh stops what is still running in the terminals and the debugger",
     "terminal": "Stopped by the restart: {name}"
   },
   "workspace": {
@@ -288,6 +288,9 @@
   "close": {
     "quit": "Quit IDEuh",
     "back": "Back",
+    "debugging": "Debug session: {name}",
+    "quit_busy": "Quitting IDEuh stops what is still running",
+    "quit_stops": "Stopped by quitting: {name}",
     "confirm_force": "Force close",
     "force": "Force...",
     "force_app": "Running agents and checks will be interrupted, and any planning stopped without a graph; an integration or a merge cut off midway can leave the repository to repair.",
@@ -414,8 +417,6 @@
     "review": "To review",
     "reviewFiles_one": "{count} file",
     "reviewFiles_other": "{count} files",
-    "reviewLines": "Lines",
-    "reviewBranch": "Branch",
     "back": "Back to the node",
     "backHint": "Close this diff and go back to the node (Escape)",
     "more": "Other decisions",

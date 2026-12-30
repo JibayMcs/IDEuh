@@ -1,6 +1,6 @@
 //! Tracé des liens entre cartes, et fichiers partagés entre les nœuds : deux nœuds dont les verrous
 //! se recouvrent (l'un au moins en exclusif) ne tournent jamais en même temps, même sans
-//! dépendance. Comme `src/lib/fileLinks.ts`, avec la règle de recouvrement de l'ordonnanceur.
+//! dépendance. Avec la règle de recouvrement de l'ordonnanceur.
 
 use ideuh_core::graph_model::layout::{Dir, NODE_H};
 use ideuh_core::orchestrator::{GraphNode, Lock, LockMode};
@@ -276,7 +276,7 @@ mod tests {
         }
     }
 
-    /// Le cas de `fileLinks.test.ts`.
+    /// Nom d'un groupe de fichiers partagés.
     #[test]
     fn nodes_with_conflicting_locks_are_linked_unless_they_follow_each_other() {
         use LockMode::{Exclusive, Shared};

@@ -8,7 +8,7 @@
 //! - une clé construite (`format!("git.banner.{operation}")`) : au moins une clé y répond. Le
 //!   retrait d'une seule variante n'est vu que par les tests du code qui la construit.
 //!
-//! Les clés que seule la version Tauri utilise ne sont pas des erreurs.
+//! Une clé de `locales/` que rien n'utilise n'est pas une erreur.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

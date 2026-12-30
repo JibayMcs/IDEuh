@@ -1,5 +1,4 @@
-//! Client LSP du cœur, pour l'interface native (l'interface Solid garde le sien, dans
-//! `src/lib/lsp/`).
+//! Client LSP du cœur.
 //!
 //! - [`manager`] : [`LanguageServers`], un par projet ouvert, choisit le serveur de chaque
 //!   langage, le démarre, le met en veille et le relance ;

@@ -17,7 +17,6 @@ use toml_edit::{DocumentMut, Item, TableLike, Value};
 use crate::assistants::{AssistantId, AssistantRegistry, Declaration};
 use crate::core::{Core, CoreEvent};
 use crate::error::{Error, Result};
-use crate::platform::Slash;
 use crate::watch::Watcher;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -48,7 +47,7 @@ pub struct Appearance {
     pub language: Language,
     /// Coûts (équivalent API) et jetons affichés dans l'interface.
     pub show_costs: bool,
-    /// Ressources de la machine dans la barre de titre.
+    /// Ressources de la machine dans la barre d'état.
     pub show_system: bool,
 }
 
@@ -69,8 +68,8 @@ pub struct Terminal {
     pub font_size: u32,
     /// Vide = `$SHELL`.
     pub shell: String,
-    /// Rendu WebGL de xterm. Nouvelle clé (l'ancienne `webgl`, vraie par défaut, est ignorée) :
-    /// sous WebKitGTK il provoque des à-coups de plusieurs centaines de ms à la frappe.
+    /// Sans effet : rendu des terminaux de la version Tauri (0.4.x). Acceptée et conservée pour
+    /// les fichiers existants.
     pub webgl_renderer: bool,
     pub scrollback: u32,
 }
@@ -660,7 +659,7 @@ pub fn settings_path() -> Result<PathBuf> {
     Ok(dir.join("ideuh").join("settings.toml"))
 }
 
-/// Le TOML utilise des clés snake_case (convention TOML), le frontend du camelCase :
+/// Le TOML utilise des clés snake_case (convention TOML), les structures du camelCase :
 /// on passe par une représentation intermédiaire pour ne pas dupliquer les structures.
 /// Les valeurs hors bornes sont ramenées ; le message de chaque correction est renvoyé.
 fn parse_checked(text: &str) -> Result<(Settings, Vec<String>)> {
@@ -902,7 +901,7 @@ ui_font_size = {ui_font_size}
 language = "{language}"
 # Coûts (équivalent API) et nombres de jetons dans l'interface ; false les masque partout
 show_costs = {show_costs}
-# Processeur et mémoire de la machine dans la barre de titre (et part des nœuds des graphes)
+# Processeur et mémoire de la machine dans la barre d'état (et part des nœuds des graphes)
 show_system = {show_system}
 
 [editor]
@@ -917,8 +916,7 @@ minimap = {minimap}
 font_size = {term_font_size}
 # Shell des terminaux ; vide = $SHELL
 shell = {shell}
-# Rendu WebGL des terminaux : sous WebKitGTK, il fige l'affichage jusqu'à une demi-seconde
-# pendant la frappe ; le rendu par défaut (DOM) reste réactif
+# Sans effet : réglage des terminaux des anciennes versions, conservé tel quel
 webgl_renderer = {webgl}
 scrollback = {scrollback}
 
@@ -1459,48 +1457,6 @@ fn reload(core: &Core, file: &Path) {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SettingsPayload {
-    settings: Settings,
-    path: String,
-}
-
-pub fn settings_get(core: &Core) -> Result<SettingsPayload> {
-    Ok(SettingsPayload {
-        settings: core.settings.get(),
-        path: settings_path()?.slash(),
-    })
-}
-
-/// Polices à chasse fixe installées (`fc-list`), pour le choix de la police de l'éditeur.
-pub async fn monospace_fonts() -> Vec<String> {
-    let out = std::process::Command::new("fc-list")
-        .args([":spacing=mono", "family"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    monospace_families(&out)
-}
-
-/// Une famille par ligne (la première des alias séparés par des virgules), sans les
-/// polices de symboles ; triées, sans doublon.
-fn monospace_families(fc_list: &str) -> Vec<String> {
-    let mut fonts: Vec<String> = fc_list
-        .lines()
-        .filter_map(|l| l.split(',').next())
-        .map(|f| f.trim().replace('\\', ""))
-        .filter(|f| !f.is_empty() && !f.contains("Emoji") && !f.starts_with("MathJax"))
-        .collect();
-    fonts.sort_by_key(|f| f.to_lowercase());
-    fonts.dedup();
-    fonts
-}
-
-pub fn settings_save(core: &Core, settings: Settings) -> Result<()> {
-    settings_save_to(core, &settings_path()?, settings)
-}
-
 /// [`settings_save`] vers un autre fichier que celui de l'utilisateur (essais, tests).
 pub fn settings_save_to(core: &Core, path: &Path, settings: Settings) -> Result<()> {
     let (settings, warnings) = checked(settings);
@@ -1523,28 +1479,8 @@ pub fn settings_save_to(core: &Core, path: &Path, settings: Settings) -> Result<
 // Disposition des panneaux : ~/.config/ideuh/layout.json
 // ---------------------------------------------------------------------------
 
-/// Fichier plutôt que stockage du navigateur : partagé entre version de développement et
-/// version installée, et conservé si le cache de l'application est vidé. Le contenu
-/// appartient au frontend (positions, tailles, panneaux masqués) ; voir [`crate::layout`].
-pub fn layout_load() -> Result<Option<serde_json::Value>> {
-    crate::layout::load(&crate::layout::path()?)
-}
-
-pub fn layout_save(layout: serde_json::Value) -> Result<()> {
-    crate::layout::save(&crate::layout::path()?, &layout)
-}
-
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn monospace_families_from_fc_list() {
-        let out = "Noto Mono\nDejaVu Sans Mono,DejaVu Sans Mono Book\nMathJax_Vector\\-Bold\nNoto Color Emoji\nNoto Mono\nandale Mono\n";
-        assert_eq!(
-            monospace_families(out),
-            ["andale Mono", "DejaVu Sans Mono", "Noto Mono"]
-        );
-    }
 
     use super::*;
 
@@ -1753,7 +1689,7 @@ mod tests {
         assert!(recorder.take_events().is_empty());
         std::fs::write(&path, "[editor]\nfont_size = 18\n").unwrap();
         reload(&core, &path);
-        assert_eq!(settings_get(&core).unwrap().settings.editor.font_size, 18);
+        assert_eq!(core.settings.get().editor.font_size, 18);
         let names: Vec<_> = recorder.take_events().iter().map(CoreEvent::name).collect();
         assert_eq!(names, ["settings:changed"]);
         // Fichier invalide : signalé, les réglages restent.

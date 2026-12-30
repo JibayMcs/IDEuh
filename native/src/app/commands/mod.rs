@@ -1,7 +1,7 @@
 //! Registre des commandes : identifiant, titre traduit, raccourcis par défaut et action.
 //!
-//! Les identifiants et les raccourcis sont ceux de la version Tauri (`src/lib/keymap.ts`), pour
-//! que `[keys]` de `settings.toml` vaille pour les deux versions. Une commande dont l'action n'a
+//! Les identifiants et les raccourcis sont ceux de la version Tauri, pour que
+//! `[keys]` de `settings.toml` d'une installation existante reste valable. Une commande dont l'action n'a
 //! aucun écouteur (fonction pas encore portée, ou sans objet à cet endroit) n'est ni proposée par
 //! la palette ni interceptée au clavier : il suffit d'écouter son action pour la rendre active.
 
@@ -100,7 +100,7 @@ pub static COMMANDS: &[Command] = commands![
     "view.claude", "native.frame.viewConversations", View, ToggleClaude, true, ["Alt+2"];
     "view.terminal", "prefs.keys.cmd.view.terminal", View, ToggleTerminal, true, ["Alt+3", "Alt+F12"];
     "claude.new", "prefs.keys.cmd.claude.new", Claude, NewConversation, true, ["Ctrl+Shift+N"];
-    // Écoutée par l'éditeur, sur un texte affiché. La version Tauri la laisse à Monaco.
+    // Écoutée par l'éditeur, sur un texte affiché. La version Tauri la laissait à Monaco.
     "editor.sendToClaude", "editor.sendToClaude", Claude, SendToClaude, false, ["Ctrl+Alt+K"];
     "claude.sendActiveFile", "palette.cmd.sendActiveFile", Claude, SendActiveFile, false, [];
     "app.preferences", "prefs.keys.cmd.app.preferences", View, OpenSettings, true, ["Ctrl+,"];
@@ -114,10 +114,10 @@ pub static COMMANDS: &[Command] = commands![
     // l'explorateur le sien.
     "refactor.rename", "refactor.renameAction", File, RenameSymbol, false, [];
     "refactor.undo", "refactor.undoCommand", File, UndoRefactor, false, [];
-    // Propre au natif : la version Tauri ne cherche pas dans ses terminaux.
+    // Propre au natif : la version Tauri ne cherchait pas dans ses terminaux.
     "terminal.search", "native.terminal.search", Terminal, SearchTerminal, true, ["Ctrl+Alt+F"];
     "file.save", "prefs.keys.cmd.file.save", File, SaveFile, false, ["Ctrl+S"];
-    // Propres au natif : dans la version Tauri, ceux-là appartiennent à Monaco.
+    // Propres au natif : dans la version Tauri, ceux-là appartenaient à Monaco.
     "editor.goToLine", "native.editor.goToLine", File, GoToLine, false, ["Ctrl+G"];
     "editor.find", "native.editor.find", File, FindInFile, false, ["Ctrl+F"];
     "editor.replace", "native.editor.replace", File, ReplaceInFile, false, ["Ctrl+H"];
@@ -129,7 +129,7 @@ pub static COMMANDS: &[Command] = commands![
     "tab.close", "prefs.keys.cmd.tab.close", File, CloseTab, false, ["Ctrl+W"];
     "project.open", "prefs.keys.cmd.project.open", File, OpenFolder, false, ["Ctrl+O"];
     "orchestrator.open", "prefs.keys.cmd.orchestrator.open", Claude, Orchestrate, false, ["Ctrl+Shift+O"];
-    // La version Tauri ouvre la page dans IDEuh ; ici, dans le navigateur du système.
+    // La version Tauri ouvrait la page dans IDEuh ; ici, dans le navigateur du système.
     "web.open", "native.web.open", View, OpenUrl, false, [];
     // Débogage, propre au natif : dans la version Tauri, seulement des boutons. F5 lance ou
     // continue ; les autres ne sont écoutées que lorsqu'elles ont un objet (`ui/debug`).
@@ -146,7 +146,7 @@ pub static COMMANDS: &[Command] = commands![
     "run.start", "run.command.start", Debug, RunWithoutDebugging, false, [];
     "run.stop", "run.command.stop", Debug, StopRun, false, [];
     "run.edit", "run.edit", Debug, EditRunConfigs, false, [];
-    // Propre au natif, sans raccourci par défaut : la version Tauri n'en a pas.
+    // Propre au natif, sans raccourci par défaut : la version Tauri n'en avait pas.
     "tab.new", "native.tab.new", File, NewTab, false, [];
     // Écoutées quand il y a plus d'un onglet de projet. Dans un terminal, ces touches sont à son
     // programme (les onglets de Vim).

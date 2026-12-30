@@ -1,6 +1,6 @@
 //! Icône d'un fichier ou d'un dossier selon son nom : les icônes « expUI » de JetBrains (licence
-//! Apache 2.0, `assets/icons/files/NOTICE.md`), et les mêmes correspondances que la version Tauri
-//! (`src/lib/fileIcons.ts`).
+//! Apache 2.0, `assets/icons/files/NOTICE.md`), et leurs correspondances avec les noms de
+//! fichiers.
 
 /// Préfixe des chemins d'icônes pour l'`AssetSource` de l'application.
 const PREFIX: &str = "file-icons/";

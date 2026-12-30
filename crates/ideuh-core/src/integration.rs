@@ -885,11 +885,6 @@ pub fn run_infos(root: &Path) -> Result<Vec<RunInfo>> {
     Ok(out)
 }
 
-pub async fn run_status(core: &Core, root: &str, repo: Option<String>) -> Result<Option<RunInfo>> {
-    let root = guard::check(core, root)?;
-    blocking(move || run_info(&root, &repo.unwrap_or_default())).await
-}
-
 pub async fn run_list(core: &Core, root: &str) -> Result<Vec<RunInfo>> {
     let root = guard::check(core, root)?;
     blocking(move || run_infos(&root)).await

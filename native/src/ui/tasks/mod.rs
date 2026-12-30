@@ -231,7 +231,7 @@ impl TasksView {
         }
     }
 
-    /// Étape d'une tâche : ce que la version Tauri annonce aussi.
+    /// Étape d'une tâche : ce que la version Tauri annonçait aussi.
     fn stepped(&mut self, step: &TaskStep, window: &mut Window, cx: &mut Context<Self>) {
         let title = ("title", step.title.as_str());
         let count = |key: &str, count: usize| {

@@ -461,7 +461,7 @@ fn package_manager(root: &Path) -> &'static str {
     }
 }
 
-/// Crates Rust à la racine ou dans un sous-dossier direct (`src-tauri/`…).
+/// Crates Rust à la racine ou dans un sous-dossier direct (`native/`…).
 fn cargo_dirs(root: &Path) -> Vec<String> {
     if root.join("Cargo.toml").is_file() {
         return vec![String::new()];

@@ -1,6 +1,5 @@
 //! Détails d'une tâche, dépliés sous sa ligne : fichiers modifiés depuis sa base, résultat de
-//! chaque vérification, points de la relecture. Équivalent de
-//! `src/components/tasks/TaskStatus.tsx`.
+//! chaque vérification, points de la relecture.
 
 use std::path::{Path, PathBuf};
 

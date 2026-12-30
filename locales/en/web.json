@@ -1,29 +1,4 @@
 {
-  "title": "Web page",
   "invalidUrl": "Web address refused (only http and https addresses are opened): {url}",
-  "none": "No web page open",
-  "back": "Back",
-  "forward": "Forward",
-  "reload": "Reload",
-  "openExternal": "Open in the system browser",
-  "close": "Close the web page",
-  "panelEmpty": "No web page in this panel.",
-  "prompt": "Web address (https://…)",
-  "openCmd": "Open a web page…",
-  "toggleCmd": "Show / hide the web page",
-  "moveCmd": "Move the web page to…",
-  "move": "Move to…",
-  "placementPrompt": "Where to open {url}?",
-  "movePrompt": "Where to move \"{title}\"?",
-  "placement": {
-    "window": "Global tab",
-    "tab": "Editor tab",
-    "panel": "Side panel"
-  },
-  "placementHint": {
-    "window": "At the top of the window, whatever the project",
-    "tab": "In this project's editor",
-    "panel": "In this project's \"Web page\" panel"
-  },
-  "layerFailed": "This web page cannot be shown in IDEuh: the layer that holds web pages could not be created in the window (GTK). Open it in the system browser."
+  "prompt": "Web address (https://…)"
 }

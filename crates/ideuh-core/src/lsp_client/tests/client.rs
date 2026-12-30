@@ -4,9 +4,7 @@ use super::super::client::{ClientState, LanguageClient, StatusReason};
 use super::super::document::{Document, Documents};
 use super::super::jsonrpc::RpcError;
 use super::super::position::{Encoding, Position, Range, TextEdit, apply_edits};
-use super::super::types::{
-    Command, CompletionKind, FileEdit, HighlightKind, Location, Markup, RenameTarget, Severity, SymbolKind,
-};
+use super::super::types::{CompletionKind, FileEdit, Location, Markup, RenameTarget, Severity};
 use super::super::{CompletionTrigger, FormatOptions, Goto};
 use super::*;
 use crate::core::executor::{block_on, spawn};
@@ -223,7 +221,7 @@ fn completion_converts_every_range() {
 }
 
 #[test]
-fn hover_signature_and_highlights() {
+fn hover_and_signature() {
     let text = "f(\"🦀é\", été);";
     let caps = json!({
         "hoverProvider": true, "signatureHelpProvider": { "triggerCharacters": ["("] },
@@ -261,16 +259,6 @@ fn hover_signature_and_highlights() {
         assert_eq!(&signature.label[labels[1].clone().unwrap()], "b: u8");
         assert_eq!((labels[2].clone(), help.active_parameter), (None, 1));
         assert_eq!(s.client.signature_triggers().0, ["("]);
-
-        s.fake.result(
-            "textDocument/documentHighlight",
-            json!([{ "range": wire(text, 0, "été", enc), "kind": 3 }]),
-        );
-        let found = block_on(s.client.document_highlights(&abs(A), at)).unwrap();
-        assert_eq!(
-            (found[0].range, found[0].kind),
-            (span(text, 0, "été"), HighlightKind::Write)
-        );
     });
 }
 
@@ -297,19 +285,6 @@ fn locations_reach_open_closed_and_unknown_files() {
             origin: Some(span(text, 0, "appel")),
         };
         assert_eq!(found, [definition]);
-
-        s.fake.result(
-            "textDocument/references",
-            json!([
-                { "uri": uri(A), "range": wire(text, 0, "appel", enc) },
-                { "uri": uri("/projet/absent.rs"), "range": wire("ab", 0, "b", enc) },
-            ]),
-        );
-        let found = block_on(s.client.references(&abs(A), at, true)).unwrap();
-        assert_eq!(found[0].range, span(text, 0, "appel"));
-        assert_eq!(found[1].range, span("ab", 0, "b"));
-        let sent = &s.fake.params("textDocument/references")[0];
-        assert_eq!(sent["context"]["includeDeclaration"], true);
 
         // Capacité absente : rien n'est demandé.
         assert!(
@@ -360,42 +335,6 @@ fn answers_refer_to_the_text_of_the_request() {
         Some(span(text, 0, "été"))
     );
     assert_eq!(block_on(format).unwrap(), Err(RpcError::Stale));
-}
-
-#[test]
-fn symbols_of_document_and_project() {
-    let text = "/* 🦀 */ struct Été { x: u8 }";
-    let caps = json!({ "documentSymbolProvider": true, "workspaceSymbolProvider": true });
-    in_both(caps, text, |s, enc| {
-        s.fake.result(
-            "textDocument/documentSymbol",
-            json!([
-                { "name": "Été", "kind": 23, "range": wire(text, 0, "struct Été { x: u8 }", enc),
-                  "selectionRange": wire(text, 0, "Été", enc),
-                  "children": [{ "name": "x", "kind": 8, "range": wire(text, 0, "x: u8", enc),
-                                 "selectionRange": wire(text, 0, "x", enc) }] },
-                { "name": "plat", "kind": 12, "containerName": "Été",
-                  "location": { "uri": uri(A), "range": wire(text, 0, "u8", enc) } },
-            ]),
-        );
-        let found = block_on(s.client.document_symbols(&abs(A))).unwrap();
-        assert_eq!(found[0].selection, span(text, 0, "Été"));
-        assert_eq!(found[0].kind, SymbolKind::Struct);
-        assert_eq!(found[0].children[0].range, span(text, 0, "x: u8"));
-        assert_eq!(found[1].container.as_deref(), Some("Été"));
-        assert_eq!(found[1].selection, span(text, 0, "u8"));
-
-        s.fake.result(
-            "workspace/symbol",
-            json!([
-                { "name": "Été", "kind": 23, "location": { "uri": uri(A), "range": wire(text, 0, "Été", enc) } },
-                { "name": "sans plage", "kind": 5, "location": { "uri": uri(B) } },
-            ]),
-        );
-        let found = block_on(s.client.workspace_symbols("été")).unwrap();
-        assert_eq!(found[0].range, Some(span(text, 0, "Été")));
-        assert_eq!((found[1].path.clone(), found[1].range), (abs(B), None));
-    });
 }
 
 #[test]
@@ -469,7 +408,7 @@ fn renamed_files_are_announced() {
 }
 
 #[test]
-fn formatting_whole_and_range() {
+fn formatting_whole() {
     let text = "let  é=\"🦀\" ;";
     let caps = json!({ "documentFormattingProvider": true, "documentRangeFormattingProvider": true });
     in_both(caps, text, |s, enc| {
@@ -482,17 +421,12 @@ fn formatting_whole_and_range() {
             { "range": wire(text, 0, "=", enc), "newText": " = " },
             { "range": wire(text, 0, " ;", enc), "newText": ";" },
         ]);
-        s.fake.result("textDocument/formatting", edits.clone());
-        s.fake.result("textDocument/rangeFormatting", edits);
+        s.fake.result("textDocument/formatting", edits);
         let whole = block_on(s.client.format(&abs(A), options)).unwrap();
         let document = s.client.target(&abs(A)).unwrap().text;
         assert_eq!(apply_edits(&document, &whole).unwrap(), "let é = \"🦀\";");
         let sent = &s.fake.params("textDocument/formatting")[0]["options"];
         assert_eq!(*sent, json!({ "tabSize": 2, "insertSpaces": true }));
-        let part = span(text, 0, "\"🦀\" ;");
-        assert_eq!(block_on(s.client.format_range(&abs(A), part, options)).unwrap(), whole);
-        let sent = &s.fake.params("textDocument/rangeFormatting")[0]["range"];
-        assert_eq!(*sent, wire(text, 0, "\"🦀\" ;", enc));
     });
 }
 
@@ -559,41 +493,6 @@ fn code_actions_are_resolved_previewed_and_applied() {
         let late = block_on(s.client.apply_code_action(&abs(A), fix));
         assert_eq!(late, Err(RpcError::Stale));
     });
-}
-
-#[test]
-fn code_lenses_are_resolved_on_demand() {
-    let text = "/* é */ fn main() {}";
-    in_both(
-        json!({ "codeLensProvider": { "resolveProvider": true } }),
-        text,
-        |s, enc| {
-            s.fake.result(
-                "textDocument/codeLens",
-                json!([{ "range": wire(text, 0, "main", enc), "data": 3 }]),
-            );
-            s.fake.result(
-                "codeLens/resolve",
-                json!({ "command": { "title": "2 références", "command": "refs", "arguments": [4] } }),
-            );
-            let mut lenses = block_on(s.client.code_lenses(&abs(A))).unwrap();
-            assert_eq!(lenses[0].range, span(text, 0, "main"));
-            assert_eq!(lenses[0].command, None);
-            block_on(s.client.resolve_code_lens(&mut lenses[0])).unwrap();
-            assert_eq!(s.fake.params("codeLens/resolve")[0]["data"], 3);
-            let expected = Command {
-                title: "2 références".into(),
-                command: "refs".into(),
-                arguments: vec![json!(4)],
-            };
-            assert_eq!(lenses[0].command, Some(expected));
-            assert_eq!(
-                s.fake.ask("r", "workspace/codeLens/refresh", Value::Null)["result"],
-                Value::Null
-            );
-            assert!(s.editor.events().contains(&ClientEvent::RefreshCodeLenses));
-        },
-    );
 }
 
 #[test]

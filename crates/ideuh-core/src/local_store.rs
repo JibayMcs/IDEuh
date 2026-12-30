@@ -1,9 +1,7 @@
 //! Copie du localStorage de l'interface dans `local-storage.json`, dossier de données de
-//! l'application : la version native ne peut pas relire le stockage de la webview.
-//!
-//! L'interface (`src/lib/localStoreMirror.ts`) envoie l'ensemble de ses clés `ideuh.*` après
-//! ses écritures ; le fichier est un objet JSON `clé -> valeur`, les valeurs étant les chaînes
-//! du localStorage telles quelles. Inventaire des clés : `tests/contracts/README.md`, section
+//! l'application. La version Tauri (0.4.x) y recopiait ses clés `ideuh.*`, que la version native ne
+//! peut pas relire dans le stockage de la webview. Le fichier est un objet JSON `clé -> valeur`, les
+//! valeurs étant les chaînes du localStorage telles quelles. Inventaire des clés : `tests/contracts/README.md`, section
 //! « Données de l'interface ». La lecture typée ([`read`]) ne dépend que de serde.
 
 use std::collections::{BTreeMap, HashSet};
@@ -17,7 +15,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::Core;
-use crate::error::{Error, Result, blocking};
+use crate::error::{Error, Result};
 use crate::platform::Canonicalize;
 
 pub const FILE: &str = "local-storage.json";
@@ -26,16 +24,6 @@ const PREFIX: &str = "ideuh.";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Une modification à la fois : chacune relit le fichier avant de le réécrire.
 static CHANGES: Mutex<()> = Mutex::new(());
-
-pub async fn save(core: &Core, entries: BTreeMap<String, String>) -> Result<()> {
-    let base = core.paths.data_dir()?.to_path_buf();
-    blocking(move || write(&base.join(FILE), entries)).await
-}
-
-fn write(path: &Path, mut entries: BTreeMap<String, String>) -> Result<()> {
-    entries.retain(|key, _| key.starts_with(PREFIX));
-    write_atomic(path, &entries)
-}
 
 /// Écriture atomique : fichier temporaire du même dossier, puis renommage.
 fn write_atomic(path: &Path, entries: &impl Serialize) -> Result<()> {
@@ -91,7 +79,7 @@ fn change(path: &Path, edit: impl FnOnce(&mut Entries) -> Result<()>) -> Result<
 }
 
 /// Copie un fichier illisible à côté de lui, sans remplacer une copie précédente.
-fn set_aside(path: &Path) -> Result<()> {
+pub(crate) fn set_aside(path: &Path) -> Result<()> {
     let mut n = 1;
     let kept = loop {
         let name = path.with_extension(format!("illisible-{n}.json"));
@@ -508,19 +496,27 @@ fn set_terminals(path: &Path, root: &str, count: u32) -> Result<()> {
 }
 
 /// Change la session d'un projet, ses champs inconnus gardés tels quels. Une session illisible
-/// n'est pas écrasée.
+/// n'est écrasée par une neuve qu'après copie du fichier à côté.
 fn change_session(path: &Path, root: &str, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<()> {
     let invalid = |e: serde_json::Error| Error::msg(format!("session de {root} : {e}"));
     change(path, |entries| {
         let key = format!("{PREFIX}session:{root}");
-        let mut session: Map<String, Value> = match entries.0.get(&key) {
-            Some(Value::String(text)) => serde_json::from_str(text).map_err(invalid)?,
-            Some(_) => return Err(Error::msg(format!("session de {root} : valeur inattendue"))),
-            // Session complète : l'interface lit tous ses champs.
-            None => match serde_json::to_value(Session::default()).map_err(invalid)? {
-                Value::Object(fields) => fields,
-                _ => Map::new(),
-            },
+        let value = entries.0.get(&key);
+        let known: Option<Map<String, Value>> = value
+            .and_then(Value::as_str)
+            .and_then(|text| serde_json::from_str(text).ok());
+        let mut session = match known {
+            Some(session) => session,
+            None => {
+                if value.is_some() {
+                    set_aside(path)?;
+                }
+                // Session complète : l'interface lit tous ses champs.
+                match serde_json::to_value(Session::default()).map_err(invalid)? {
+                    Value::Object(fields) => fields,
+                    _ => Map::new(),
+                }
+            }
         };
         edit(&mut session);
         entries.insert(key, Value::Object(session).to_string());
@@ -528,11 +524,10 @@ fn change_session(path: &Path, root: &str, edit: impl FnOnce(&mut Map<String, Va
     })
 }
 
-// Lecture : utilisée par la version native ; dans la version Tauri, seulement par les tests.
+// Lecture typée.
 
 /// Contenu du fichier. Une clé inconnue, ou dont la valeur est illisible, est gardée brute
 /// dans `unknown`. Les clés « par projet » sont indexées par la racine du projet.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Default, PartialEq)]
 pub struct LocalStore {
     pub sessions: BTreeMap<String, Session>,
@@ -782,7 +777,6 @@ pub struct GraphLook {
 }
 
 /// Lit le fichier ; `None` s'il n'existe pas encore.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn read(path: &Path) -> Result<Option<LocalStore>> {
     Ok(read_entries(path)?.map(parse))
 }
@@ -890,6 +884,12 @@ mod tests {
 
     fn entries(list: &[(&str, &str)]) -> BTreeMap<String, String> {
         list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// Fabrique un fichier entier, comme la version Tauri l'écrivait : ses seules clés `ideuh.*`.
+    fn write(path: &Path, mut entries: BTreeMap<String, String>) -> Result<()> {
+        entries.retain(|key, _| key.starts_with(PREFIX));
+        write_atomic(path, &entries)
     }
 
     fn temp_dir() -> PathBuf {
@@ -1076,9 +1076,6 @@ mod tests {
         set_terminals(&path, "/neuf", 2).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let store = read(&path).unwrap().unwrap();
-        // Session illisible : refusée, pas écrasée.
-        write(&path, entries(&[("ideuh.session:/p", "abîmée")])).unwrap();
-        assert!(set_terminals(&path, "/p", 1).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
 
         let raw: BTreeMap<String, String> = serde_json::from_str(&text).unwrap();
@@ -1089,6 +1086,26 @@ mod tests {
         assert_eq!(store.sessions["/p"].terminals, 3);
         assert_eq!(store.sessions["/neuf"].terminals, 2);
         assert!(raw["ideuh.session:/neuf"].contains("\"tabs\":[]"));
+    }
+
+    #[test]
+    fn an_unreadable_session_is_copied_once_then_saved_again() {
+        let dir = temp_dir();
+        let path = dir.join(FILE);
+        let damaged = entries(&[("ideuh.lang", "en"), ("ideuh.session:/p", "abîmée")]);
+        write(&path, damaged).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        set_terminals(&path, "/p", 2).unwrap();
+        set_terminals(&path, "/p", 3).unwrap();
+        let store = read(&path).unwrap().unwrap();
+        let kept = std::fs::read_to_string(path.with_extension("illisible-1.json")).unwrap();
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(kept, before);
+        assert_eq!(files, 2);
+        assert_eq!(store.sessions["/p"].terminals, 3);
+        assert_eq!(store.lang, Some(Lang::En));
     }
 
     /// Les onglets de fichiers changent, les autres gardent leur place.
@@ -1176,7 +1193,7 @@ mod tests {
         assert_eq!(files, 1);
     }
 
-    /// Session d'un projet telle que `src/lib/project.ts` l'écrit.
+    /// Session d'un projet telle que la version Tauri l'écrivait.
     fn tauri_session(root: &str) -> String {
         serde_json::json!({
             "tabs": [

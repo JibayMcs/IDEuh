@@ -1,14 +1,6 @@
 {
-  "reload": "Reload extensions",
-  "manage": "Manage extensions",
-  "none": "No extension installed. An extension is a folder in ~/.config/ideuh/plugins with plugin.json and main.js.",
-  "noPanel": "Active extensions have no panel (they add commands to the palette).",
-  "createSample": "Create the sample extension",
-  "builtin": "built-in",
   "claude": {
-    "title": "Claude Code plugins",
     "intro": "IDEuh plugin passed to the Claude Code sessions of the panel (--plugin-dir): it adds its commands to the slash autocomplete. Nothing is installed in ~/.claude.",
-    "description": "IDEuh built-in commands (session handoff and resume)",
     "newSessions": "The change applies to new sessions; open sessions keep their configuration.",
     "noProject": "Open a project to see the plugin commands and its handoff documents.",
     "commands": "Commands",

@@ -9,8 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use git2::Repository;
 use serde::Serialize;
 
-use crate::core::Core;
-use crate::error::{Error, Result, blocking};
+use crate::error::{Error, Result};
 use crate::platform::{Canonicalize, Slash};
 
 /// Profondeur maximale où chercher des dépôts sous la racine du projet.
@@ -132,12 +131,6 @@ pub(crate) fn ctx(root: &Path, repo: &str) -> Result<RepoCtx> {
         .map(Path::to_path_buf)
         .unwrap_or_default();
     Ok(RepoCtx { workdir, sub })
-}
-
-/// Dépôts du projet, pour l'interface (panneau Git, tâches, graphes).
-pub async fn repo_list(core: &Core, root: &str) -> Result<Vec<RepoRef>> {
-    let root = crate::guard::check(core, root)?;
-    blocking(move || Ok(discover(&root))).await
 }
 
 #[cfg(test)]

@@ -17,12 +17,12 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # Presse-papiers riche (fichiers, images) : voir clipboard.rs.
 arboard = { version = "3.6", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-# Recherche et vérification des mises à jour (updater.rs) : comme le plugin de Tauri.
+# Recherche et vérification des mises à jour (updater.rs) : même comportement qu'avait le plugin de Tauri.
 minisign-verify = "0.3"
 semver = "1"
 portable-pty = "0.9.0"
 notify = "8.2.0"
-# Exécuteur du cœur (core/executor.rs), partagé avec Tauri qui repose déjà dessus.
+# Exécuteur du cœur (core/executor.rs).
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 uuid = { version = "1.27.0", features = ["v4"] }
 chrono = { version = "0.4.45", features = ["serde"] }
@@ -62,7 +62,7 @@ tree-sitter-cpp = "0.23"
 tree-sitter-ruby = "0.23"
 tree-sitter-gdscript = "6"
 tree-sitter-kotlin-ng = "1"
-# Adresses des pages web (web_page.rs) ; même version que celle de Tauri.
+# Adresses des pages web (web_page.rs).
 url = "2"
 
 [dev-dependencies]

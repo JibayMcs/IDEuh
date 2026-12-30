@@ -27,8 +27,8 @@ pub enum Error {
 }
 
 /// Texte d'une base trop récente : `app.newerDatabase` dans la langue de l'interface. Sans langue
-/// déclarée, le détail en français, où la version Tauri reconnaît « version plus récente
-/// d'IDEuh » (`reportError`, `store.ts`).
+/// déclarée, le détail en français, où les versions Tauri reconnaissaient « version plus
+/// récente d'IDEuh ».
 fn newer_database(lang: Option<Lang>, version: usize, known: usize) -> String {
     match lang {
         Some(lang) => catalog().translate(lang, "app.newerDatabase", &[]).into_owned(),

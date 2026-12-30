@@ -71,7 +71,7 @@ pub enum LockMode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Lock {
-    /// Motif de chemins relatif au projet (`src/lib/**`, `package.json`).
+    /// Motif de chemins relatif au projet (`src/lib/**`, `Cargo.toml`).
     pub pattern: String,
     pub mode: LockMode,
 }
@@ -441,13 +441,6 @@ fn find_cycle(tasks: &[PlannedTask]) -> Option<Vec<String>> {
 // ---------------------------------------------------------------------------
 // Graphes
 // ---------------------------------------------------------------------------
-
-/// Modèle à passer à `executor` pour un appel ponctuel ; `None` : celui par défaut de l'outil (un
-/// modèle de Claude ne veut rien dire pour Codex ou un modèle local, qui prennent alors
-/// `codex_model`).
-pub fn model_for(executor: AssistantId, model: &str, codex_model: &str) -> Option<String> {
-    executor.assistant().oneshot_model(model, codex_model)
-}
 
 /// Réglages d'exécution, choisis sur l'écran d'approbation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

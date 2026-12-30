@@ -1406,7 +1406,7 @@ pub fn shutdown() {
     }
 }
 
-/// Fin du journal des vérifications d'un nœud (src/components/graph/NodeChecks.tsx) : étapes,
+/// Fin du journal des vérifications d'un nœud : étapes,
 /// gates et leur sortie, écrit au fil de l'eau (voir `gates::live_mark`).
 pub async fn graph_node_live(core: &Core, root: &str, id: i64, node: String) -> Result<String> {
     let root = guard::check(core, root)?;
@@ -1449,7 +1449,7 @@ fn live_tail(path: &Path) -> String {
     }
 }
 
-/// Messages gardés dans le fil d'un agent (src/components/graph/AgentChat.tsx).
+/// Messages gardés dans le fil d'un agent.
 const CHAT_LIMIT: usize = 600;
 
 /// Conversation de l'agent d'un nœud (messages, outils et leurs résultats).
@@ -1462,11 +1462,6 @@ pub async fn graph_node_chat(
 ) -> Result<Vec<ChatEntry>> {
     let root = guard::check(core, root)?;
     blocking(move || agent::node_chat(&root, id, &node, CHAT_LIMIT, since.unwrap_or(0))).await
-}
-
-pub async fn graph_node_log(core: &Core, root: &str, id: i64, node: String) -> Result<Vec<LogEntry>> {
-    let root = guard::check(core, root)?;
-    blocking(move || agent::node_log(&root, id, &node, 300)).await
 }
 
 // ---------------------------------------------------------------------------

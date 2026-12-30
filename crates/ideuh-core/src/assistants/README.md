@@ -191,7 +191,7 @@ Essayez d'abord une déclaration (ci-dessus). Sinon :
    automatique, `bubblewrap` fait vérifier le bac à sable avant le lancement.
 5. Des tests du lecteur avec de vraies lignes du flux, dans le même module.
 6. Les schémas MCP d'`executor` suivent le registre : mettre à jour leur instantané
-   (`tests/contracts/README.md`), puis les noms traduits de l'interface (`ExecutorSelect.tsx`).
+   (`tests/contracts/README.md`), puis les noms traduits de l'interface (`locales/*/`).
 
 ## Ollama sans Codex
 

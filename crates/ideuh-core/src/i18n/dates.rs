@@ -46,7 +46,7 @@ pub fn full_date_time(at: NaiveDateTime, lang: Lang) -> String {
     }
 }
 
-/// « il y a 5 min », « hier », puis la date, comme `src/lib/time.ts`.
+/// « il y a 5 min », « hier », puis la date.
 pub fn relative_time(at: DateTime<Utc>, lang: Lang) -> String {
     relative_time_at(at, Utc::now(), lang)
 }

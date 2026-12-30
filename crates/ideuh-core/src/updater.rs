@@ -9,9 +9,7 @@
 //! la clé publique ([`UpdateConfig`]) sont fournis au cœur par l'interface qui l'héberge
 //! (`Shared::set_update_config`) ; sans eux, pas de mise à jour.
 //!
-//! [`install`] remplace l'application et rend de quoi la relancer, pour la version native. La
-//! version Tauri installe par son plugin (`src-tauri/src/commands/updater.rs`), à partir de
-//! [`download`].
+//! [`install`] remplace l'application, à partir de [`download`], et rend de quoi la relancer.
 
 mod install;
 #[cfg(test)]
@@ -46,11 +44,6 @@ fn access_header_value(key: &str) -> String {
     format!("Bearer {key}")
 }
 
-/// En-tête d'accès de ce build (nom, valeur), pour l'installation par le plugin.
-pub fn access_header() -> Option<(&'static str, String)> {
-    ACCESS_KEY.map(|key| (ACCESS_HEADER, access_header_value(key)))
-}
-
 /// Ce que l'interface fournit au cœur pour les mises à jour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateConfig {
@@ -67,6 +60,7 @@ pub struct UpdateConfig {
 
 impl UpdateConfig {
     /// Lit la configuration au format du plugin de mise à jour de Tauri (`plugins.updater`).
+    #[cfg(test)]
     pub fn from_plugin(current_version: impl Into<String>, updater: &serde_json::Value) -> Result<Self> {
         let invalid = invalid_config;
         let endpoints = updater["endpoints"].as_array().ok_or_else(invalid)?;
@@ -100,10 +94,9 @@ fn version(text: &str) -> Option<Version> {
     Version::parse(text.trim_start_matches('v')).ok()
 }
 
-/// Vrai si deux versions annoncées désignent la même version (`0.4.38` et `v0.4.38`, par
-/// exemple). Une version illisible n'est jamais la même qu'une autre.
-pub fn same_version(a: &str, b: &str) -> bool {
-    matches!((version(a), version(b)), (Some(a), Some(b)) if a == b)
+/// Vrai si `a` est strictement plus récente que `b`. Une version illisible ne l'est jamais.
+pub fn newer_version(a: &str, b: &str) -> bool {
+    matches!((version(a), version(b)), (Some(a), Some(b)) if a > b)
 }
 
 fn configured(core: &Core, key: Option<&str>) -> Result<Source> {
@@ -318,12 +311,6 @@ async fn fetch(source: &Source, release: &Release, progress: &StreamSink<UpdateP
     Ok(Verified(data))
 }
 
-/// Télécharge une mise à jour ; ses octets ne sont rendus que si leur signature est valide.
-pub async fn download(core: &Core, release: &Release, progress: &StreamSink<UpdateProgress>) -> Result<Vec<u8>> {
-    let file = fetch(&configured(core, ACCESS_KEY)?, release, progress).await?;
-    Ok(file.0)
-}
-
 /// Vérifie des octets téléchargés avec la configuration donnée, comme le fait [`fetch`] (sans
 /// réseau). La configuration de chaque version passe ici pour être testée.
 pub fn check_signature(config: &UpdateConfig, data: &[u8], signature: &str, announced: &str) -> Result<()> {
@@ -487,8 +474,8 @@ mod tests {
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::{Value, json};
 
-    /// L'instantané : sa configuration est celle que `src-tauri` fournit au cœur, comme le vérifie
-    /// son test `contracts_mise_a_jour_configuration` (`src-tauri/src/commands/updater.rs`).
+    /// L'instantané : sa configuration est celle que la version native fournit au cœur, comme le
+    /// vérifient les tests de `native/src/app/updates.rs`.
     const INSTANTANE: &str = include_str!("../tests/contracts/updater.json");
 
     /// La CI de publication : les noms de fichiers qu'elle publie.

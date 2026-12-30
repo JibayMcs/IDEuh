@@ -1,6 +1,6 @@
-# Fins de ligne LF partout, y compris dans une copie de travail Windows (Prettier et rustfmt
-# les attendent ; sans cela, Git pour Windows convertit en CRLF).
+# Fins de ligne LF partout, y compris dans une copie de travail Windows (rustfmt les attend ;
+# sans cela, Git pour Windows convertit en CRLF).
 * text=auto eol=lf
 *.ico binary
-*.icns binary
+*.ttf binary
 *.png binary

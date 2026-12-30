@@ -1,4 +1,4 @@
-//! Langue courante de l'interface. Les textes (`locales/`, partagés avec la version Tauri) et les
+//! Langue courante de l'interface. Les textes (`locales/`, repris de la version Tauri) et les
 //! règles de repli, d'interpolation et de pluriel sont dans le cœur (`ideuh_core::i18n`).
 
 use gpui::SharedString;

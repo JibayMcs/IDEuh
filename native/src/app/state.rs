@@ -8,7 +8,6 @@
 //! | ---------------- | --------------------------------------------------- |
 //! | `App`            | [`AppState`]                                        |
 //! | `Project`        | chaque [`Workspace`] où ce projet est ouvert        |
-//! | `Workspaces`     | chaque [`Workspace`] cité                           |
 //!
 //! Une vue de projet ne reçoit donc jamais l'événement d'un autre projet. L'état de l'entité est
 //! à jour quand l'événement arrive aux abonnés.
@@ -286,7 +285,6 @@ impl AppState {
                 return;
             }
             Scope::Project(root) => tabs::loaded_on(&self.core, root),
-            Scope::Workspaces(ids) => ids.to_vec(),
         };
         for id in targets {
             if let Some(workspace) = self.workspaces.get(&id) {

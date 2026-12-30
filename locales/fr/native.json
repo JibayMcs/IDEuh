@@ -243,7 +243,7 @@
     "installHint": "La signature est vérifiée avant le remplacement. Le redémarrage ferme les terminaux et sessions ; s'ils travaillent, IDEuh demande d'abord.",
     "noNotes": "Aucune note pour cette version.",
     "restart": "Redémarrer",
-    "restartBusy": "Redémarrer IDEuh arrête ce qui tourne encore dans les terminaux",
+    "restartBusy": "Redémarrer IDEuh arrête ce qui tourne encore dans les terminaux et le débogage",
     "terminal": "Arrêté par le redémarrage : {name}"
   },
   "workspace": {
@@ -288,6 +288,9 @@
   "close": {
     "quit": "Quitter IDEuh",
     "back": "Retour",
+    "debugging": "Session de débogage : {name}",
+    "quit_busy": "Quitter IDEuh arrête ce qui tourne encore",
+    "quit_stops": "Arrêté en quittant : {name}",
     "confirm_force": "Forcer la fermeture",
     "force": "Forcer...",
     "force_app": "Les agents et les vérifications en cours seront interrompus, et une planification arrêtée sans graphe ; une intégration ou une fusion coupée en plein travail peut laisser le dépôt à réparer.",
@@ -414,8 +417,6 @@
     "review": "À examiner",
     "reviewFiles_one": "{count} fichier",
     "reviewFiles_other": "{count} fichiers",
-    "reviewLines": "Lignes",
-    "reviewBranch": "Branche",
     "back": "Revenir au nœud",
     "backHint": "Fermer ce diff et revenir au nœud (Échap)",
     "more": "Autres décisions",

@@ -1,5 +1,4 @@
-//! Commandes slash intégrées de Claude Code, lues dans `slash_commands.json`, que la version Tauri
-//! importe aussi (`src/lib/slashCommands.ts`). Celles de l'utilisateur, du projet et des plugins
+//! Commandes slash intégrées de Claude Code, lues dans `slash_commands.json`. Celles de l'utilisateur, du projet et des plugins
 //! sont lues à part ([`crate::claude_cli::project_commands`]).
 
 use std::collections::HashMap;

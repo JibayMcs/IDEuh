@@ -1,9 +1,11 @@
-//! Contrat du relais des hooks Claude (`ideuh --hook`), figé par des exemples.
+//! Contrat du relais des hooks Claude (`ideuh-native --hook`), figé par des exemples.
 //!
 //! Chaque fichier de `crates/ideuh-core/tests/contracts/hooks/` décrit un cas : l'entrée lue sur stdin (JSON envoyé
 //! par Claude Code), les variables d'environnement, le message attendu sur le socket de l'instance
 //! d'IDEuh, la sortie attendue sur stdout et le code de retour. Le test lance le vrai binaire : ce
-//! qui est figé, c'est le protocole observable, pas l'implémentation de `hooks.rs`.
+//! qui est figé, c'est le protocole observable, pas l'implémentation de `hooks.rs`. Le binaire est
+//! lancé sans affichage et avec un dossier personnel vide : il ne peut ni ouvrir de fenêtre ni
+//! toucher aux dossiers de l'utilisateur.
 #![cfg(unix)]
 
 use serde_json::{Value, json};
@@ -56,9 +58,14 @@ fn load_cases() -> Vec<Case> {
 }
 
 fn load_case(path: &Path) -> Case {
-    let name = path.file_stem().expect("nom d'exemple").to_string_lossy().into_owned();
+    let name = path
+        .file_stem()
+        .expect("nom d'exemple")
+        .to_string_lossy()
+        .into_owned();
     let text = std::fs::read_to_string(path).expect("lecture de l'exemple");
-    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name} : JSON invalide ({e})"));
+    let v: Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name} : JSON invalide ({e})"));
     let env: Vec<(String, String)> = v["env"]
         .as_object()
         .into_iter()
@@ -92,10 +99,11 @@ struct Outcome {
     elapsed: Duration,
 }
 
-/// Lance `ideuh --hook` comme le fait Claude Code : l'événement sur stdin, stdin fermé ensuite.
+/// Lance `ideuh-native --hook` comme le fait Claude Code : l'événement sur stdin, stdin fermé ensuite.
 /// L'environnement de la session est nettoyé des variables d'IDEuh avant d'appliquer `env`.
 fn run_hook(stdin: &str, env: &[(String, String)], socket: Option<&Path>) -> Outcome {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ideuh"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ideuh-native"));
+    let home = tempfile::tempdir().expect("dossier personnel de test");
     cmd.arg("--hook")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -103,21 +111,46 @@ fn run_hook(stdin: &str, env: &[(String, String)], socket: Option<&Path>) -> Out
     for var in [SOCKET_ENV, DENY_ENV, ALLOW_MCP_ENV] {
         cmd.env_remove(var);
     }
+    for var in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"] {
+        cmd.env_remove(var);
+    }
+    for var in [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        cmd.env(var, home.path());
+    }
     cmd.envs(env.iter().map(|(key, value)| (key, value)));
     if let Some(path) = socket {
         cmd.env(SOCKET_ENV, path);
     }
     let start = Instant::now();
-    let mut child = cmd.spawn().expect("lancement de ideuh --hook");
-    {
-        let mut pipe = child.stdin.take().expect("stdin du hook");
-        let _ = pipe.write_all(stdin.as_bytes());
+    let mut child = cmd.spawn().expect("lancement de ideuh-native --hook");
+    // Écrit à part : un relais qui ne lirait pas son entrée ne doit pas bloquer le test.
+    let mut pipe = child.stdin.take().expect("stdin du hook");
+    let input = stdin.to_owned();
+    let writer = std::thread::spawn(move || {
+        let _ = pipe.write_all(input.as_bytes());
+    });
+    // Un relais bloqué (ou une interface lancée par erreur) est tué : le test échoue sans attendre.
+    while child.try_wait().expect("attente du hook").is_none() {
+        if start.elapsed() >= NEVER_BLOCK {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("ideuh-native --hook bloqué depuis {:?}", start.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    let out = child.wait_with_output().expect("attente de ideuh --hook");
+    let elapsed = start.elapsed();
+    writer.join().expect("écriture sur stdin");
+    let out = child.wait_with_output().expect("sortie du hook");
     Outcome {
         stdout: String::from_utf8(out.stdout).expect("stdout UTF-8"),
         exit_code: out.status.code(),
-        elapsed: start.elapsed(),
+        elapsed,
     }
 }
 
@@ -125,13 +158,19 @@ fn run_hook(stdin: &str, env: &[(String, String)], socket: Option<&Path>) -> Out
 struct Socket {
     listener: UnixListener,
     path: PathBuf,
+    _dir: tempfile::TempDir,
 }
 
 impl Socket {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("ideuh-contrat-{}.sock", uuid::Uuid::new_v4()));
+        let dir = tempfile::tempdir().expect("dossier de test");
+        let path = dir.path().join("hook.sock");
         let listener = UnixListener::bind(&path).expect("socket de test");
-        Socket { listener, path }
+        Socket {
+            listener,
+            path,
+            _dir: dir,
+        }
     }
 
     /// Ligne reçue après la fin du relais, `None` si rien n'a été envoyé.
@@ -148,18 +187,15 @@ impl Socket {
     }
 }
 
-impl Drop for Socket {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
 /// Une seule ligne JSON, terminée par un saut de ligne : c'est le format attendu par le protocole.
 fn single_line_json(text: &str, name: &str) -> Value {
     let line = text
         .strip_suffix('\n')
         .unwrap_or_else(|| panic!("{name} : la ligne doit finir par un saut de ligne : {text:?}"));
-    assert!(!line.contains('\n'), "{name} : une seule ligne attendue : {text:?}");
+    assert!(
+        !line.contains('\n'),
+        "{name} : une seule ligne attendue : {text:?}"
+    );
     serde_json::from_str(line).unwrap_or_else(|e| panic!("{name} : pas du JSON ({e}) : {text:?}"))
 }
 
@@ -192,17 +228,36 @@ fn chaque_exemple_tient_le_contrat() {
         let socket = Socket::new();
         let run = run_hook(&case.stdin.to_string(), &case.env, Some(&socket.path));
 
-        assert_eq!(run.exit_code, Some(case.exit_code), "{name} : code de retour");
-        assert!(run.elapsed < NEVER_BLOCK, "{name} : le relais a pris {:?}", run.elapsed);
+        assert_eq!(
+            run.exit_code,
+            Some(case.exit_code),
+            "{name} : code de retour"
+        );
+        assert!(
+            run.elapsed < NEVER_BLOCK,
+            "{name} : le relais a pris {:?}",
+            run.elapsed
+        );
         match &case.stdout {
             Some(expected) => {
-                assert_eq!(&single_line_json(&run.stdout, name), expected, "{name} : stdout");
+                assert_eq!(
+                    &single_line_json(&run.stdout, name),
+                    expected,
+                    "{name} : stdout"
+                );
             }
-            None => assert_eq!(run.stdout, "", "{name} : rien ne doit être écrit sur stdout"),
+            None => assert_eq!(
+                run.stdout, "",
+                "{name} : rien ne doit être écrit sur stdout"
+            ),
         }
         match (&case.socket, socket.received()) {
             (Some(expected), Some(line)) => {
-                assert_eq!(&single_line_json(&line, name), expected, "{name} : message du socket");
+                assert_eq!(
+                    &single_line_json(&line, name),
+                    expected,
+                    "{name} : message du socket"
+                );
             }
             (None, None) => {}
             (expected, received) => {
@@ -214,7 +269,8 @@ fn chaque_exemple_tient_le_contrat() {
 
 #[test]
 fn socket_absent_ne_bloque_pas_claude() {
-    let missing = std::env::temp_dir().join(format!("ideuh-absent-{}.sock", uuid::Uuid::new_v4()));
+    let dir = tempfile::tempdir().expect("dossier de test");
+    let missing = dir.path().join("absent.sock");
     for socket in [Some(missing.as_path()), None] {
         let run = run_hook(&notification(), &[], socket);
         assert_eq!(run.exit_code, Some(0), "le hook doit sortir en succès");

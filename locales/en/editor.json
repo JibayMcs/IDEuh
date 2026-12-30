@@ -4,11 +4,6 @@
     "message": "{path}\n\nUnsaved changes will be lost.",
     "ok": "Close Without Saving"
   },
-  "tab": {
-    "commit": "Changes in commit {rev}",
-    "review": "Changes from \"{title}\"",
-    "task": "File of task \"{title}\" (base / worktree)"
-  },
   "conflict": {
     "message": "This file was changed on disk while you have unsaved changes.",
     "reload": "Reload from Disk",
@@ -20,9 +15,6 @@
     "close": "Close"
   },
   "diffUnavailable": "Diff unavailable (binary or too large file)",
-  "mediaError": "This media can't be played: format or codec not supported by the web engine.",
-  "mediaFit": "Fit to view",
-  "mediaActual": "Actual size",
   "mediaTooLarge": "File too large to preview (over {size} MB).",
   "binary": "Binary file - not shown",
   "tooLarge": "File too large ({size} MB)",
@@ -30,7 +22,6 @@
   "sendToClaude": "Send to Claude",
   "shortcuts": {
     "explorer": "Explorer",
-    "closeTab": "Close Tab",
     "findFile": "Go to File",
     "findSymbol": "Go to Symbol",
     "findInFiles": "Find in Files",
@@ -39,14 +30,12 @@
     "newTerminal": "New Terminal",
     "preferences": "Preferences"
   },
-  "taskGone": "Task not found (deleted?)",
   "mediaZoomIn": "Zoom in (+, wheel)",
   "mediaZoomOut": "Zoom out (-, wheel)",
   "mediaFitKey": "Fit to view (0)",
   "mediaActualKey": "Actual size (1)",
   "mediaCopy": "Copy image (Ctrl+C)",
   "mediaCopied": "Image copied",
-  "mediaHint": "Wheel: zoom · drag: pan · double-click: fit / actual size",
   "markdown": {
     "source": "Markdown source",
     "split": "Source and preview side by side (synced scrolling)",

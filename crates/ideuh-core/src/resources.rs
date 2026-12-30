@@ -49,7 +49,7 @@ const POLL: Duration = Duration::from_millis(100);
 /// Intervalle de surveillance des processus qui ont survécu à l'arrêt de leur gate.
 const WATCH: Duration = Duration::from_millis(500);
 
-/// Début de tous les messages d'attente (reconnus par l'interface : src/lib/waiting.ts).
+/// Début de tous les messages d'attente (reconnus par l'interface).
 const WAIT_PREFIX: &str = "en attente d";
 
 /// Un nom de ressource sert de nom de fichier.
@@ -502,6 +502,7 @@ pub struct OrphanHold {
 static ORPHAN_HOLDS: std::sync::Mutex<Vec<OrphanHold>> = std::sync::Mutex::new(Vec::new());
 
 /// Scopes orphelins dont les ressources sont encore gardées (avis de l'interface).
+#[cfg(test)]
 pub fn orphan_holds() -> Vec<OrphanHold> {
     ORPHAN_HOLDS.lock().unwrap().clone()
 }

@@ -1,10 +1,4 @@
 {
-  "text": {
-    "cut": "Couper",
-    "copy": "Copier",
-    "paste": "Coller",
-    "selectAll": "Tout sélectionner"
-  },
   "terminal": {
     "copy": "Copier",
     "paste": "Coller",
@@ -19,24 +13,14 @@
     "closeUnmodified": "Fermer les onglets non modifiés",
     "closeAll": "Fermer tous les onglets",
     "openDiff": "Voir les modifications (diff)",
-    "openFile": "Ouvrir le fichier",
     "revealInTree": "Sélectionner dans l'arborescence",
     "sendToClaude": "Envoyer à Claude"
   },
   "claude": {
     "relaunch": "Relancer la session",
-    "copyId": "Copier l'identifiant de session",
-    "newConversation": "Nouvelle conversation",
-    "hide": "Retirer de la liste des conversations"
+    "copyId": "Copier l'identifiant de session"
   },
   "terminalTabs": {
     "new": "Nouveau terminal"
-  },
-  "panel": {
-    "collapse": "Replier",
-    "expand": "Déplier",
-    "hide": "Masquer le panneau",
-    "moveTo": "Déplacer vers la zone {zone}",
-    "resetLayout": "Réinitialiser la disposition"
   }
 }

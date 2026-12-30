@@ -1,9 +1,8 @@
-# Espace de travail d'IDEuh : le cœur sans Tauri (crates/ideuh-core) et l'application Tauri
-# (src-tauri). Un seul Cargo.lock et un seul dossier target/, ici, à la racine.
+# Espace de travail de la racine : le cœur d'IDEuh (crates/ideuh-core).
 [workspace]
 resolver = "3"
-members = ["src-tauri", "crates/ideuh-core"]
-# Version native (gpui) : elle garde son propre espace de travail.
+members = ["crates/ideuh-core"]
+# L'application (gpui) : elle garde son propre espace de travail.
 exclude = ["native"]
 
 # Développement : informations de débogage réduites (sans elles pour les dépendances, lignes

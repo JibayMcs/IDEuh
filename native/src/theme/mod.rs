@@ -1,7 +1,7 @@
 //! Thèmes clair et sombre. Deux jeux de couleurs, posés ensemble sur le thème de gpui-component :
 //!
-//! - [`Palette`] : les couleurs partagées avec la version Tauri (`src/styles/00-theme.css`, un test
-//!   compare les deux), pour ce qui a un sens précis (états Git, Claude, avertissements) ;
+//! - [`Palette`] : les couleurs reprises de la version Tauri (`web_theme.css`, un test compare les
+//!   deux), pour ce qui a un sens précis (états Git, Claude, avertissements) ;
 //! - [`Roles`] : les surfaces, séparateurs, sélection, focus et tons d'état de l'interface native.
 
 pub mod roles;

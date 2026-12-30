@@ -19,13 +19,23 @@ const MAX_RECENTS: usize = 12;
 
 /// Travail à finir avant la fermeture d'un onglet, voir [`ProjectState::before_close`].
 type Hook = Arc<dyn Fn() + Send + Sync>;
+/// Ce qu'un crochet arrêterait à cet instant, à montrer avant de fermer.
+type Announce = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// Crochet de fermeture inscrit par un onglet.
+struct BeforeClose {
+    id: u64,
+    owner: WorkspaceId,
+    hook: Hook,
+    announce: Option<Announce>,
+}
 
 #[derive(Default, Clone)]
 pub struct ProjectState {
     /// Watchers de chaque onglet : ils vivent tant que son projet est ouvert ; les remplacer
     /// arrête les anciens.
     watchers: Arc<Mutex<HashMap<WorkspaceId, Vec<Watcher>>>>,
-    before_close: Arc<Mutex<Vec<(u64, WorkspaceId, Hook)>>>,
+    before_close: Arc<Mutex<Vec<BeforeClose>>>,
     next_hook: Arc<AtomicU64>,
 }
 
@@ -35,12 +45,37 @@ impl ProjectState {
     /// et peut être rappelé. À retirer avec [`Self::forget_before_close`].
     pub fn before_close(&self, owner: WorkspaceId, hook: impl Fn() + Send + Sync + 'static) -> u64 {
         let id = self.next_hook.fetch_add(1, Ordering::Relaxed);
-        self.before_close.lock().unwrap().push((id, owner, Arc::new(hook)));
+        self.before_close.lock().unwrap().push(BeforeClose {
+            id,
+            owner,
+            hook: Arc::new(hook),
+            announce: None,
+        });
         id
     }
 
     pub fn forget_before_close(&self, id: u64) {
-        self.before_close.lock().unwrap().retain(|(known, ..)| *known != id);
+        self.before_close.lock().unwrap().retain(|known| known.id != id);
+    }
+
+    /// Ajoute au crochet `id` de quoi dire ce qu'il arrêterait (`None` : rien en cours).
+    pub fn announce_before_close(&self, id: u64, what: impl Fn() -> Option<String> + Send + Sync + 'static) {
+        let mut hooks = self.before_close.lock().unwrap();
+        if let Some(known) = hooks.iter_mut().find(|known| known.id == id) {
+            known.announce = Some(Arc::new(what));
+        }
+    }
+
+    /// Ce que les crochets d'un onglet, ou de tous, arrêteraient.
+    pub fn pending_before_close(&self, owner: Option<&WorkspaceId>) -> Vec<String> {
+        let announces: Vec<Announce> = {
+            let hooks = self.before_close.lock().unwrap();
+            let concerned = hooks
+                .iter()
+                .filter(|known| owner.is_none_or(|owner| *owner == known.owner));
+            concerned.filter_map(|known| known.announce.clone()).collect()
+        };
+        announces.iter().filter_map(|announce| announce()).collect()
     }
 
     /// Fait tourner ensemble les crochets d'un onglet, ou de tous (fermeture de l'application), et
@@ -49,8 +84,10 @@ impl ProjectState {
         // Hors du verrou : un onglet peut se fermer, et retirer le sien, pendant ce temps.
         let hooks: Vec<Hook> = {
             let hooks = self.before_close.lock().unwrap();
-            let concerned = hooks.iter().filter(|(_, id, _)| owner.is_none_or(|owner| owner == id));
-            concerned.map(|(.., hook)| hook.clone()).collect()
+            let concerned = hooks
+                .iter()
+                .filter(|known| owner.is_none_or(|owner| *owner == known.owner));
+            concerned.map(|known| known.hook.clone()).collect()
         };
         std::thread::scope(|scope| {
             let running: Vec<_> = hooks.iter().map(|hook| scope.spawn(|| hook())).collect();
@@ -410,6 +447,7 @@ pub fn recents(core: &Core) -> Vec<String> {
 }
 
 /// Comme [`recents`], mais une liste illisible est signalée à l'interface.
+#[cfg(test)]
 pub fn recent_projects(core: &Core) -> Result<Vec<String>> {
     Ok(load_recents(core)?
         .into_iter()

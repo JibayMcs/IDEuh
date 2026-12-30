@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
 use ideuh_core::assistants::AssistantRegistry;
-use ideuh_core::core::{
-    AppPaths, Confirm, Core, CoreEvent, ProjectEvent, WebPageChange, WorkspaceId, question,
-};
+use ideuh_core::core::{AppPaths, Confirm, Core, CoreEvent, ProjectEvent, WorkspaceId, question};
 use ideuh_core::git::ChangeKind;
 use ideuh_core::lease::{Acquired, Lease};
 use ideuh_core::orchestrator::activity::ProjectActivity;
@@ -139,22 +137,13 @@ fn events_reach_only_their_scope(cx: &mut TestAppContext) {
     let (in_a, in_b) = (bench.open(&a, cx), bench.open(&b, cx));
     let app = listen(&bench.state, cx);
     let (heard_a, heard_b) = (listen(&in_a, cx), listen(&in_b, cx));
-    let id_b = in_b.read_with(cx, |w, _| w.id().clone());
 
     // Émis depuis un autre fil, comme par le cœur.
     let core = bench.core.clone();
     std::thread::spawn(move || {
         tabs::emit_project(&core, &a, ProjectEvent::GraphChanged { graph_id: 1 });
         core.emit(CoreEvent::SettingsError("réglage".into()));
-        core.emit(CoreEvent::WebChanged {
-            targets: vec![id_b],
-            change: WebPageChange {
-                id: "p".into(),
-                url: None,
-                title: None,
-                loading: None,
-            },
-        });
+        tabs::emit_project(&core, &b, ProjectEvent::GraphMedia { graph_id: 1 });
         // Projet ouvert nulle part : personne ne l'entend.
         tabs::emit_project(&core, Path::new("/ailleurs"), ProjectEvent::TasksQueue);
     })
@@ -166,7 +155,7 @@ fn events_reach_only_their_scope(cx: &mut TestAppContext) {
     let sent = [
         "graph:changed",
         "settings:error",
-        "web:changed",
+        "graph:media",
         "tasks:queue",
     ];
     let heard = |names: &Names| -> Vec<&str> {
@@ -175,7 +164,7 @@ fn events_reach_only_their_scope(cx: &mut TestAppContext) {
     };
     assert_eq!(heard(&app), ["settings:error"]);
     assert_eq!(heard(&heard_a), ["graph:changed"]);
-    assert_eq!(heard(&heard_b), ["web:changed"]);
+    assert_eq!(heard(&heard_b), ["graph:media"]);
 }
 
 #[gpui::test]
@@ -331,7 +320,7 @@ fn roots_of(core: &Core) -> Vec<Option<String>> {
     tabs::list(core).tabs.into_iter().map(|t| t.root).collect()
 }
 
-/// Racine et onglet actif écrits dans `tabs.json`, le fichier partagé avec la version Tauri.
+/// Racine et onglet actif écrits dans `tabs.json`, le fichier qu'écrivait aussi la version Tauri.
 fn saved(core: &Core) -> (Vec<String>, usize) {
     let file = core.paths.config_dir().unwrap().join("tabs.json");
     let json: serde_json::Value =

@@ -1,29 +1,4 @@
 {
-  "title": "Page web",
   "invalidUrl": "Adresse web refusée (seules les adresses http et https sont ouvertes) : {url}",
-  "none": "Aucune page web ouverte",
-  "back": "Page précédente",
-  "forward": "Page suivante",
-  "reload": "Recharger",
-  "openExternal": "Ouvrir dans le navigateur du système",
-  "close": "Fermer la page web",
-  "panelEmpty": "Aucune page web dans ce panneau.",
-  "prompt": "Adresse web (https://…)",
-  "openCmd": "Ouvrir une page web…",
-  "toggleCmd": "Afficher / masquer la page web",
-  "moveCmd": "Déplacer la page web vers…",
-  "move": "Déplacer vers…",
-  "placementPrompt": "Où ouvrir {url} ?",
-  "movePrompt": "Où déplacer « {title} » ?",
-  "placement": {
-    "window": "Onglet global",
-    "tab": "Onglet de l'éditeur",
-    "panel": "Panneau latéral"
-  },
-  "placementHint": {
-    "window": "En haut de la fenêtre, quel que soit le projet",
-    "tab": "Dans l'éditeur de ce projet",
-    "panel": "Dans le panneau « Page web » de ce projet"
-  },
-  "layerFailed": "Cette page web ne peut pas être affichée dans IDEuh : la couche où poser les pages n'a pas pu être créée dans la fenêtre (GTK). Ouvrez-la dans le navigateur du système."
+  "prompt": "Adresse web (https://…)"
 }

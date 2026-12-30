@@ -1,4 +1,4 @@
-//! État du serveur du fichier affiché, équivalent de `src/components/LspStatus.tsx` : son
+//! État du serveur du fichier affiché : son
 //! badge et son menu dans la barre d'état, et le bandeau qui propose d'installer un langage.
 
 use std::path::{Path, PathBuf};

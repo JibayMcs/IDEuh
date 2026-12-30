@@ -373,14 +373,6 @@ pub fn with_local_edits(
     (nodes, fresh)
 }
 
-/// Nouvelle position d'un nœud (déplacement au glisser), permise à tout moment. Rend ce qu'il
-/// faut enregistrer, ou `None` si le nœud n'existe pas.
-pub fn move_node(nodes: &mut [GraphNode], node: &str, x: f64, y: f64) -> Option<Positions> {
-    let n = nodes.iter_mut().find(|n| n.task.id == node)?;
-    (n.x, n.y) = (Some(x), Some(y));
-    Some(vec![(node.into(), Some(x), Some(y))])
-}
-
 /// Nouvelles positions de plusieurs nœuds (déplacement groupé), à enregistrer en un seul appel.
 pub fn move_nodes(nodes: &mut [GraphNode], moves: &[(String, f64, f64)]) -> Option<Positions> {
     if moves.is_empty() {
@@ -581,10 +573,6 @@ mod tests {
     #[test]
     fn moves_and_resets_positions() {
         let mut nodes = [graph_node("a"), graph_node("b")];
-        let saved = move_node(&mut nodes, "b", 40.0, 80.0);
-        assert_eq!((nodes[1].x, nodes[1].y), (Some(40.0), Some(80.0)));
-        assert_eq!(saved, Some(vec![("b".into(), Some(40.0), Some(80.0))]));
-        assert_eq!(move_node(&mut nodes, "absent", 1.0, 1.0), None);
         assert_eq!(move_nodes(&mut nodes, &[]), None);
         let moves = [("a".to_string(), 1.0, 2.0), ("absent".to_string(), 3.0, 4.0)];
         assert_eq!(move_nodes(&mut nodes, &moves).map(|p| p.len()), Some(2));

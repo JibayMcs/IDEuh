@@ -1,8 +1,8 @@
-//! Traductions partagées avec la version Tauri : `locales/<langue>/<domaine>.json` à la racine du
+//! Traductions : `locales/<langue>/<domaine>.json` à la racine du
 //! dépôt, embarquées à la compilation (voir `build.rs`). Le module est dans le cœur, et non dans
-//! `native/`, pour être testé sans interface et servir à toute version d'IDEuh.
+//! `native/`, pour être testé sans interface.
 //!
-//! Même logique que `src/lib/i18n.ts` : clé « domaine.chemin », pluriel `<clé>_one` / `<clé>_other`
+//! Clé « domaine.chemin », pluriel `<clé>_one` / `<clé>_other`
 //! choisi d'après le paramètre numérique `count`, repli sur le français puis l'anglais, clé rendue
 //! telle quelle si elle manque, `{nom}` remplacé par le paramètre du même nom.
 
@@ -23,8 +23,8 @@ include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 static UI_LANG: AtomicU8 = AtomicU8::new(0);
 
 /// Déclare la langue de l'interface : les erreurs destinées à l'utilisateur
-/// ([`crate::error::Error::NewerDatabase`]) s'écrivent alors dans cette langue. La version Tauri
-/// ne la déclare pas, elle reconnaît le texte d'origine (`reportError`).
+/// ([`crate::error::Error::NewerDatabase`]) s'écrivent alors dans cette langue. Sans
+/// déclaration, le texte d'origine est gardé.
 pub fn set_ui_lang(lang: Lang) {
     UI_LANG.store(
         match lang {

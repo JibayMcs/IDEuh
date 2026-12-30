@@ -1,6 +1,5 @@
 //! Tâche suivie : le panneau des modifications, l'historique et les branches portent sur son
-//! worktree au lieu du dépôt affiché, jusqu'au retour au projet. Équivalent de `focusTask`
-//! (`src/lib/tasks.ts`). Les tâches sont données par leur panneau, qui les relit.
+//! worktree au lieu du dépôt affiché, jusqu'au retour au projet. Les tâches sont données par leur panneau, qui les relit.
 
 use std::path::Path;
 

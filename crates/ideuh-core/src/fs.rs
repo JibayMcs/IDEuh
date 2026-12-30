@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
-use crate::core::{Core, SaveFile};
+use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::platform::Slash;
 
-/// Au-delà, on refuse d'ouvrir le fichier dans l'éditeur. Seule limite du genre : le natif et
-/// la version Tauri l'appliquent par [`read_editable`].
+/// Au-delà, on refuse d'ouvrir le fichier dans l'éditeur. Seule limite du genre, appliquée
+/// par [`read_editable`].
 pub const MAX_EDITABLE_SIZE: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
@@ -265,44 +265,6 @@ pub async fn write_file(core: &Core, path: &str, content: &str) -> Result<()> {
     blocking(move || write_text_atomic(&path, &content)).await
 }
 
-/// Décode `base64` et écrit le résultat dans `target`, chemin déjà autorisé.
-fn write_base64(target: &Path, base64: &str) -> Result<()> {
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64.trim())
-        .map_err(|e| Error::msg(format!("données invalides : {e}")))?;
-    write_atomic(target, &bytes)
-}
-
-/// Écrit des octets (donnés en base64) : export d'images, que `write_file` (texte) ne sait pas faire.
-pub async fn write_file_bytes(core: &Core, path: &str, base64: &str) -> Result<()> {
-    let target = guard::check(core, path)?;
-    write_base64(&target, base64)
-}
-
-/// Export PNG : le dialogue d'enregistrement est ouvert ici, et seul le fichier qu'il renvoie
-/// est écrit, sans passer par `guard::check` (qui reste inchangé pour les autres écritures).
-/// Renvoie le chemin écrit, `None` si l'utilisateur annule.
-pub async fn export_png(core: &Core, title: String, file_name: String, base64: String) -> Result<Option<String>> {
-    let core = core.clone();
-    blocking(move || {
-        let request = SaveFile {
-            title,
-            file_name,
-            filter: Some(("PNG".into(), vec!["png".into()])),
-        };
-        let Some(path) = core.host.save_file(request)? else {
-            return Ok(None);
-        };
-        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
-            return Err(Error::msg("le fichier exporté doit avoir l'extension .png"));
-        }
-        write_base64(&path, &base64)?;
-        Ok(Some(path.slash()))
-    })
-    .await
-}
-
 /// Nom de fichier saisi par l'utilisateur : pas de séparateur ni de `..`,
 /// sinon « renommer » pourrait déplacer le fichier n'importe où.
 fn valid_name(name: &str) -> Result<()> {
@@ -325,33 +287,6 @@ pub fn fs_create(core: &Core, dir: &str, name: &str, is_dir: bool) -> Result<Str
         std::fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
     }
     Ok(target.slash())
-}
-
-/// Renomme sur place (même dossier). Renvoie le nouveau chemin.
-pub fn fs_rename(core: &Core, path: &str, new_name: &str) -> Result<String> {
-    valid_name(new_name)?;
-    let from = guard::check(core, path)?;
-    let to = guard::check(core, from.with_file_name(new_name))?;
-    if to.exists() {
-        return Err(Error::msg(format!("« {new_name} » existe déjà")));
-    }
-    std::fs::rename(&from, &to)?;
-    Ok(to.slash())
-}
-
-/// Déplace (ou renomme) vers un chemin complet du projet, en créant les dossiers manquants ;
-/// jamais par-dessus un fichier existant.
-pub fn fs_move(core: &Core, from: &str, to: &str) -> Result<String> {
-    let from = guard::check(core, from)?;
-    let to = guard::check(core, to)?;
-    if to.exists() {
-        return Err(Error::msg(format!("« {} » existe déjà", to.display())));
-    }
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::rename(&from, &to)?;
-    Ok(to.slash())
 }
 
 /// Ouvre le gestionnaire de fichiers du système : sur un dossier, ou sur le dossier d'un
@@ -486,15 +421,6 @@ fn walk_files(root: &Path) -> Vec<String> {
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
         .filter_map(|e| e.path().strip_prefix(root).ok().map(|p| p.slash()))
         .take(MAX_LISTED_FILES)
-        .collect()
-}
-
-/// Existence de plusieurs chemins d'un coup (restauration de session). Un chemin
-/// refusé par le garde-fou compte comme absent.
-pub fn paths_exist(core: &Core, paths: &[String]) -> Vec<bool> {
-    paths
-        .iter()
-        .map(|p| guard::check(core, p).is_ok_and(|p| p.exists()))
         .collect()
 }
 
@@ -638,18 +564,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("b")).unwrap(), "court");
         assert_eq!(std::fs::metadata(dir.join("a")).unwrap().nlink(), 2);
         assert_eq!(names(&dir), ["a", "b"]);
-        crate::test_util::remove_dir(dir);
-    }
-
-    #[test]
-    fn write_base64_rejects_invalid_data_and_writes_valid() {
-        let dir = std::env::temp_dir().join(format!("ideuh-fs-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("image.png");
-        assert!(write_base64(&target, "pas du base64 !").is_err());
-        assert!(!target.exists(), "rien ne doit être écrit");
-        write_base64(&target, "aGVsbG8=").unwrap();
-        assert_eq!(std::fs::read(&target).unwrap(), b"hello");
         crate::test_util::remove_dir(dir);
     }
 

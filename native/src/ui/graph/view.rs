@@ -167,7 +167,7 @@ pub fn former_view(former: &Former, root: &str, graph: i64, created_at: i64) -> 
     })
 }
 
-/// Taille du panneau du nœud dans la version Tauri, qui en a une par mode : celle du mode en cours.
+/// Taille du panneau du nœud dans la version Tauri, qui en avait une par mode : celle du mode en cours.
 pub fn former_panel(former: &Former) -> Option<PanelPrefs> {
     let expanded = former.sections.get("panel:expanded") == Some(&true);
     let mode = if expanded { "expanded" } else { "compact" };
@@ -213,7 +213,7 @@ pub fn write<T: Serialize>(file: &Path, value: &T) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Au format de `src/lib/nodeView.ts`.
+    /// Au format de `ideuh.graphView` de la version Tauri.
     #[test]
     fn the_view_of_the_tauri_version_is_converted() {
         let former: Former = serde_json::from_str(

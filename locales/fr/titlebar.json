@@ -1,22 +1,11 @@
 {
-  "projectMenu": {
-    "openFolder": "Ouvrir un dossier…",
-    "recent": "Récents"
-  },
   "bypass": {
     "confirmMessage": "Les commandes fichiers ne seront plus limitées au projet, et les nouvelles sessions Claude seront lancées avec {args} (aucune demande de confirmation avant d'exécuter ou de modifier quoi que ce soit). Les lancements de graphes et les fusions demandés par Claude seront aussi validés sans confirmation : rien dans IDEuh ne vous demandera plus de les approuver.",
     "noArgs": "(aucune option : Préférences > Claude)",
     "confirmTitle": "Activer le bypass des permissions ?",
     "enable": "Activer",
     "tooltipOn": "Bypass actif : aucune restriction (cliquer pour désactiver)",
-    "tooltipOff": "Permissions actives : fichiers limités au projet, Claude demande confirmation",
-    "labelOn": "Bypass",
-    "labelOff": "Protégé"
-  },
-  "window": {
-    "minimize": "Réduire",
-    "restore": "Restaurer",
-    "maximize": "Agrandir"
+    "tooltipOff": "Permissions actives : fichiers limités au projet, Claude demande confirmation"
   },
   "zonePanel": {
     "left": "Panneau gauche",
@@ -25,7 +14,6 @@
   },
   "zoneToggle": "{zone} : {views}",
   "viewMenu": {
-    "button": "Afficher",
     "tooltip": "Panneaux affichés",
     "zone": {
       "left": "Zone gauche",
@@ -34,19 +22,9 @@
     },
     "reset": "Réinitialiser la disposition",
     "resetTitle": "Réinitialiser la disposition ?",
-    "resetMessage": "Positions, tailles et panneaux masqués reviennent à la disposition par défaut.",
     "resetOk": "Réinitialiser",
     "dragHint": "Glisser la barre d'un panneau pour le déplacer.",
     "editor": "Éditeur",
     "center": "Zone centrale"
-  },
-  "preferences": "Préférences ({shortcut})",
-  "editorToggle": "Éditeur : afficher / masquer (réaffiché à l'ouverture d'un fichier)",
-  "tabs": {
-    "empty": "Accueil",
-    "new": "Nouvel onglet (projet)",
-    "close": "Fermer l'onglet (terminaux et sessions de ce projet)",
-    "busyTitle": "Fermer le projet ?",
-    "busyConfirm": "Ce projet a encore du travail en cours :\n{list}\n\nLes terminaux et sessions de l'onglet seront arrêtés ; les graphes continuent en arrière-plan."
   }
 }

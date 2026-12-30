@@ -1,4 +1,4 @@
-//! Actions possibles sur un nœud selon son type et son état, comme `src/lib/nodeActions.ts`.
+//! Actions possibles sur un nœud selon son type et son état.
 //! Règles pures ; ce que fait chaque action est dans la vue.
 
 use ideuh_core::graph_model::edit;
@@ -327,7 +327,7 @@ mod tests {
         );
     }
 
-    // `reject` s'ajoute aux boutons de la version Tauri.
+    // La version Tauri n'avait pas de bouton `reject`.
     #[test]
     fn human_and_approval() {
         assert_eq!(

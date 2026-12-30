@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::core::Core;
-use crate::error::{Error, Result, blocking};
+use crate::error::Result;
 use crate::platform::{Canonicalize, Slash};
 use crate::tasks::storage::{SHARED_TARGET, TARGET_BASES};
 use crate::tasks::{CONVERSATIONS_DIR, LEGACY_CONVERSATIONS_DIR, LEGACY_WORKTREES_DIR, STATE_DIR};
@@ -210,22 +210,6 @@ pub fn overview(core: &Core, refresh: bool) -> DiskOverview {
         });
     }
     DiskOverview { projects }
-}
-
-/// [`overview`] pour l'interface.
-pub async fn disk_overview(core: &Core, refresh: bool) -> Result<DiskOverview> {
-    let core = core.clone();
-    blocking(move || Ok(overview(&core, refresh))).await
-}
-
-/// Poids d'un projet connu, pour l'interface (attend la fin du calcul, hors de son fil).
-pub async fn disk_project(core: &Core, root: &str, refresh: bool) -> Result<Arc<ProjectDisk>> {
-    let wanted = Path::new(root).canonical()?;
-    let root = known_projects(core)
-        .into_iter()
-        .find(|r| r.canonical().is_ok_and(|r| r == wanted))
-        .ok_or_else(|| Error::msg(format!("projet inconnu d'IDEuh : {root}")))?;
-    blocking(move || Ok(measure(&root, refresh))).await
 }
 
 /// Supprime les éléments confirmés (chemins de [`Recoverable`]) encore récupérables ; le poids

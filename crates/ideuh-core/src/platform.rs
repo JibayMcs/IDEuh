@@ -60,8 +60,8 @@ pub fn memory_max() -> String {
 }
 
 /// Valeur de limite au format de systemd (`MemoryMax`) : un nombre suivi de K, M, G ou T, ou un
-/// pourcentage de la mémoire physique (au plus 100 %). Même règle que `validMemoryMax` de
-/// l'interface (src/lib/settings.ts).
+/// pourcentage de la mémoire physique (au plus 100 %). La saisie des réglages
+/// applique la même règle.
 pub fn memory_max_valid(value: &str) -> bool {
     let number = |s: &str| {
         let (int, frac) = s.split_once('.').unwrap_or((s, "0"));

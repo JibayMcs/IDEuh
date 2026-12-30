@@ -1,11 +1,12 @@
-//! Onglets de projets : la fenêtre principale contient une vue web par projet ouvert, comme
+//! Onglets de projets : la fenêtre principale contient une vue par projet ouvert, comme
 //! les onglets d'un navigateur. Seul l'onglet actif est affiché ; les autres continuent de
 //! tourner (terminaux, sessions Claude, graphes). Un onglet restauré au lancement ne crée sa
 //! vue qu'à sa première activation. Les événements propres à un projet ne vont qu'aux vues
 //! de ce projet (`emit_project`).
 //!
 //! Ce module tient l'état des onglets ; l'interface qui crée et montre les vues est derrière
-//! `core::Views`, les commandes dans `commands/tabs.rs`.
+//! `core::Views`. Les onglets de pages web d'une installation Tauri ne s'affichent plus, mais
+//! restent lus et réécrits.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -23,12 +24,12 @@ pub struct Tab {
     pub label: WorkspaceId,
     /// Projet ouvert dans l'onglet (aucun : écran d'accueil).
     pub root: Option<String>,
-    /// Vue web créée (un onglet restauré n'en a pas avant d'être activé).
+    /// Vue créée (un onglet restauré n'en a pas avant d'être activé).
     pub loaded: bool,
 }
 
-/// Onglet global : une page web de la fenêtre, indépendante des projets (voir browser.rs),
-/// affichée sous la barre des onglets quel que soit le projet actif.
+/// Onglet global d'une installation Tauri : une page web indépendante des projets. Conservé tel
+/// quel dans le fichier des onglets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebTab {
@@ -112,21 +113,6 @@ fn restored_web(saved: Vec<WebTab>, active: Option<String>) -> (Vec<WebTab>, Opt
     }
     let active = active.filter(|a| web.iter().any(|w| &w.id == a));
     (web, active)
-}
-
-/// Nouvel ordre des onglets globaux : ceux de `ids` d'abord, dans cet ordre, puis les autres.
-fn reordered(web: &[WebTab], ids: &[String]) -> Vec<WebTab> {
-    let mut out: Vec<WebTab> =
-        ids.iter()
-            .filter_map(|id| web.iter().find(|w| &w.id == id))
-            .fold(Vec::new(), |mut acc, w| {
-                if !acc.contains(w) {
-                    acc.push(w.clone());
-                }
-                acc
-            });
-    out.extend(web.iter().filter(|w| !ids.contains(&w.id)).cloned());
-    out
 }
 
 fn saved_file(core: &Core) -> Option<PathBuf> {
@@ -271,15 +257,12 @@ fn to_hide<'a>(tabs: &'a [Tab], active: &WorkspaceId) -> Vec<&'a WorkspaceId> {
 }
 
 /// Remet l'affichage d'accord avec l'onglet actif, à appeler après tout ce qui peut réafficher
-/// les vues (`Window::show` sous Linux : `gtk_widget_show_all` sur la fenêtre, donc sur les
-/// vues d'onglets rangées dans la couche GTK, même masquées).
+/// les vues.
 fn settle(core: &Core) {
     let inner = core.tabs.lock();
     for label in to_hide(&inner.tabs, &inner.active) {
         core.host.hide_workspace(label);
-        core.host.hide_pages_of(label);
     }
-    core.host.hide_global_pages(inner.active_web.as_deref());
 }
 
 /// Affiche un onglet de projet ; sa vue est créée à sa première activation.
@@ -294,12 +277,9 @@ pub fn activate(core: &Core, label: &WorkspaceId) -> Result<()> {
     }
     for other in to_hide(&inner.tabs, label) {
         core.host.hide_workspace(other);
-        core.host.hide_pages_of(other);
     }
     core.host.show_workspace(label);
-    // Le projet reprend toute la zone : plus d'onglet global par-dessus.
     inner.active_web = None;
-    core.host.hide_global_pages(None);
     inner.active = label.clone();
     changed(core, &inner);
     Ok(())
@@ -325,69 +305,6 @@ pub fn loaded_labels(core: &Core) -> Vec<WorkspaceId> {
         .filter(|t| t.loaded)
         .map(|t| t.label.clone())
         .collect()
-}
-
-/// Adresse ou titre d'un onglet global changé par la navigation : enregistré pour le
-/// lancement suivant (les interfaces le reçoivent par `web:changed`).
-pub fn web_changed(core: &Core, id: &str, url: Option<&str>, title: Option<&str>) {
-    let mut inner = core.tabs.lock();
-    let Some(tab) = inner.web.iter_mut().find(|w| w.id == id) else {
-        return;
-    };
-    let url = url.filter(|u| crate::web_page::parse_url(u).is_ok());
-    let before = tab.clone();
-    if let Some(url) = url {
-        tab.url = url.to_string();
-    }
-    if let Some(title) = title {
-        tab.title = Some(title.to_string()).filter(|t| !t.trim().is_empty());
-    }
-    if *tab != before {
-        save(core, &inner);
-    }
-}
-
-/// Ouvre (s'il n'existe pas) et affiche un onglet global, par-dessus le projet actif.
-pub fn web_open(core: &Core, id: String, url: &str, title: Option<String>) -> Result<()> {
-    crate::web_page::checked_id(&id)?;
-    let url = crate::web_page::parse_url(url)?.to_string();
-    let mut inner = core.tabs.lock();
-    if !inner.web.iter().any(|w| w.id == id) {
-        inner.web.push(WebTab {
-            id: id.clone(),
-            url,
-            title: title.filter(|t| !t.trim().is_empty()),
-        });
-    }
-    core.host.hide_global_pages(Some(&id));
-    inner.active_web = Some(id);
-    changed(core, &inner);
-    Ok(())
-}
-
-/// Retire un onglet global : sa vue est fermée, sauf `keep` (page déplacée vers un onglet de
-/// l'éditeur ou le panneau, qui garde sa vue et sa session). Le projet reprend la zone.
-pub fn web_close(core: &Core, id: &str, keep: bool) -> Result<()> {
-    crate::web_page::checked_id(id)?;
-    {
-        let mut inner = core.tabs.lock();
-        inner.web.retain(|w| w.id != id);
-        if inner.active_web.as_deref() == Some(id) {
-            inner.active_web = None;
-        }
-        changed(core, &inner);
-    }
-    if !keep {
-        core.host.close_page(id);
-    }
-    Ok(())
-}
-
-/// Nouvel ordre des onglets globaux (glisser-déposer dans la barre).
-pub fn web_reorder(core: &Core, ids: &[String]) {
-    let mut inner = core.tabs.lock();
-    inner.web = reordered(&inner.web, ids);
-    changed(core, &inner);
 }
 
 /// Met au premier plan l'onglet d'un projet (une question de Claude l'attend).
@@ -422,9 +339,8 @@ pub fn handle_second_instance(core: &Core, argv: &[String], cwd: &Path) {
         }
     }
     if core.host.show_window() {
-        // `show` fait un `show_all` GTK (tao) : il réaffiche aussi les vues masquées.
+        // Fenêtre réaffichée : seule la vue de l'onglet actif doit rester visible.
         settle(core);
-        // Avec un horodatage que mutter accepte (voir focus.rs).
         core.host.raise_window();
     }
 }
@@ -448,33 +364,6 @@ pub fn open_folder(core: &Core, path: Option<&Path>) -> Result<WorkspaceId> {
     };
     activate(core, &label)?;
     Ok(label)
-}
-
-/// Ce qui tourne encore dans un onglet (à confirmer avant de le fermer) : graphes,
-/// intégration, commandes des terminaux, sessions Claude.
-pub fn busy(core: &Core, label: &WorkspaceId) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(root) = root_of(core, label) {
-        for title in crate::scheduler::running_graphs(&root) {
-            out.push(format!("graphe « {title} »"));
-        }
-        if crate::integration::is_processing(&root) {
-            out.push("intégration du run".into());
-        }
-    }
-    for name in core.pty.busy(label) {
-        let session = core.assistants.session_label(&name);
-        out.push(session.unwrap_or_else(|| format!("terminal : {name}")));
-    }
-    out
-}
-
-/// Icône d'un projet ouvert ou récent (logo du dépôt), en data URL ; `None` sans icône.
-pub fn project_icon(core: &Core, path: &str) -> Option<String> {
-    use base64::Engine;
-    let (mime, bytes) = project_icon_data(core, path)?;
-    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Some(format!("data:{mime};base64,{data}"))
 }
 
 /// Comme [`project_icon`] : le type MIME de l'image et ses octets.
@@ -539,20 +428,10 @@ pub fn close(core: &Core, label: &WorkspaceId) -> Result<()> {
     };
     // Hors du verrou : le ménage consulte les onglets restants.
     crate::project::closed(core, &tab.label, tab.root.as_deref().map(Path::new));
-    core.host.close_pages_of(&tab.label);
     core.host.close_workspace(&tab.label);
     crate::mcp::announce(core, &roots(core));
     crate::lease::release_closed(&roots(core));
     activate(core, &next)
-}
-
-/// Interface d'une vue rechargée (Ctrl+R, HMR) : elle a perdu ses terminaux, ses sessions et
-/// ses pages web, arrêtés pour ne laisser aucun processus orphelin.
-pub fn reloaded(core: &Core, label: &WorkspaceId) {
-    core.pty.kill_owned(label);
-    core.lsp.kill_owned(label);
-    core.dap.kill_owned(label);
-    core.host.close_pages_of(label);
 }
 
 #[cfg(test)]
@@ -615,21 +494,6 @@ mod tests {
         assert_eq!(saved.active_web.as_deref(), Some("p1"));
     }
 
-    #[test]
-    fn web_tabs_reorder() {
-        let all = [
-            web("a", "https://a.test/"),
-            web("b", "https://b.test/"),
-            web("c", "https://c.test/"),
-        ];
-        let ids = |tabs: Vec<WebTab>| tabs.into_iter().map(|w| w.id).collect::<Vec<_>>();
-        assert_eq!(ids(reordered(&all, &["c".into(), "a".into()])), ["c", "a", "b"]);
-        // Identifiants inconnus ou répétés ignorés : aucun onglet perdu ni dupliqué.
-        assert_eq!(
-            ids(reordered(&all, &["x".into(), "b".into(), "b".into()])),
-            ["b", "a", "c"]
-        );
-    }
     /// Vie des onglets sans interface réelle : une vue par onglet activé, une seule visible.
     #[test]
     fn tabs_live_without_a_real_interface() {
@@ -648,9 +512,7 @@ mod tests {
             [
                 format!("open tab-2 {}", root.slash()),
                 "hide tab-1".into(),
-                "hide-pages tab-1".into(),
                 "show tab-2".into(),
-                "hide-global -".into(),
             ]
         );
         // Dossier déjà ouvert : le même onglet, sans nouvelle vue.
@@ -661,10 +523,7 @@ mod tests {
         assert!(host.take_events().iter().all(|e| e.name() == "tabs:changed"));
 
         close(&core, &second).unwrap();
-        assert_eq!(
-            host.take_calls(),
-            ["close-pages tab-2", "close tab-2", "show tab-1", "hide-global -"]
-        );
+        assert_eq!(host.take_calls(), ["close tab-2", "show tab-1"]);
         assert!(roots(&core).is_empty() && list(&core).active == first);
         crate::test_util::remove_dir(base);
     }

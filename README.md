@@ -1,117 +1,124 @@
 # IDEuh
 
-Workbench de développement léger : **éditeur + Git + terminal + Claude Code**, inspiré de l'ergonomie JetBrains sans en avoir le poids.
+Workbench de développement léger : **éditeur + Git + terminal + Claude Code**, inspiré de l'ergonomie JetBrains sans en avoir le poids. Application de bureau native, écrite en Rust avec [gpui](https://crates.io/crates/gpui) et [gpui-component](https://crates.io/crates/gpui-component), pour Linux et Windows.
 
-```
-┌──────────────┬───────────────────────────┬──────────────────┐
-│ Files        │                           │ Claude  [onglets]│
-│              │   Éditeur / Diff (Monaco) │ ▾ Conversations  │
-│──────────────│                           │ (vrai `claude`   │
-│ Changes      │                           │   dans un PTY)   │
-├──────────────┴───────────────────────────┴──────────────────┤
-│ Terminal  [onglets]                                          │
-└──────────────────────────────────────────────────────────────┘
-```
+Les panneaux (fichiers, modifications, historique, tâches, conversations, terminal, problèmes, débogage, recherche) se placent à gauche, à droite ou en bas, se replient, se masquent et se déplacent en glissant leur onglet. Au centre : l'éditeur, les diffs et les graphes de tâches.
 
-Disposition par défaut : chaque panneau (Files, Changes, Claude, Terminal) se **déplace en glissant sa barre** vers la zone gauche, droite ou basse, à la position voulue, et se **replie** d'un clic sur son titre. Les onglets (éditeur, sessions Claude, terminaux) se réordonnent au glisser. Toutes les barres ont la même hauteur.
+## Développer
 
-## Lancer
+L'application est dans `native/`, projet Cargo indépendant ; toute sa logique est dans `crates/ideuh-core`. La version de Rust est celle de `native/rust-toolchain.toml` : lancer les commandes depuis `native/` pour que rustup la prenne.
 
-Prérequis Linux : `webkit2gtk-4.1`, `libsoup-3.0` (voir [prérequis Tauri](https://v2.tauri.app/start/prerequisites/)).
+Prérequis Linux (Debian, Ubuntu) :
 
 ```bash
-npm install
-npm run tauri dev                         # rouvre le dernier projet
-npm run tauri dev -- -- ~/mon/projet      # ouvre un dossier précis
-npm run tauri build -- --bundles deb     # paquet .deb (~6 Mo) dans target/release/bundle/deb/
-npm run tauri build -- --bundles appimage  # AppImage (WebKitGTK embarqué) dans target/release/bundle/appimage/
+sudo apt-get install -y build-essential pkg-config libxcb1-dev libx11-xcb-dev libxkbcommon-dev \
+  libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev
 ```
+
+```bash
+cd native
+cargo run                    # l'application
+cargo run -- ~/mon/projet    # ouvre un dossier précis
+cargo build --release        # native/target/release/ideuh-native
+```
+
+L'AppImage et l'installateur Windows se construisent par les scripts de `native/packaging/` (voir [`native/README.md`](native/README.md), qui décrit aussi l'organisation du code de l'interface).
 
 ### Windows
 
-Prérequis : Windows 10 (1803) ou plus récent, [Build Tools de Visual Studio](https://visualstudio.microsoft.com/fr/visual-cpp-build-tools/) (« Développement Desktop en C++ »), WebView2 (fourni avec Windows 11), Rust, Node.js et [Git pour Windows](https://git-scm.com/download/win), dont le bash sert aussi à Claude Code.
+Prérequis : Windows 10 (1803) ou plus récent, [Build Tools de Visual Studio](https://visualstudio.microsoft.com/fr/visual-cpp-build-tools/) (« Développement Desktop en C++ »), Rust et [Git pour Windows](https://git-scm.com/download/win), dont le bash sert aussi à Claude Code.
 
-```powershell
-npm install
-npm run tauri dev
-npm run tauri build -- --bundles nsis    # installateur .exe dans target\release\bundle\nsis\
-```
+Différences avec Linux (isolées dans `crates/ideuh-core/src/platform.rs`) :
 
-Différences avec Linux (tout est isolé dans `crates/ideuh-core/src/platform.rs` et `src/lib/platform.ts`) :
-
-- Chemins : le backend les envoie à l'interface avec des `/` (`C:/Users/moi/projet/src/a.rs`), comme Claude Code les écrit dans `~/.claude.json`.
+- Chemins : le cœur les donne à l'interface avec des `/` (`C:/Users/moi/projet/src/a.rs`), comme Claude Code les écrit dans `~/.claude.json`.
 - Réglages dans `%APPDATA%\ideuh\` (`settings.toml`, `layout.json`), boîte à outils dans `%LOCALAPPDATA%\ideuh\toolchain\` (versions Windows des serveurs et runtimes, mêmes versions qu'ailleurs).
 - Terminaux : PowerShell 7 (`pwsh`) s'il est installé, sinon Windows PowerShell ; un autre shell se règle dans les Préférences.
 - Gates, `setup` des worktrees et commandes `sh` : bash de Git pour Windows (`CLAUDE_CODE_GIT_BASH_PATH`, sinon à côté de `git.exe`).
 - Processus (agents, serveurs de langage, débogueurs) arrêtés avec tous leurs descendants par `taskkill /T` ; ressources de la machine lues par les API du système (pas de charge moyenne).
 - Le bac à sable de Claude Code (autonomie « auto » des graphes) n'existe pas sous Windows : choisir « bypass ».
 
-## Publier une version
-
-```bash
-scripts/release.sh 1.0.0  # version mise à jour partout, commit « Version 1.0.0 » et tag v1.0.0
-git push --follow-tags    # la CI construit, signe et publie la version native dans les Releases
-```
-
-Le script (bash, sans node) refuse un arbre modifié, un tag existant ou une version d'un autre format que `X.Y.Z` ou `X.Y.Z-beta.N`. Il change la version des deux applications, `native/Cargo.toml` et `native/Cargo.lock` compris. Il lui faut cargo et les dépendances déjà en cache (`--offline`).
-
-La CI de release (`.github/workflows/release.yml`) publie la **version native** : `IDEuh-<version>-x86_64.AppImage` (construite sur Ubuntu 22.04, pour sa glibc ancienne), l'installateur `IDEuh-<version>-x64-setup.exe` (NSIS, par utilisateur), leurs signatures `.sig` et `SHA256SUMS`, avec des notes tirées des commits. La release reste un brouillon, que le serveur de mises à jour ignore, jusqu'à ce que ces cinq fichiers y soient. Elle refuse un tag qui ne correspond pas à la version, et ne modifie jamais une release déjà publiée. Une bêta est publiée en préversion : le serveur ne la propose pas tant que `INCLUDE_PRERELEASES` vaut `false`. Lancée à la main depuis l'onglet Actions, elle construit et signe sans rien publier (artefacts du run).
-
-### Mises à jour automatiques
-
-Le dépôt étant privé, les releases sont servies par `https://ideuh.jibaymcs.fr` (dépôt `service-developpement/ideuh-backend`, hébergé sur Dokploy), qui exige une clé d'accès. IDEuh cherche une nouvelle version au démarrage puis toutes les six heures (`crates/ideuh-core/src/updater.rs`) ; la version courante s'affiche dans la barre de titre, devient « Mise à jour X.Y.Z » quand il y en a une, et l'installation (téléchargement, vérification de la signature, remplacement de l'AppImage, redémarrage) se fait à la demande.
-
-- **Signature** : la CI signe l'AppImage et l'installateur avec `scripts/sign-release.sh` (binaire officiel `minisign`, épinglé par empreinte), au format de `tauri signer sign`, que vérifient les versions 0.4.x (plugin de Tauri) comme la version native ; la signature porte la version. Une release sans signature n'est pas proposée. Clé publique dans `tauri.conf.json` (`plugins.updater.pubkey`), clé privée et mot de passe dans les secrets du dépôt (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`), sauvegardés dans `~/.tauri/ideuh-updater.*` : sans eux, plus aucune mise à jour ne peut être signée.
-- **Clé d'accès** : secret `IDEUH_UPDATE_KEY`, compilé dans l'application par la CI (un tag sans lui échoue) ; un build local n'en a pas et ne cherche pas de mise à jour.
-- **Build local de l'AppImage Tauri** : `createUpdaterArtifacts` exige la clé de signature ; `TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/ideuh-updater.key)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat ~/.tauri/ideuh-updater.password)" npm run tauri build -- --bundles appimage`. Celui de la version native ne signe rien (voir `native/README.md`).
-
 ## Vérifications
 
 ```bash
-npm run check         # tout : types, traductions, formatage, tests de l'interface, clippy, tests Rust
-npm run format        # formate l'interface (Prettier) et le Rust (rustfmt), lignes de 120
-npm test              # tests de l'interface (Vitest, src/**/*.test.ts ; Tauri simulé : src/test/setup.ts)
+# À la racine : le cœur.
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Dans native/ : l'application (et le formatage du cœur, sa dépendance par chemin).
+cd native
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
 ```
 
-La CI GitHub Actions (`.github/workflows/ci.yml`) lance les mêmes vérifications à chaque push sur `master` et à chaque pull request.
+La CI GitHub Actions (`.github/workflows/ci.yml`) lance ces commandes sous Linux et Windows à chaque push sur `master` et à chaque pull request.
+
+## Publier une version
+
+```bash
+scripts/release.sh 1.0.0  # version mise à jour, commit « Version 1.0.0 » et tag v1.0.0
+git push --follow-tags    # la CI construit, signe et publie dans les Releases
+```
+
+Le script refuse un arbre modifié, un tag existant ou une version d'un autre format que `X.Y.Z` ou `X.Y.Z-beta.N`. La version vit dans `native/Cargo.toml` et `crates/ideuh-core/Cargo.toml`, et dans les deux `Cargo.lock`. Il lui faut cargo et les dépendances déjà en cache (`--offline`).
+
+La CI de release (`.github/workflows/release.yml`) publie `IDEuh-<version>-x86_64.AppImage` (construite sur Ubuntu 22.04, pour sa glibc ancienne), l'installateur `IDEuh-<version>-x64-setup.exe` (NSIS, par utilisateur), leurs signatures `.sig` et `SHA256SUMS`, avec des notes tirées des commits. La release reste un brouillon, que le serveur de mises à jour ignore, jusqu'à ce que ces cinq fichiers y soient. Elle refuse un tag qui ne correspond pas à la version, et ne modifie jamais une release déjà publiée. Une bêta est publiée en préversion : le serveur ne la propose pas tant que `INCLUDE_PRERELEASES` vaut `false`. Lancée à la main depuis l'onglet Actions, elle construit et signe sans rien publier (artefacts du run).
+
+### Mises à jour automatiques
+
+Le dépôt étant privé, les releases sont servies par `https://ideuh.jibaymcs.fr` (dépôt `service-developpement/ideuh-backend`, hébergé sur Dokploy), qui exige une clé d'accès. IDEuh cherche une nouvelle version au démarrage puis toutes les six heures (`crates/ideuh-core/src/updater.rs`) ; la version courante s'affiche dans la barre d'état, mise en avant quand une mise à jour existe, et l'installation (téléchargement, vérification de la signature, remplacement de l'application, redémarrage) se fait à la demande.
+
+- **Signature** : la CI signe l'AppImage et l'installateur avec `scripts/sign-release.sh` (binaire officiel `minisign`, épinglé par empreinte), au format de `tauri signer sign` ; la signature porte la version. Une release sans signature n'est pas proposée. Clé publique dans `native/src/app/updates.rs`, figée par `crates/ideuh-core/tests/contracts/updater.json` ; clé privée et mot de passe dans les secrets du dépôt (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`), sauvegardés dans `~/.tauri/ideuh-updater.*` : sans eux, plus aucune mise à jour ne peut être signée.
+- **Clé d'accès** : secret `IDEUH_UPDATE_KEY`, compilé dans l'application par la CI (un tag sans lui échoue) ; un build local n'en a pas et ne cherche pas de mise à jour.
+
+## Compatibilité avec les installations Tauri (0.4.x)
+
+Une installation 0.4.x se met à jour vers l'application actuelle par son propre bouton. Ce qui doit rester tel quel pour cela :
+
+- **Mêmes dossiers de données** (identifiant `fr.jibaymcs.ideuh`) et mêmes réglages (`ideuh`) : projets récents, onglets, disposition et points d'arrêt sont repris. Le détail des données reprises est dans `crates/ideuh-core/tests/contracts/README.md`.
+- **Même clé de signature** : les versions installées n'acceptent que les fichiers signés par elle. Les noms des secrets gardent « TAURI ».
+- **Même nom d'installation Windows** : l'installateur NSIS reprend le dossier, les clés de registre, les raccourcis et le nom `ideuh.exe` (`native/packaging/windows/installer.nsi`).
 
 ## Raccourcis
 
+Personnalisables dans les Préférences (`[keys]` de `settings.toml`).
+
 | Raccourci                               | Action                                                           |
 | --------------------------------------- | ---------------------------------------------------------------- |
-| `Alt+1` / `Alt+2` / `Alt+3` (`Alt+F12`) | Afficher / replier Files, Claude, Terminal (où qu'ils soient)    |
-| `Ctrl+P`                                | Rechercher un fichier (sans requête : fichiers récents)          |
-| `Ctrl+T`                                | Rechercher un symbole dans le projet (classe, méthode, fonction) |
+| `Alt+1` / `Alt+2` / `Alt+3` (`Alt+F12`) | Afficher / replier Fichiers, Conversations, Terminal             |
+| `Ctrl+P`                                | Rechercher un fichier                                            |
+| `Ctrl+T` / `Ctrl+F12`                   | Symbole du projet / symboles du fichier                          |
 | `Ctrl+Maj+F`                            | Rechercher dans les fichiers (reprend la sélection de l'éditeur) |
-| `Ctrl+Maj+P`                            | Palette de commandes (fichiers, Git, panneaux, Claude, analyse…) |
+| `Ctrl+Maj+P`                            | Palette de commandes                                             |
 | `Ctrl+Entrée` / `Ctrl+Maj+Entrée`       | Dans le message de commit : Commit / Commit et push              |
-| `Ctrl+S`                                | Enregistrer                                                      |
-| `Ctrl+W`                                | Fermer l'onglet                                                  |
+| `Ctrl+S` / `Ctrl+W`                     | Enregistrer / fermer l'onglet                                    |
 | `Ctrl+O`                                | Ouvrir un dossier                                                |
 | `Ctrl+,`                                | Préférences                                                      |
+| `Ctrl+F` / `Ctrl+H` / `Ctrl+G`          | Chercher, remplacer, aller à la ligne                            |
+| `Ctrl+Maj+O`                            | Orchestrer                                                       |
 | `Ctrl+Maj+N`                            | Nouvelle conversation Claude                                     |
 | `Ctrl+Alt+K`                            | Envoyer la sélection (ou le fichier) à Claude                    |
-| `Ctrl+Maj+T`                            | Nouveau terminal                                                 |
-| `Ctrl+Maj+C` / `Ctrl+Maj+V`             | Copier / coller dans un terminal                                 |
+| `Ctrl+Maj+T` / `Ctrl+Alt+F`             | Nouveau terminal / chercher dans le terminal                     |
+| `Ctrl+PageHaut` / `Ctrl+PageBas`        | Projet précédent / suivant                                       |
+| `F5`, `Maj+F5`, `F9`, `F10`, `F11`      | Débogage : lancer, arrêter, point d'arrêt, pas à pas             |
+| `Ctrl+Maj+Q`                            | Quitter                                                          |
 
-Clic droit : menus propres à IDEuh partout (le menu de WebKit, avec « Inspecter l'élément », est désactivé, même en développement). Onglets de l'éditeur : fermer, fermer les autres / à gauche / à droite / non modifiés / tous, voir le diff ou le fichier, sélectionner dans l'arborescence, envoyer à Claude, copier le chemin. Barres des panneaux : replier, masquer, déplacer vers une autre zone, réinitialiser la disposition. Sessions Claude : fermer (autres, à gauche, à droite), relancer, copier l'identifiant, retirer de la liste. Terminaux : fermer (autres, à gauche, à droite), nouveau terminal ; dans le terminal : copier, coller, tout sélectionner, effacer. Champs de saisie : couper, copier, coller, tout sélectionner.
-
-Les raccourcis `Ctrl+…` sont ignorés quand le focus est dans un terminal (`Ctrl+S`, `Ctrl+W`, `Ctrl+P` y ont déjà un sens).
-Clic droit dans l'explorateur : créer, renommer, supprimer (vers la corbeille), copier le chemin.
+Dans un terminal, les raccourcis qui y ont déjà un sens (`Ctrl+S`, `Ctrl+W`…) vont au programme.
 
 ## Réglages
 
-`~/.config/ideuh/settings.toml`, documenté clé par clé, rechargé à chaud quand on l'édite à la main. Aussi éditable depuis l'écran Préférences (`Ctrl+,`) : thème (sombre, clair, système), polices, shell, rendu WebGL des terminaux, binaire et options de lancement de `claude`, exclusions du watcher.
+`~/.config/ideuh/settings.toml`, documenté clé par clé, rechargé à chaud quand on l'édite à la main. Aussi éditable depuis les Préférences (`Ctrl+,`) : thème (sombre, clair, système), polices, shell, raccourcis, binaire et options de lancement de `claude`, exclusions du watcher.
 
 ## Icônes de fichiers
 
-Icônes selon le type de fichier, celles de la nouvelle interface des IDE JetBrains (expUI, licence Apache 2.0, `src/assets/file-icons/`, mises à jour par `scripts/fetch-file-icons.sh`), en variantes claire et sombre selon le thème : arbre, onglets, Ctrl+P, Changes, recherche, historique, problèmes. Dossiers comme dans JetBrains : `src` en bleu (sources), `test`/`tests` en vert, `.github` avec son logo, dossiers ignorés par Git en orange (`dist`, `node_modules`, `target`…). Correspondances dans `src/lib/fileIcons.ts`.
+Icônes selon le type de fichier, celles de la nouvelle interface des IDE JetBrains (expUI, licence Apache 2.0, `native/assets/icons/files/`, mises à jour par `scripts/fetch-file-icons.sh`), en variantes claire et sombre selon le thème. Les correspondances avec les noms de fichiers et de dossiers sont dans `native/src/ui/explorer/icons.rs`. Les autres icônes sont des SVG de [Lucide](https://lucide.dev).
 
 ## Langue
 
-Interface en français ou en anglais : Préférences > Apparence > Langue (`[appearance] language` : `"auto"` = langue du système, `"fr"`, `"en"`), appliquée à chaud. Les messages d'erreur du backend et `settings.toml` restent en français.
+Interface en français ou en anglais : Préférences > Apparence > Langue (`[appearance] language` : `"auto"` = langue du système, `"fr"`, `"en"`), appliquée à chaud. `settings.toml` reste en français.
 
-Traductions dans `locales/<langue>/<domaine>.json` (partagées avec la version native) (clé `domaine.chemin`, ex. `git.commit.button`), lues par `t()` (`src/lib/i18n.ts`) avec paramètres `{nom}` et pluriels (`_one` / `_other`). `npm run i18n:check` vérifie que les deux langues ont les mêmes clés et que toutes les clés utilisées existent.
+Traductions dans `locales/<langue>/<domaine>.json` (clé `domaine.chemin`, ex. `git.commit.button`), avec paramètres `{nom}` et pluriels (`_one` / `_other`), chargées par `crates/ideuh-core/src/i18n/`. Le test `crates/ideuh-core/tests/i18n.rs` vérifie que les deux langues ont les mêmes clés et que toutes les clés utilisées existent.
 
 ## Sécurité et bypass
 
@@ -138,45 +145,42 @@ IDEuh installe et gère **lui-même** ses serveurs de langage, runtimes compris,
 - npm (pour Intelephense) tourne avec le Node géré, un cache et des `npmrc` propres à IDEuh : la configuration npm de l'utilisateur n'est ni lue ni modifiée.
 - **Préférences > Langages** sépare ce qui est _géré par IDEuh_ (versions, tailles, installer / désinstaller) de ce qui est _détecté sur le système_ (information). Le serveur du système n'est utilisé que si on l'active pour ce langage (`[lsp.<langage>] use_system = true` dans `settings.toml`).
 - La chaîne d'outils **du projet** (cargo, Gradle, SDK Android…) reste celle de l'utilisateur ; IDEuh signale quand elle manque.
-- Installation aussi possible en console, avec exactement le même code : `ideuh --install <php|csharp|java|kotlin|rust|typescript>` (préparer une machine, scripts).
-- **TypeScript et JavaScript** (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`…) : serveur intégré au compilateur natif TypeScript 7 (Go), sans Node ni dépendance ; contexte du projet complet (`tsconfig.json`, `node_modules`). Diagnostics en mode « pull » (LSP 3.17), redemandés pour tous les fichiers ouverts à chaque modification. Le service TypeScript intégré à Monaco est désactivé : sans serveur, ces fichiers gardent la coloration seulement.
+- Installation aussi possible en console, avec exactement le même code : `ideuh-native --install <php|csharp|java|kotlin|rust|typescript>` (préparer une machine, scripts).
+- **TypeScript et JavaScript** (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`…) : serveur intégré au compilateur natif TypeScript 7 (Go), sans Node ni dépendance ; contexte du projet complet (`tsconfig.json`, `node_modules`). Diagnostics en mode « pull » (LSP 3.17), redemandés pour tous les fichiers ouverts à chaque modification.
 - Particularités validées :
   - **C#** : csharp-ls charge la solution (`.sln`/`.slnx`) ou les `.csproj` via le MSBuild du SDK .NET géré ; les messages de Roslyn sont en français.
   - **Java** : jdtls importe Maven / Gradle ; un dossier de sources nu fonctionne aussi (« projet invisible »). Index par projet dans `toolchain/.state/jdtls/`.
   - **Kotlin** : le serveur de JetBrains exige un **projet Gradle ou Maven** (il n'analyse pas des fichiers isolés) ; l'import passe par le Gradle du projet (wrapper). Le support des projets Android par ce serveur est encore limité.
   - **Rust** : diagnostics fournis par `cargo check` (chaîne d'outils du projet, `rust-src` requis pour la bibliothèque standard).
-- Fonctions : diagnostics, complétion, survol, aide aux signatures, aller à la définition / déclaration / implémentation (`F12`, `Ctrl+clic`), références, symboles, surlignage, formatage, renommage, correctifs rapides.
+- Fonctions : diagnostics, complétion, survol, aide aux signatures, aller à la définition (`F12`, `Ctrl+clic`), formatage (`Alt+Maj+F`), renommage (`F2`), correctifs rapides (`Ctrl+.`).
 - **Quand les serveurs tournent** (`[analysis]` dans `settings.toml`, Préférences > Langages, ou le menu de l'indicateur) :
-  - `on-demand` (par défaut) : un serveur ne démarre qu'au premier **geste de l'utilisateur** sur un fichier du langage (clic dans l'explorateur, Ctrl+P, clic sur un onglet, clic ou frappe dans l'éditeur). La restauration des onglets et les fichiers modifiés par Claude ne démarrent rien : pratique pour un développement 100 % Claude.
+  - `on-demand` (par défaut) : un serveur ne démarre qu'au premier **geste de l'utilisateur** sur un fichier du langage (ouverture, clic ou frappe dans l'éditeur). La restauration des onglets et les fichiers modifiés par Claude ne démarrent rien : pratique pour un développement 100 % Claude.
   - `auto` : dès qu'un fichier du langage est ouvert.
   - `off` : aucun serveur.
   - **Mise en veille** : un serveur sans interaction depuis `idle_stop_minutes` (15 par défaut, 0 = jamais) est arrêté ; le prochain geste le relance. Ses diagnostics disparaissent avec lui.
-- **Problèmes** (panneau du bas, déplaçable) : tous les diagnostics des serveurs actifs, regroupés par fichier, filtrables par gravité ; un clic ouvre le fichier à la ligne. Pastille = erreurs + avertissements.
-- **Symboles du projet** (`Ctrl+T`) : recherche `workspace/symbol` sur tous les serveurs actifs ; l'ouvrir réveille les serveurs des langages des onglets ouverts (geste de l'utilisateur).
-- Le journal de chaque serveur indique la raison de son démarrage (clic dans l'éditeur, ouverture d'un fichier, menu, etc.).
-- Indicateur d'état à droite de la barre d'onglets (actif, en veille, désactivé) : démarrer, mettre en veille, redémarrer, changer de mode, afficher le journal.
-- Client LSP propre à IDEuh (`src/lib/lsp/`) : celui fourni avec Monaco 0.57 démarre les serveurs sans dossier de projet et met les URI en minuscules (chemins faux sous Linux).
+- **Problèmes** (panneau du bas, à côté des terminaux) : les diagnostics des serveurs actifs, par fichier ; un clic ouvre le fichier à l'endroit signalé.
+- **Symboles du projet** (`Ctrl+T`) : recherche dans l'index du cœur (tree-sitter), qui marche aussi sans serveur.
+- L'état du serveur du fichier affiché donne le démarrage, la mise en veille, le mode d'analyse et le journal.
+- Client LSP propre à IDEuh : `crates/ideuh-core/src/lsp_client/`.
 
 ## Disposition
 
-Menu **Afficher** (à droite du sélecteur de projet) : masquer complètement un panneau (Files, Changes, Claude, Terminal, Problèmes, Historique, Recherche) ou le réafficher à sa place, et réinitialiser la disposition. Un panneau masqué continue de tourner (sessions Claude, terminaux). Les panneaux se déplacent en glissant leur barre.
+Chaque panneau s'affiche, se masque ou se déplace ; l'éditeur peut aussi être masqué, les panneaux prennent alors sa place. Ouvrir un fichier, un graphe ou un diff le réaffiche. Un panneau masqué ou replié ne perd pas son état : les terminaux continuent de tourner. La palette permet de réinitialiser la disposition.
 
-L'éditeur (zone centrale) peut aussi être masqué : bouton de la barre de titre entre « gauche » et « bas », menu Afficher ou palette. Les panneaux latéraux prennent alors sa place (celui de droite d'abord), ou la zone basse s'il n'y en a pas. Les onglets restent ouverts ; ouvrir soi-même un fichier (arbre, Ctrl+P, recherche, Changes, historique, aller à la définition…) réaffiche l'éditeur et lui donne le focus, contrairement à la restauration de session ou aux modifications de Claude.
-
-Positions, tailles, panneaux repliés et masqués sont enregistrés dans `~/.config/ideuh/layout.json` (à côté de `settings.toml`) : la même disposition pour la version de développement et la version installée.
+La disposition est commune à tous les projets et enregistrée sous la clé `native` de `~/.config/ideuh/layout.json` (à côté de `settings.toml`).
 
 ## Session
 
-À la réouverture d'un projet, IDEuh restaure les onglets, les conversations Claude ouvertes (lancées seulement au premier affichage), les terminaux et les dossiers dépliés.
+À la réouverture d'un projet, IDEuh restaure les onglets, les dossiers dépliés, le nombre de terminaux et les conversations Claude ouvertes, sans les relancer.
 
 ## Architecture
 
-Le code Rust est un espace de travail Cargo (`Cargo.toml`, `Cargo.lock` et `target/` à la racine) de deux crates ; `native/` (version native en cours d'écriture, gpui, sur le même cœur : voir `native/README.md`) garde le sien.
+Deux projets Cargo : la racine (`Cargo.toml`, `Cargo.lock`, `target/`) porte le cœur, `native/` porte l'application et garde les siens.
 
-- **`src-tauri/`** (Rust, Tauri 2) : l'application. `commands/` (commandes appelées par l'interface, sans logique), `adapter.rs` (fenêtre, dialogues, événements : ce que le cœur attend de Tauri), `browser.rs` (pages web natives), `focus.rs` (activation de la fenêtre sous X11).
-- **`crates/ideuh-core/`** (Rust, sans Tauri, vérifié par un test) : toute la logique et tout ce qui touche au système.
+- **`native/`** (Rust, gpui) : l'interface et son branchement sur le cœur. Voir [`native/README.md`](native/README.md).
+- **`crates/ideuh-core/`** : toute la logique et tout ce qui touche au système, sans rien dessiner.
   - `core/` : ce que la logique voit de l'interface qui l'héberge (`Core`, `Host`, `CoreEvent`, flux), voir son `README.md`.
-  - `pty.rs` : pseudo-terminaux (`portable-pty`), sortie en flux (regroupée et décodée en UTF-8 par `src-tauri/src/commands/pty.rs`).
+  - `pty.rs` : pseudo-terminaux (`portable-pty`), sortie en flux.
   - `git.rs` : lecture via `git2` : statut, écart avec la branche suivie, branches, historique, fichiers d'un commit, contenu à une révision, stashs.
   - `git_cli.rs` : écritures via la commande `git` du système (hooks, signature, identifiants SSH de l'utilisateur) : commit des fichiers cochés, amend, annulation, push / pull / fetch, branches, fusion, revert, stash ; génération du message par `claude -p`.
   - `search.rs` : recherche de texte dans le projet (walker parallèle de `ignore`, `.gitignore` respecté).
@@ -185,36 +189,30 @@ Le code Rust est un espace de travail Cargo (`Cargo.toml`, `Cargo.lock` et `targ
   - `settings.rs` : réglages TOML, rechargement à chaud.
   - `guard.rs` : garde-fou des chemins (projet ouvert uniquement, sauf bypass).
   - `conversations.rs` : registre `.ideuh/conversations/` et lecture des transcripts Claude.
-  - `tasks.rs` : tâches parallèles (branche `agent/<slug>` + worktree + session Claude), état dans `.ideuh/ideuh.db` (SQLite).
+  - `tasks/` : tâches parallèles (branche `agent/<slug>` + worktree + session Claude), état dans `.ideuh/ideuh.db` (SQLite).
   - `gates.rs` : vérifications des tâches (détection, `.ideuh/gates.toml`, exécution bornée et annulable, rapport).
   - `resources.rs` : ressources des gates partagées par toute la machine (verrous de fichiers, file d'attente, barrière exclusive).
   - `reviewer.rs` : relecture des tâches par un second Claude en lecture seule, sortie structurée.
-  - `orchestrator.rs` : Planner (objectifs → plan structuré), validation du plan (dépendances, cycles, chemins), graphes enregistrés.
+  - `orchestrator/` : Planner (objectifs → plan structuré), validation du plan (dépendances, cycles, chemins), graphes enregistrés.
   - `alerts.rs` : alertes de bureau (affichées par `Host::notify`) selon les réglages et le focus.
-  - `scheduler.rs` : ordonnanceur des graphes (dépendances, parallélisme, verrous, pause au seuil de quota) et fil de chaque nœud (agent sans interface, gates, réparation, relecture, intégration), reprise après fermeture.
+  - `scheduler/` : ordonnanceur des graphes (dépendances, parallélisme, verrous, pause au seuil de quota) et fil de chaque nœud (agent sans interface, gates, réparation, relecture, intégration), reprise après fermeture.
   - `integration.rs` : file d'intégration (`ideuh/run-N` dans son worktree, fusion et gates une tâche à la fois, en tâche de fond), relecture et fusion du run.
   - `claude_cli.rs` : `claude mcp list` et commandes slash de l'utilisateur, du projet et des plugins.
   - `hooks.rs` : état des sessions Claude via les hooks (socket local + relais `ideuh --hook`).
   - `review.rs` : fichiers modifiés par une conversation et leur état avant celle-ci.
   - `toolchain.rs` : boîte à outils (catalogue épinglé, téléchargement, vérification, installation).
-  - `lsp.rs` : processus des serveurs de langage (groupe de processus) et relais JSON-RPC.
+  - `lsp.rs`, `lsp_client/` : processus des serveurs de langage et client LSP.
   - `watch.rs` : surveillance de fichiers limitée aux vraies modifications (les lectures sont ignorées).
-- **`src/`** (TypeScript, SolidJS) : l'interface. Monaco pour l'éditeur et le diff, xterm.js pour les terminaux.
-  - `components/Dock.tsx` : zones et panneaux déplaçables. Le contenu de chaque panneau est créé une seule fois puis déplacé dans le DOM : les sessions Claude et les terminaux survivent aux déplacements.
-  - `lib/drag.ts` : glisser-déposer aux événements pointeur (le drag-and-drop HTML5 est peu fiable sous WebKitGTK).
-  - `lib/store.ts` : état central et notifications ; les actions sont rangées par domaine : `layout.ts` (panneaux, `layout.json`), `tabs.ts` (onglets, navigation), `explorer.ts` (arbre), `conversations.ts` (Claude), `project.ts` (projet, session, Git, terminaux). `layoutModel.ts` ne dépend de rien (le store en a besoin à sa création).
-  - `lib/popover.ts` : fermeture des menus et listes au clic extérieur et sur Échap.
-  - `styles/` : feuilles de style par zone de l'interface, importées dans l'ordre de la cascade par `styles/index.css`.
 
 ## Git
 
-- **Changes** : chaque fichier modifié a une case à cocher (tout est coché par défaut, y compris ce qui apparaît ensuite) ; seuls les fichiers cochés partent dans le commit (`git commit --only`) : ce qui est indexé ailleurs n'est pas emporté. Clic : diff ; clic droit : ouvrir, envoyer à Claude, copier le chemin, **annuler les modifications** (retour au dernier commit, nouveaux fichiers à la corbeille).
+- **Modifications** : chaque fichier modifié a une case à cocher (tout est coché par défaut, y compris ce qui apparaît ensuite) ; seuls les fichiers cochés partent dans le commit (`git commit --only`) : ce qui est indexé ailleurs n'est pas emporté. Clic : diff ; clic droit : ouvrir, envoyer à Claude, copier le chemin, **annuler les modifications** (retour au dernier commit, nouveaux fichiers à la corbeille).
 - **Zone de commit** sous la liste : message (gardé par projet jusqu'au commit), **Amend** (reprend le message du dernier commit), **Commit**, **Commit et push**.
-- **✳ Générer** : Claude rédige le message à partir du diff des fichiers cochés et des derniers commits (pour la langue et le style). Lancé en `claude -p --model <modèle>` sans outils, sans MCP ni réglages utilisateur, et sans transcript (rien n'apparaît dans les conversations). Annulable. La roue dentée ouvre Préférences > Git : modèle (`[git] commit_model`, `sonnet` par défaut, `haiku` plus rapide) et consignes (`commit_prompt`).
-- **Branche** (barre de titre) : nom, ↑ commits à pousser, ↓ commits à récupérer. Le menu propose Fetch, Pull, Push (ou Publier, avec `-u`, pour une branche sans suivi ; « Forcer le push » en `--force-with-lease` si les branches ont divergé), + Branche, et pour chaque branche locale ou distante : basculer (une branche distante crée la branche locale qui la suit), nouvelle branche d'ici, fusionner dans la branche courante, renommer, supprimer (confirmation, puis proposition de forcer si elle n'est pas fusionnée).
-- **Fusion en conflit** : bandeau dans Changes (fichiers C), à terminer par un commit ou à abandonner.
-- **Stash** (bouton de la barre de Changes) : mettre de côté avec une description (nouveaux fichiers inclus au choix), réappliquer, appliquer en gardant le stash, supprimer.
-- **Historique** (panneau, en bas par défaut) : commits de la branche courante avec branches et tags, point plein = pas encore poussé. Filtre par message, auteur, hash ou branche. Clic : message complet et fichiers ; clic sur un fichier : ses changements dans le commit (lecture seule). Clic droit : copier le hash ou le message, nouvelle branche ici, revert.
+- **Générer** : Claude rédige le message à partir du diff des fichiers cochés et des derniers commits (pour la langue et le style). Lancé en `claude -p --model <modèle>` sans outils, sans MCP ni réglages utilisateur, et sans transcript (rien n'apparaît dans les conversations). Annulable. Réglages dans Préférences > Git : modèle (`[git] commit_model`, `sonnet` par défaut, `haiku` plus rapide) et consignes (`commit_prompt`).
+- **Branche** : nom, ↑ commits à pousser, ↓ commits à récupérer. Le menu propose Fetch, Pull, Push (ou Publier, avec `-u`, pour une branche sans suivi ; « Forcer le push » en `--force-with-lease` si les branches ont divergé), + Branche, et pour chaque branche locale ou distante : basculer (une branche distante crée la branche locale qui la suit), nouvelle branche d'ici, fusionner dans la branche courante, renommer, supprimer (confirmation, puis proposition de forcer si elle n'est pas fusionnée).
+- **Fusion en conflit** : bandeau dans Modifications, à terminer par un commit ou à abandonner.
+- **Stash** (panneau Modifications) : mettre de côté avec une description (nouveaux fichiers inclus au choix), réappliquer, appliquer en gardant le stash, supprimer.
+- **Historique** (panneau) : commits de la branche courante avec branches et tags, point plein = pas encore poussé. Filtre par message, auteur, hash ou branche. Clic : message complet et fichiers ; clic sur un fichier : ses changements dans le commit (lecture seule). Clic droit : copier le hash ou le message, nouvelle branche ici, revert.
 - Les opérations réseau ne peuvent pas rester bloquées sur une demande de mot de passe (processus sans terminal, `GIT_TERMINAL_PROMPT=0`) : agent SSH ou `SSH_ASKPASS` nécessaires pour une clé protégée.
 - Un commit fait dans le terminal (ou par Claude) est vu immédiatement : le watcher suit `HEAD`, l'index, les refs et les fichiers d'opération en cours.
 
@@ -224,7 +222,7 @@ Panneau **Recherche** (`Ctrl+Maj+F`) : texte ou expression régulière, respect 
 
 ## Palette de commandes
 
-`Ctrl+Maj+P` : toutes les actions au clavier (fichiers, Git, Claude, panneaux, thème, analyse du code), avec leur raccourci. Les dernières commandes utilisées sont proposées en tête.
+`Ctrl+Maj+P` : les actions au clavier (fichiers, Git, Claude, panneaux, thème, débogage), avec leur raccourci.
 
 ## Conversations Claude
 
@@ -234,20 +232,20 @@ Panneau **Recherche** (`Ctrl+Maj+F`) : texte ou expression régulière, respect 
 
 - **Nouvelle conversation** : IDEuh génère l'UUID et lance `claude --session-id <uuid>`, ce qui permet de connaître l'identifiant immédiatement.
 - **Reprise** : `claude --resume <uuid>` dès que Claude a écrit un transcript.
-- **Titres** : lus dans les transcripts de Claude (`~/.claude/projects/<chemin-encodé>/<uuid>.jsonl`) : titre `/rename` > titre généré par Claude > premier prompt. Un titre donné dans IDEuh (double-clic) est prioritaire.
+- **Titres** : lus dans les transcripts de Claude (`~/.claude/projects/<chemin-encodé>/<uuid>.jsonl`) : titre `/rename` > titre généré par Claude > premier prompt. Un titre donné dans IDEuh est prioritaire.
 - Les sessions lancées hors d'IDEuh (ex. `claude` dans un terminal) apparaissent aussi, en italique.
 - Le stockage interne de Claude n'est jamais modifié, seulement lu.
 - **Options de lancement** (Préférences > Claude, ou `[claude]` dans `settings.toml`) : `args` sont ajoutées à chaque session (ex. `"--model sonnet"`, `"--effort high"`), `bypass_args` en plus quand le switch Bypass est actif. Une option et sa valeur par entrée, découpées comme dans un shell. `--session-id`, `--resume`, `--continue`, `--print` et `--settings` sont refusées : IDEuh les gère lui-même. Après un changement, les sessions ouvertes proposent d'être relancées (`--resume`, même conversation).
 
 ### Intégration
 
-- **État des sessions** : les sessions lancées par IDEuh reçoivent, via `--settings`, des hooks (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `SessionEnd`) qui exécutent `ideuh --hook`. Ce relais transmet l'événement à l'application par un socket Unix local (`$XDG_RUNTIME_DIR/ideuh-<pid>.sock`). Pastille sur les onglets et dans la liste : rouage = travaille, orange = attend une réponse, vert = au repos. La fenêtre est signalée quand Claude attend alors qu'elle est en arrière-plan. Ces hooks s'ajoutent à ceux de l'utilisateur, qui restent actifs.
-- **Envoyer à Claude** (clic droit ou `Ctrl+Alt+K` dans l'éditeur, clic droit dans l'explorateur) : insère `@fichier#L10-20` dans la session active, ou en crée une et l'envoie dès qu'elle est prête.
-- **Conversations** : liste repliable en haut du panneau Claude.
-- **Commandes slash** (bouton `/` de la barre Claude) : aide-mémoire des commandes de Claude Code (doc de la v2.1.289), classées par thème, plus vos commandes et skills (`~/.claude/`, `.claude/` du projet, plugins installés), relus à chaque ouverture. Filtre sans accents, flèches et Entrée ; un clic insère la commande dans la session active sans la valider.
-- **Quota de l'abonnement** (badge ✳ de la barre de titre) : la limite la plus entamée en barre (vert, orange au-delà de 60 %, rouge au-delà de 85 %) ; un clic montre chaque limite (session de 5 h, semaine tous modèles, semaine par modèle) avec son échéance, et le détail de ce qui pèse sur la consommation. Source : `claude -p "/usage"`, exécuté localement (aucune requête au modèle, ≈ 1 s, sans transcript) au démarrage, toutes les 5 minutes et peu après la fin d'une réponse de Claude.
-- **Serveurs MCP** (bouton `MCP` de la barre de titre) : connectés / en échec selon `claude mcp list`, lancé depuis le projet à son ouverture et sur « Revérifier » (≈ 4 s : Claude démarre chaque serveur pour le tester). Les échecs d'abord, avec leur raison ; « Gérer dans la session » insère `/mcp`.
-- **Fichiers modifiés par une conversation** : chevron ▸ devant chaque conversation. Un clic ouvre le diff « avant la conversation / maintenant », reconstitué à partir des sauvegardes de Claude (`~/.claude/file-history/`). Le bouton ✳ de « Changes » filtre la liste sur la conversation active.
+- **État des sessions** : les sessions lancées par IDEuh reçoivent, via `--settings`, des hooks (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `SessionEnd`) qui exécutent `ideuh --hook`. Ce relais transmet l'événement à l'application par un socket Unix local (`$XDG_RUNTIME_DIR/ideuh-<pid>.sock`). Pastille sur les onglets et dans la liste : rouage = travaille, orange = attend une réponse, vert = au repos. Une alerte de bureau prévient quand Claude attend alors qu'IDEuh est en arrière-plan. Ces hooks s'ajoutent à ceux de l'utilisateur, qui restent actifs.
+- **Envoyer à Claude** (`Ctrl+Alt+K` dans l'éditeur, ou clic droit) : insère `@fichier#L10-20` dans la session active, ou en crée une et l'envoie dès qu'elle est prête.
+- **Conversations** : le panneau Conversations liste les sessions ; une session s'ouvre dans un onglet du terminal.
+- **Commandes slash** (bouton `/` du panneau Conversations) : aide-mémoire des commandes de Claude Code (doc de la v2.1.289), classées par thème, plus vos commandes et skills (`~/.claude/`, `.claude/` du projet, plugins installés), relus à chaque ouverture. Filtre sans accents, flèches et Entrée ; un clic insère la commande dans la session active sans la valider.
+- **Quota de l'abonnement** (barre d'état) : la limite la plus entamée en jauge (vert, orange au-delà de 60 %, rouge au-delà de 85 %) ; un clic montre chaque limite (session de 5 h, semaine tous modèles, semaine par modèle) avec son échéance, et le détail de ce qui pèse sur la consommation. Source : `claude -p "/usage"`, exécuté localement (aucune requête au modèle, ≈ 1 s, sans transcript) au démarrage, toutes les 5 minutes et peu après la fin d'une réponse de Claude.
+- **Serveurs MCP** (barre d'état) : connectés / en échec selon `claude mcp list`, lancé depuis le projet à son ouverture et sur « Revérifier » (≈ 4 s : Claude démarre chaque serveur pour le tester). Les échecs d'abord, avec leur raison ; « Gérer dans la session » insère `/mcp`.
+- **Fichiers modifiés par une conversation** : chevron ▸ devant chaque conversation. Un clic ouvre le diff « avant la conversation / maintenant », reconstitué à partir des sauvegardes de Claude (`~/.claude/file-history/`). Le panneau Modifications peut se limiter à la conversation active.
 - Les variables d'environnement qui identifient un Claude parent (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`…) sont retirées des terminaux : sans ça, un IDEuh lancé depuis une session Claude ouvrirait des sessions qui n'enregistrent pas leur transcript.
 
 Le binaire `claude` est cherché dans le `PATH`, puis dans `~/.local/bin`, `~/.claude/local`… La variable `IDEUH_CLAUDE_BIN` permet de forcer un chemin.
@@ -256,21 +254,21 @@ Le binaire `claude` est cherché dans le `PATH`, puis dans `~/.local/bin`, `~/.c
 
 Premier palier de l'orchestrateur : plusieurs Claude travaillent en même temps sur le même projet, chacun dans sa branche et son dossier de travail, sans se marcher dessus (index Git, fichiers générés, verrous de dépendances).
 
-- **Nouvelle tâche** (panneau **Tâches**, au-dessus de Claude, ou palette de commandes) : titre, consigne (premier message de la session), branche de départ (la courante par défaut), modèle (vide = celui par défaut) et autonomie, choisie à chaque tâche :
+- **Nouvelle tâche** (panneau **Tâches** ou palette de commandes) : titre, consigne (premier message de la session), branche de départ (la courante par défaut), modèle (vide = celui par défaut) et autonomie, choisie à chaque tâche :
   - **Auto + bac à sable** : `--permission-mode auto` et bac à sable de Claude Code (`sandbox.enabled`, commandes autorisées tant qu'elles restent dedans) ;
   - **Modifications seules** : `--permission-mode acceptEdits`, chaque commande demande votre accord ;
   - **Bypass** : les options `bypass_args` des préférences.
 - **Création** : branche `agent/<slug>` et worktree `.ideuh/worktrees/<slug>/` dans le projet (`git worktree add`), ignorés par le `.gitignore` de `.ideuh/`, masqués dans l'explorateur, la recherche et Ctrl+P. `node_modules` et `vendor` (Composer) sont repris du projet par liens physiques tant que le fichier de verrouillage est identique, installés sinon (`npm ci`, `composer install`…, sauf si `setup` s'en charge) ; les verrous sont comparés à nouveau avant chaque tour et chaque vérification, donc après une fusion. Les fichiers que les outils réécrivent en place (`vendor/composer/`, `vendor/autoload.php`, `.package-lock.json`, `.modules.yaml`, `.yarn-state.yml`, `.bin/`…) sont vraiment copiés, les caches (`.vite`, `.cache`…) laissés de côté. Les dépendances Rust viennent d'une base commune (voir plus bas).
 - **Gros fichiers versionnés** : `sparse_exclude = ["docs/captures"]` dans la table `[worktree]` de `.ideuh/worktree.toml` n'extrait pas ces dossiers (relatifs au projet) dans les worktrees de tâche (`git sparse-checkout`, Git 2.36 au moins). Un dossier que les `paths` du nœud touchent est extrait ; un motif qui commence par `**` les touche tous. L'agent peut en reprendre un avec `git sparse-checkout add /docs/captures/`. Les fichiers exclus restent dans l'index : ni les commits (`git add -A --sparse`), ni l'intégration, ni la fusion ne les suppriment, et les statuts et diffs d'IDEuh ne les montrent pas comme supprimés. Le run d'intégration reste complet ; les gates d'une tâche partielle tournent sans ces dossiers. Git active alors `extensions.worktreeConfig` dans le dépôt.
-- **Session** : un onglet du panneau Claude (`⑂ titre`), lancé dans le worktree, repris (`--resume`) aux ouvertures suivantes. Claude sait qu'il travaille sur une branche dédiée et doit y committer.
-- **Suivi** : pastille d'activité, commits d'avance, fichiers non commités, fusionnée ou non. Chevron ▸ : fichiers modifiés depuis la base, un clic ouvre le diff « base / worktree » (modifiable). Terminal dans le worktree (bouton `›_`).
-- **File d'intégration** (bouton ⤵ ou clic droit) : les tâches prêtes sont fusionnées une à une dans une branche `ideuh/run-N`, extraite dans son propre worktree (`.ideuh/worktrees/_run-N`, créé depuis la branche courante au premier ajout). Après chaque fusion, les gates tournent sur l'état intégré : deux tâches correctes séparément mais incompatibles ensemble sont détectées. Conflit ou échec : la branche du run revient à son état précédent, la tâche est marquée (⚠ conflit, ✗ échec, ◉ relecture bloquante) et l'agent peut être invité à intégrer le run dans sa branche puis à la remettre en file. Les branches des tâches ne sont jamais réécrites. Traitement en tâche de fond, arrêtable ; une intégration interrompue (IDEuh fermé) est annulée proprement à la réouverture.
+- **Session** : un onglet du terminal, lancé dans le worktree, repris (`--resume`) aux ouvertures suivantes. Claude sait qu'il travaille sur une branche dédiée et doit y committer.
+- **Suivi** : pastille d'activité, commits d'avance, fichiers non commités, fusionnée ou non. Chevron ▸ : fichiers modifiés depuis la base, un clic ouvre le diff « base / worktree » (modifiable). Un terminal s'ouvre aussi dans le worktree.
+- **File d'intégration** (bouton ou clic droit) : les tâches prêtes sont fusionnées une à une dans une branche `ideuh/run-N`, extraite dans son propre worktree (`.ideuh/worktrees/_run-N`, créé depuis la branche courante au premier ajout). Après chaque fusion, les gates tournent sur l'état intégré : deux tâches correctes séparément mais incompatibles ensemble sont détectées. Conflit ou échec : la branche du run revient à son état précédent, la tâche est marquée (conflit, échec, relecture bloquante) et l'agent peut être invité à intégrer le run dans sa branche puis à la remettre en file. Les branches des tâches ne sont jamais réécrites. Traitement en tâche de fond, arrêtable ; une intégration interrompue (IDEuh fermé) est annulée proprement à la réouverture.
 - **Relecture finale et fusion du run** (« Relire et fusionner ») : tâches intégrées avec leurs gates et revues, celles à reprendre et pourquoi, fichiers modifiés par le run (diff base / run au clic), puis fusion de `ideuh/run-N` dans votre branche d'un clic (`--no-ff`), avec suppression des tâches intégrées au choix. Rien ne touche votre branche avant. « Abandonner le run » supprime sa branche et son worktree sans toucher aux tâches.
 - **Fusion directe** (clic droit) : sans passer par la file, le travail non commité est commité sur la branche de la tâche, puis `git merge --no-ff` dans la branche courante du projet. En cas de conflit, la fusion reste en cours dans Changes, comme une fusion manuelle.
 - **Suppression** : worktree et branche supprimés ; confirmation renforcée s'il reste du travail non fusionné.
-- **Suivre une tâche** (clic sur la tâche, son onglet Claude ou sa branche dans le menu des branches) : la branche de la barre de titre, Modifications, commit, stash et historique portent sur son worktree ; un bandeau ramène au projet. Git refuse d'extraire dans le projet une branche déjà extraite dans un worktree : on suit la tâche au lieu de basculer.
-- **Vérifications (gates)** : commandes déterministes lancées par IDEuh dans le worktree (`sh -c`, `CI=1`, délai par gate, sorties capturées). Détectées d'après le projet (script `check` de package.json, sinon `typecheck`, `lint`, `test` ; `cargo check` et `cargo test` ; `composer test` ou PHPUnit ; Gradle, Maven, Go, pytest), ajustables dans `.ideuh/gates.toml` (bouton ✓ de la barre Tâches, versionnable : le reste de `.ideuh/` est ignoré par son propre `.gitignore`).
-- **Réparation** : quand l'agent termine son tour, les gates tournent (sauf si le worktree n'a pas changé depuis la dernière vérification) ; en cas d'échec, le rapport est écrit dans le worktree (`.ideuh/reports/`, hors Git par le `.gitignore` de `.ideuh/`) et un message le signale à l'agent, qui corrige. Après 3 tentatives (`[tasks] max_attempts`), la main revient à l'utilisateur (⚑) : relancer, corriger soi-même ou abandonner. Réglages dans Préférences > Tâches (`[tasks]` : `auto_verify`, `auto_repair`, `max_attempts`, `parallel_gates`).
+- **Suivre une tâche** (clic sur la tâche, son onglet de session ou sa branche dans le menu des branches) : la branche affichée, Modifications, commit, stash et historique portent sur son worktree ; un bandeau ramène au projet. Git refuse d'extraire dans le projet une branche déjà extraite dans un worktree : on suit la tâche au lieu de basculer.
+- **Vérifications (gates)** : commandes déterministes lancées par IDEuh dans le worktree (`sh -c`, `CI=1`, délai par gate, sorties capturées). Détectées d'après le projet (script `check` de package.json, sinon `typecheck`, `lint`, `test` ; `cargo check` et `cargo test` ; `composer test` ou PHPUnit ; Gradle, Maven, Go, pytest), ajustables dans `.ideuh/gates.toml` (bouton du panneau Tâches, versionnable : le reste de `.ideuh/` est ignoré par son propre `.gitignore`).
+- **Réparation** : quand l'agent termine son tour, les gates tournent (sauf si le worktree n'a pas changé depuis la dernière vérification) ; en cas d'échec, le rapport est écrit dans le worktree (`.ideuh/reports/`, hors Git par le `.gitignore` de `.ideuh/`) et un message le signale à l'agent, qui corrige. Après 3 tentatives (`[tasks] max_attempts`), la main revient à l'utilisateur : relancer, corriger soi-même ou abandonner. Réglages dans Préférences > Tâches (`[tasks]` : `auto_verify`, `auto_repair`, `max_attempts`, `parallel_gates`).
 - **Relecture** : un second Claude relit la tâche en lecture seule (`claude -p --tools Read,Grep,Glob --json-schema`, sans MCP ni réglages utilisateur, sans transcript) avec la consigne, le diff depuis la base, le résultat des gates et les règles du projet (`CLAUDE.md`, `AGENTS.md`). Revue structurée : résumé et points (bloquant, majeur, mineur) avec fichier et ligne, chacun ouvrant le fichier dans le worktree. Mode (`[tasks] review`) : `off`, `manual` (à la demande), `advisory` (après chaque vérification réussie, pour information, par défaut) ou `blocking` (les points bloquants ou majeurs repartent à l'agent, dans la limite des tentatives) ; modèle `review_model` (`sonnet` par défaut).
 
 ### Compilations Rust et mémoire des worktrees
@@ -334,14 +332,14 @@ Une gate qui dépasse son `timeout` (ou `idle_timeout`), ou qui est annulée, es
 
 Palier 3 de l'orchestrateur : des objectifs en langage naturel deviennent un graphe de tâches, exécuté en parallèle là où c'est sûr.
 
-- **Orchestrer** (`Ctrl+Maj+O`, palette, ou ◇ dans la barre Tâches) : objectifs, modèle du Planner (`opus` par défaut), nombre maximal de tâches. Le Planner (`claude -p` en lecture seule, Read, Grep, Glob, sortie imposée par `--json-schema`) explore le dépôt, lit `CLAUDE.md` / `AGENTS.md` et les gates, puis propose des tâches : consigne autonome, type (agent, commande, décision humaine), dépendances, fichiers prévus, verrous (exclusif pour ce qui est modifié, partagé pour ce qui est lu), critères d'acceptation, vérifications propres, risque.
+- **Orchestrer** (`Ctrl+Maj+O`, palette, ou panneau Tâches) : objectifs, modèle du Planner (`opus` par défaut), nombre maximal de tâches. Le Planner (`claude -p` en lecture seule, Read, Grep, Glob, sortie imposée par `--json-schema`) explore le dépôt, lit `CLAUDE.md` / `AGENTS.md` et les gates, puis propose des tâches : consigne autonome, type (agent, commande, décision humaine), dépendances, fichiers prévus, verrous (exclusif pour ce qui est modifié, partagé pour ce qui est lu), critères d'acceptation, vérifications propres, risque.
 - **Validation** par Rust : identifiants uniques, dépendances connues, pas de cycle, chemins relatifs sans `..`, commande pour les tâches shell. Un plan invalide reste un brouillon non exécutable.
-- **Graphe** (onglet de l'éditeur) : disposition en couches de gauche à droite (objectif, tâches selon leurs dépendances, fusion), croisements réduits, déplacement au glisser, zoom à la molette, ⤢ pour tout afficher. Carte par nœud (type, état, modèle, verrous, tentatives, bordure selon le risque), détail au clic.
+- **Graphe** (onglet de l'éditeur) : disposition en couches (objectif, tâches selon leurs dépendances, fusion), croisements réduits, déplacement au glisser, zoom à la molette, export en PNG. Carte par nœud (type, état, modèle, verrous, tentatives, bordure selon le risque), détail au clic.
 - **Approbation** : modèle des agents, tâches en parallèle, autonomie, pause automatique au seuil de quota ; « Replanifier… » avec vos remarques, à partir du plan actuel.
 - Graphes enregistrés dans `.ideuh/ideuh.db`, listés dans le panneau Tâches.
 - **Modèles de workflows** (fenêtre Orchestrer) : intégrés (fonctionnalité complète, correction de bug, montée de version, documentation), du projet (`.ideuh/templates/*.json`, versionnables) ou globaux (`~/.config/ideuh/templates/`). Un clic crée le graphe en brouillon, ouvert dans l'éditeur, avec l'objectif saisi à la place de `{objectif}` dans les titres et consignes ; sans objectif, le repère reste et la validation le signale jusqu'à ce que l'objectif soit saisi dans l'en-tête du graphe (il est alors remplacé). « Enregistrer comme modèle… » dans l'en-tête de n'importe quel graphe (nœuds, liens, modèles de Claude, positions).
-- **Éditeur de graphe** (« ✎ Modifier », en brouillon, ou en pause pour les nœuds pas encore démarrés) : ajout de nœuds de chaque type (barre « Ajouter »), formulaire du nœud (titre, type, consigne, modèle, commande, vérifications, critères, fichiers prévus, verrous, risque, dépendances), duplication, suppression (bouton ou touche Suppr). Liens tirés depuis la poignée ● d'un nœud jusqu'à un autre ; un lien qui fermerait une boucle est refusé ; clic sur un lien puis Suppr (ou ×) pour le retirer. Nœuds déplaçables au glisser, à tout moment (positions enregistrées, aimantées) ; dès qu'on modifie la structure, les positions affichées sont figées pour que rien ne bouge ; « Réorganiser » revient à la disposition automatique. Validation en direct : problèmes listés en tête, nœuds concernés encadrés en rouge. Titre et objectif modifiables ; « Graphe vide » (fenêtre Orchestrer) pour construire sans le Planner.
-- **Exécution** (« Exécuter le graphe approuvé ») : l'ordonnanceur (Rust) lance les nœuds dont les dépendances sont intégrées, dans la limite du parallélisme, jamais deux nœuds dont les verrous exclusifs se recouvrent. Chaque nœud agent devient une tâche (branche, worktree) partie de la branche d'intégration `ideuh/run-N`, donc du travail déjà intégré de ses dépendances, et suit son fil : agent Claude sans interface (`claude -p --output-format stream-json`, activité en direct sur la carte, journal dans `.ideuh/logs/`), gates du projet et vérifications propres au nœud, réparation (rapport transmis, 3 tentatives), relecture si activée, file d'intégration, réparation des conflits (l'agent fusionne `ideuh/run-N` dans sa branche). Tentatives épuisées : nœud « à vous » (relancer, valider tel quel, ignorer, ouvrir la session de l'agent dans un onglet Claude).
+- **Éditeur de graphe** (« Modifier », en brouillon, ou en pause pour les nœuds pas encore démarrés) : ajout de nœuds de chaque type (« Ajouter »), formulaire du nœud (titre, type, consigne, modèle, commande, vérifications, critères, fichiers prévus, verrous, risque, dépendances), duplication, suppression (bouton ou touche Suppr). Liens tirés depuis la poignée d'un nœud jusqu'à un autre ; un lien qui fermerait une boucle est refusé ; clic sur un lien puis Suppr pour le retirer. Nœuds déplaçables au glisser, à tout moment (positions enregistrées, aimantées) ; dès qu'on modifie la structure, les positions affichées sont figées pour que rien ne bouge ; « Réorganiser » revient à la disposition automatique. Validation en direct : problèmes listés en tête, nœuds concernés encadrés en rouge. Titre et objectif modifiables ; « Graphe vide » (fenêtre Orchestrer) pour construire sans le Planner.
+- **Exécution** (« Exécuter le graphe approuvé ») : l'ordonnanceur (Rust) lance les nœuds dont les dépendances sont intégrées, dans la limite du parallélisme, jamais deux nœuds dont les verrous exclusifs se recouvrent. Chaque nœud agent devient une tâche (branche, worktree) partie de la branche d'intégration `ideuh/run-N`, donc du travail déjà intégré de ses dépendances, et suit son fil : agent Claude sans interface (`claude -p --output-format stream-json`, activité en direct sur la carte, journal dans `.ideuh/logs/`), gates du projet et vérifications propres au nœud, réparation (rapport transmis, 3 tentatives), relecture si activée, file d'intégration, réparation des conflits (l'agent fusionne `ideuh/run-N` dans sa branche). Tentatives épuisées : nœud « à vous » (relancer, valider tel quel, ignorer, ouvrir la session de l'agent dans un onglet).
 - **Agents sans interface** : personne ne peut accorder de permission, donc « auto + bac à sable » devient `acceptEdits` (modifications acceptées dans le worktree) et bac à sable pour les commandes. Ils ne committent pas : IDEuh committe leur travail avant de l'intégrer.
 - **Verrous appliqués** : un agent qui tente d'écrire dans une zone verrouillée en exclusif par un autre nœud en cours est refusé par le hook `PreToolUse` d'IDEuh (`IDEUH_DENY_PATHS`), avec la raison. Seulement avec Claude, et pour ses outils d'écriture (pas ses commandes Bash) ; avec un autre assistant, un avertissement est noté au journal du graphe (voir `crates/ideuh-core/src/assistants/README.md`).
 - **Types de nœuds** :
@@ -355,7 +353,7 @@ Palier 3 de l'orchestrateur : des objectifs en langage naturel deviennent un gra
   - **notification** : alerte de bureau à cette étape, puis le graphe continue.
 - **Quota** : au-delà du seuil réglé (90 % par défaut), plus aucun tour d'agent ne démarre ; reprise automatique quand la limite redescend (vérifiée toutes les 5 min).
 - **Pause, reprise, annulation**. IDEuh fermé en cours d'exécution : le graphe passe en pause, les nœuds interrompus reprennent par une vérification de leur travail. À la fin, « Relire et fusionner » ouvre la relecture du run.
-- Les tâches pilotées par un graphe sont marquées ◇ dans le panneau Tâches ; tant que l'orchestrateur y travaille, leur session ne s'ouvre pas (deux Claude sur une même session) et elles ne se fusionnent ni ne se suppriment à la main.
+- Les tâches pilotées par un graphe sont marquées dans le panneau Tâches ; tant que l'orchestrateur y travaille, leur session ne s'ouvre pas (deux Claude sur une même session) et elles ne se fusionnent ni ne se suppriment à la main.
 
 - **Confiance des dossiers** : Claude Code demande « Do you trust this folder? » à la première session dans un dossier qu'il ne connaît pas, et la réponse vaut pour ses sous-dossiers. IDEuh note le projet ouvert comme dossier de confiance dans `~/.claude.json` avant d'y lancer une session (réglage `[claude] trust_projects`, actif par défaut) : la question ne bloque plus les conversations ni les tâches (leurs worktrees sont dans le projet). Jamais pour `/` ni le dossier personnel, dont la confiance couvrirait tout. Les agents sans interface de l'orchestrateur (`claude -p`) ne posent jamais la question.
 
@@ -368,8 +366,7 @@ dossier créé, au premier acte d'orchestration (créer ou lancer un graphe, éc
 du projet, mettre une tâche en file…). Deux premiers actes simultanés sont départagés par le
 verrou. Le fichier reste dans le projet, et non dans le dossier de données de l'application, qui
 dépend de l'utilisateur et de l'environnement : deux instances pourraient sinon verrouiller deux
-fichiers différents. La version native utilise le même fichier.
-
+fichiers différents.
 Le bail est gardé tant que le projet est ouvert, qu'un de ses graphes ou sa file d'intégration y
 tourne, ou qu'une action d'orchestration est en cours : la libération et le démarrage d'une action
 s'excluent. Le noyau le libère si l'instance plante. Le fichier contient le PID et le nom de
@@ -395,11 +392,9 @@ vise l'instance qui tient le bail quand plusieurs annoncent le projet.
 
 ## Alertes de bureau
 
-Notifications du système (Préférences > Notifications, `[notifications]`) : graphe terminé, échec (vérifications, agent, commande, tentatives épuisées), action attendue (validation, décision, relecture à trancher, quota en pause, nœud de notification), et pour les sessions Claude interactives : Claude attend votre réponse, Claude a terminé son tour. Par défaut seulement quand IDEuh n'a pas le focus ; la fenêtre est aussi signalée dans la barre des tâches.
+Notifications du système (Préférences > Notifications, `[notifications]`) : graphe terminé, échec (vérifications, agent, commande, tentatives épuisées), action attendue (validation, décision, relecture à trancher, quota en pause, nœud de notification), et pour les sessions Claude interactives : Claude attend votre réponse, Claude a terminé son tour. Par défaut seulement quand IDEuh n'a pas le focus ; le son est en option.
 
 ## Dépannage
 
-- **Fenêtre entièrement blanche en développement** (`ERROR: WebKit encountered an internal error … internallyFailedLoadTimerFired` dans la console) : le processus réseau de WebKitGTK a été tué et la page rechargée sans succès. Cause connue et corrigée : le worker TypeScript de Monaco, servi par Vite sous forme de 62 Mo de JavaScript à l'ouverture d'un fichier `.ts`. Si cela revenait, chercher un autre module énorme servi en dev (`curl -s -o /dev/null -w '%{size_download}' http://localhost:1420/<module>`). Une erreur de rendu, elle, affiche maintenant un écran d'erreur avec un bouton « Recharger » au lieu d'une page blanche.
-- **Terminal lent ou rendu cassé** : le rendu WebGL de xterm peut poser problème sous WebKitGTK. Désactiver `terminal.webgl` dans les préférences.
 - **Serveur de langage qui se comporte mal** : lancer avec `IDEUH_TRACE_LSP=1` pour afficher les messages échangés ; journal du serveur via l'indicateur d'état.
 - **Comportement étrange d'un programme dans un terminal** : lancer avec `IDEUH_TRACE_PTY=1` pour afficher sur la sortie d'erreur tout ce qu'IDEuh envoie aux process.

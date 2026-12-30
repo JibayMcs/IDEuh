@@ -1,7 +1,7 @@
-# IDEuh natif
+# IDEuh : l'application
 
-Version native d'IDEuh : une interface [gpui](https://crates.io/crates/gpui) et
-[gpui-component](https://crates.io/crates/gpui-component) sur le même cœur que la version Tauri
+Interface [gpui](https://crates.io/crates/gpui) et
+[gpui-component](https://crates.io/crates/gpui-component) d'IDEuh, sur son cœur
 (`../crates/ideuh-core`, voir son `src/core/README.md`). La logique est dans le cœur : ici, il n'y a
 que l'interface et son branchement.
 
@@ -158,8 +158,8 @@ Ne pas exécuter ces graphes depuis l'application : « Exécuter » et « Repren
 ## Couleurs, états et rythme
 
 - **Surfaces** : `cx.theme()`, rempli par `theme::roles` ; `theme::roles(cx)` pour un rôle que
-  gpui-component ne nomme pas. `theme::palette(cx)` reste réservée aux couleurs partagées avec la
-  version Tauri (états Git, Claude, avertissements), qu'un test compare.
+  gpui-component ne nomme pas. `theme::palette(cx)` reste réservée aux couleurs à sens précis
+  (états Git, Claude, avertissements), qu'un test compare à `theme/web_theme.css`.
 - **États** : `ui::state_style` donne `label()`, `icon(cx)` et `color(cx)`. Une vue ne choisit jamais
   elle-même la couleur d'un état, et ne la montre jamais sans son mot ou son icône.
 - **Rythme** : `ui::style`. `Frame::of(taille)` donne des dimensions de départ, pas des tailles figées.
@@ -221,8 +221,7 @@ chemin.
 
 Les identifiants et raccourcis sont ceux de la version Tauri, personnalisables par `[keys]` de
 `settings.toml`. **Sans écouteur, une commande reste inactive** : absente de la palette, et son
-raccourci n'est pas intercepté. C'est le cas de `orchestrator.open` tant que
-sa fonction n'est pas portée. Ne pas passer par `cx.bind_keys` pour une commande du registre : les
+raccourci n'est pas intercepté. Ne pas passer par `cx.bind_keys` pour une commande du registre : les
 réglages ne la verraient pas.
 
 Une action peut porter une valeur (`ToggleView(View::Changes)`) ; le titre reçoit alors la sienne
@@ -239,7 +238,7 @@ panneau masqué quitte le dock sans perdre son état. L'éditeur masqué laisse 
 droite, sinon de gauche, sinon du bas ; ouvrir un fichier, un graphe ou une page le réaffiche.
 
 La disposition est commune à tous les projets et enregistrée sous la clé `native` de
-`~/.config/ideuh/layout.json` ; le reste du fichier appartient à la version Tauri, et sert de
+`~/.config/ideuh/layout.json` ; le reste du fichier vient d'une installation Tauri, et sert de
 disposition de départ tant que la clé n'existe pas. Un nouveau panneau s'ajoute à `View` et à la liste
 de `panels.rs` : les dispositions déjà enregistrées le reçoivent dans sa zone par défaut. Son icône,
 son titre et sa commande se déclarent dans `ui/workspace/identity.rs`, que lisent la barre d'activité
@@ -277,7 +276,7 @@ donnée. Ctrl+W referme le fichier affiché, et ferme l'onglet du projet quand i
 - **Fermeture** : un fichier modifié demande confirmation, y compris quand on ferme l'onglet du
   projet ou l'application (`Workspace::unsaved`, `app/closing.rs`).
 - **Session** : onglets et fichier affiché sont dans `ideuh.session:<racine>`
-  (`local_store::{editor_tabs, save_editor_tabs}`), avec ceux de la version Tauri. Un onglet restauré
+  (`local_store::{editor_tabs, save_editor_tabs}`), sous les clés de la version Tauri. Un onglet restauré
   n'est lu que lorsqu'on l'affiche.
 - **Recherche** : Ctrl+F et Ctrl+H ouvrent le panneau de gpui-component, Ctrl+G va à une `ligne` ou
   `ligne:colonne`.
@@ -312,7 +311,7 @@ leurs lignes pendant la frappe ; `MarksMoved` le signale à qui doit les enregis
 
 Un fichier `.md`, `.markdown` ou `.mdx` a trois présentations : source, côte à côte, aperçu seul (trois
 boutons au bout des onglets, commandes `markdown.*` de la palette). Le mode vaut pour tous les projets
-et se retient dans `ideuh.markdownMode`, comme dans la version Tauri.
+et se retient dans `ideuh.markdownMode`.
 
 - `ui/markdown/blocks.rs` découpe le texte en blocs avec pulldown-cmark, hors du fil principal, et au
   plus une fois toutes les 120 ms pendant la frappe. `preview.rs` les montre dans une liste : seuls
@@ -338,7 +337,7 @@ contre 3 quand il est valide) : la pile débordait. Trois parades :
   (`the_deepest_tree_fits_in_a_small_stack`, `the_deepest_file_is_edited_with_a_small_stack`) ;
 - `editor/large.rs` : au-delà de 20 000 lignes ou 2 Mo, ni analyse syntaxique ni plis, et la barre
   d'état le signale (« gros fichier »). Le mode vaut aussi après un collage qui franchit le seuil, et
-  pour les versions d'un conflit. Les seuils de Monaco (version Tauri) sont plus larges ;
+  pour les versions d'un conflit ;
 - marges, annotations et diagnostics : une image ne parcourt que les lignes visibles, une frappe ne
   décale les suivantes qu'à la lecture (`editor/sliding.rs`), et seuls les diagnostics à moins de 200
   lignes de l'écran sont soulignés.
@@ -362,7 +361,7 @@ fichiers hors des dossiers autorisés.
 ### Serveurs de langage
 
 `ui::lsp::LspProject` (`EditorView::lsp()`) porte les serveurs d'un projet : ceux de
-`ideuh_core::lsp_client`, avec les réglages et la boîte à outils de la version Tauri. L'éditeur lui
+`ideuh_core::lsp_client`, avec les réglages et la boîte à outils du cœur. L'éditeur lui
 transmet la vie des fichiers (`editor/lsp.rs`) ; il annonce en retour `LspUpdate`, sur le fil
 principal. `client_for(path)` donne le client prêt d'un fichier, à appeler depuis `cx.spawn`.
 
@@ -432,7 +431,7 @@ récupération en arrière-plan (`[git] auto_fetch_minutes`, dernier échec dans
 - **Textes non enregistrés** : bascule, pull, stash, fusion et rebase changent les fichiers sur le
   disque. Si l'éditeur a des modifications non enregistrées dans le dépôt, ils demandent d'abord
   confirmation en nommant ces fichiers (`unsaved_warning`). « Abandonner » nomme ceux en conflit.
-- **Panneau Modifications** (`changes/`), à côté des fichiers. Comme la version Tauri, il n'a pas
+- **Panneau Modifications** (`changes/`), à côté des fichiers. Il n'a pas
   d'index à part : cocher un fichier, c'est le mettre dans le prochain commit, et le cœur l'indexe à
   ce moment-là. Commit, amend, commit et push (Ctrl+Entrée, Ctrl+Maj+Entrée), message rédigé par
   l'assistant (annulable), fetch, pull, push (« Forcer » si les branches ont divergé), annulation d'un
@@ -489,7 +488,7 @@ vue garde une copie de l'état, relue à chaque `DebugEvent::Changed`.
 
 - Configurations : celles de `.ideuh/run.toml` et celles détectées. Le choix est enregistré dans
   `ideuh.run:<racine>`, les points d'arrêt dans `ideuh.breakpoints:<racine>` : les clés de la version
-  Tauri, par `local_store`.
+  Tauri, reprises par `local_store`.
 - `breakpoints` distingue les lignes affichées de celles transmises. Une frappe déplace les
   premières ; la session et le disque ne les reçoivent qu'à l'enregistrement du fichier, car le
   débogueur lit le fichier du disque. Fermer sans enregistrer les ramène à leur place. Sur un
@@ -503,7 +502,7 @@ vue garde une copie de l'état, relue à chaque `DebugEvent::Changed`.
 - Marges : couches `Breakpoints` et `Debug` de l'éditeur.
 - Sans projet lu, F5 le dit (notification) au lieu de ne rien faire, et un point d'arrêt posé
   (clic dans la marge, F9) attend la lecture du projet, puis s'ajoute à ceux qui sont lus.
-- Raccourcis, propres à la version native (la version Tauri n'a que des boutons) : F5 lancer ou
+- Raccourcis : F5 lancer ou
   continuer, F6 pause, Maj+F5 arrêter, Ctrl+Maj+F5 redémarrer, F9 point d'arrêt, F10, F11 et
   Maj+F11 pas à pas principal, entrant et sortant. Un terminal actif garde ces touches.
 
@@ -540,7 +539,7 @@ d'abord le graphe ou la page affichés. Une page (diff, conflits) s'ouvre en ém
 - **Enregistrement** (`sync.rs`) : regroupé, une écriture à la fois. Un changement venu du cœur
   pendant un geste ou une écriture est relu juste après, sans écraser la modification en cours.
 
-- **Édition à chaud**, comme la version Tauri : sur un graphe en cours, les nœuds et les liens
+- **Édition à chaud** : sur un graphe en cours, les nœuds et les liens
   modifiés ne sont pas enregistrés aussitôt (un nœud ajouté partirait avant sa consigne). Un bandeau
   propose « Appliquer » (un seul `graph_save`, refusé par le cœur pour ce qui a déjà démarré) ou
   « Abandonner ». Une relecture garde ces modifications (`edit::with_local_edits`), et fermer
@@ -549,7 +548,7 @@ d'abord le graphe ou la page affichés. Une page (diff, conflits) s'ouvre en ém
   été repris entre-temps, le cœur ne l'écrit pas (`save_unless_running`) et le bandeau apparaît.
   Graphe en pause, le bandeau le dit ; terminé ou annulé entre-temps, il annonce que les
   modifications ne peuvent plus être appliquées et ne propose que « Abandonner ».
-- **Formulaire** (`ui/node/form.rs`), comme `GraphNodeForm.tsx` : en édition, il remplace le panneau
+- **Formulaire** (`ui/node/form.rs`) : en édition, il remplace le panneau
   d'un nœud que le cœur laisse modifier (`edit::node_editable` : ni démarré, ni lancé). Titre, type,
   dépôt (s'il y en a plusieurs), consigne, commande ou vérifications, critères, chemins, dossiers en
   lecture seule, verrous, exécuteur, modèle, effort ou palier, risque, dépendances. Chaque saisie
@@ -592,7 +591,7 @@ onglet. Pour ouvrir un terminal depuis une autre vue, émettre `app::terminals::
 `Workspace` : `Run` lance une commande dans un nouvel onglet, `Show` montre une session déjà ouverte.
 La session d'une tâche s'affiche par `TerminalsPanel::open_task`.
 
-- **Persistance** : comme la version Tauri, seul le nombre de shells est gardé (`terminals` de
+- **Persistance** : seul le nombre de shells est gardé (`terminals` de
   `ideuh.session:<racine>`, voir `crates/ideuh-core/tests/contracts/README.md`). Les noms donnés à la
   main, les commandes et les tâches ne reviennent pas au redémarrage.
 - **Recherche** dans l'historique : `terminal.search` (Ctrl+Alt+F).
@@ -626,7 +625,7 @@ sans repli sur une suppression définitive, et refuse une session ouverte.
 La **passation** vise la dernière conversation ouverte depuis le panneau (ou la seule ouverte) : le
 cœur envoie `/ideuh:handoff`, annonce son état (`handoff:changed`), puis `handoff:resume` fait ouvrir
 par le panneau la nouvelle conversation qui reçoit `/ideuh:reprise`. Les **commandes slash** viennent
-de `ideuh_core::slash` (`slash_commands.json`, partagé avec la version Tauri) et de
+de `ideuh_core::slash` (`slash_commands.json`) et de
 `claude_cli::project_commands` ; la commande choisie est tapée dans la session sans être validée.
 
 ### Les alertes de bureau
@@ -637,15 +636,14 @@ agent qui attend, tour ou graphe terminé, vérification en échec. `app/alerts/
 
 ### Une traduction
 
-Les textes sont ceux de `locales/<langue>/<domaine>.json`, à la racine du dépôt, **partagés avec la
-version Tauri** : réutiliser une clé existante quand le texte est le même ; un texte propre au natif
-va dans `native.json`. La même clé dans `fr` et `en`, puis `t("domaine.cle")`,
+Les textes sont ceux de `locales/<langue>/<domaine>.json`, à la racine du dépôt : réutiliser une clé
+existante quand le texte est le même ; un texte propre à l'interface va dans `native.json`. La même clé dans `fr` et `en`, puis `t("domaine.cle")`,
 `t_with("domaine.cle", &[("nom", valeur)])` pour un texte contenant `{nom}`, ou `t_count` pour un
 pluriel (`<clé>_one` / `<clé>_other`). Le test `crates/ideuh-core/tests/i18n.rs` vérifie les deux langues et les clés utilisées. Aucun texte
 affiché en dur dans une vue.
 
 Le chargement, le repli (français, puis anglais, puis la clé), l'interpolation et les pluriels sont
-dans `ideuh_core::i18n`, comme dans `src/lib/i18n.ts`. Le module est dans le cœur plutôt qu'ici pour
+dans `ideuh_core::i18n`. Le module est dans le cœur plutôt qu'ici pour
 être testé sans interface et servir aussi aux textes du cœur.
 
 ### Un réglage
@@ -663,34 +661,31 @@ copie un fichier illisible à côté (`settings.toml.invalide`) avant de le remp
 
 ### Une couleur
 
-`theme/mod.rs` reprend les variables de `src/styles/00-theme.css` (un test les compare) et les pose
+`theme/mod.rs` reprend les variables de `theme/web_theme.css` (un test les compare) et les pose
 sur le thème de gpui-component : `cx.theme()` suffit le plus souvent, `theme::palette(cx)` donne le
 reste (états Git, Claude…). Ne pas écrire de couleur dans une vue.
 
 ### Une icône
 
 Uniquement des SVG de [Lucide](https://lucide.dev), jamais d'emoji (les icônes de fichiers par type
-sont à part : celles de JetBrains, `assets/icons/files/`, comme la version Tauri). Ajouter son nom à `icon_assets!` dans
+sont à part : celles de JetBrains, `assets/icons/files/`). Ajouter son nom à `icon_assets!` dans
 `src/ui/icons.rs` (`folder-open.svg` devient `FolderOpen`), l'ajouter au test du même fichier, puis
 `IconName::FolderOpen`.
 
-## Cohabitation avec la version Tauri
+## Données et instances
 
-- **Données** : les mêmes dossiers (`AppPaths::system`, identifiant `fr.jibaymcs.ideuh`) et les mêmes
-  réglages (`ideuh`). Les onglets et projets récents sont donc communs ; si les deux versions sont
-  ouvertes ensemble, la dernière qui les enregistre l'emporte.
-- **Instance unique** : propre au natif (`native-instance.lock` et `.sock` dans le dossier de
-  configuration). Un second `ideuh-native dossier` ouvre le dossier dans la fenêtre existante ; la
-  version Tauri n'est pas concernée.
-- **Bail par projet** : le même fichier `.ideuh/lease.lock`. Si l'autre version pilote le projet, il
-  s'ouvre ici avec un bandeau et un orchestrateur en lecture seule ; le bail est repris dès qu'il se
-  libère.
+- **Données** : les dossiers d'`AppPaths::system` (identifiant `fr.jibaymcs.ideuh`) et les réglages
+  `ideuh`, les mêmes que les versions Tauri 0.4.x : une installation mise à jour retrouve son travail.
+- **Instance unique** : `native-instance.lock` et `.sock` dans le dossier de configuration. Un second
+  `ideuh-native dossier` ouvre le dossier dans la fenêtre existante.
+- **Bail par projet** : `.ideuh/lease.lock`. Si une autre instance pilote le projet, il s'ouvre avec
+  un bandeau et un orchestrateur en lecture seule ; le bail est repris dès qu'il se libère.
 
 Isoler une instance d'essai : `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` et `XDG_RUNTIME_DIR` temporaires.
 
 ## AppImage (Linux)
 
-`packaging/linux/build-appimage.sh` construit `IDEuh-{version}-x86_64.AppImage`, sans Tauri ni npm :
+`packaging/linux/build-appimage.sh` construit `IDEuh-{version}-x86_64.AppImage` :
 
 ```sh
 native/packaging/linux/build-appimage.sh                      # construit en release puis emballe
@@ -698,7 +693,7 @@ native/packaging/linux/build-appimage.sh --binary chemin/ideuh-native --version 
 ```
 
 - **Sortie** : `native/target/appimage/` par défaut. La version vient de `native/Cargo.toml` (un test la
-  vérifie égale à celle de la version Tauri).
+  vérifie égale à celle d'`ideuh-core`).
 - **À installer** : la toolchain et les paquets du job `native` de la CI (`.github/workflows/ci.yml`),
   plus `curl` et `file`. Ni FUSE, ni appimagetool.
 - **Outils** (appimagetool, runtime, patchelf) : versions et empreintes sha256 en tête du script,
@@ -723,11 +718,11 @@ native/packaging/linux/build-appimage.sh --binary chemin/ideuh-native --version 
 ## Installateur Windows
 
 `packaging/windows/build-installer.sh` construit `IDEuh-{version}-x64-setup.exe` avec `makensis`
-(3.09), sans Tauri ni npm : sous Git Bash sur Windows, il compile aussi l'application (runtime C++
+(3.09) : sous Git Bash sur Windows, il compile aussi l'application (runtime C++
 lié dans l'exécutable) ; ailleurs, `--binary` lui donne un exécutable déjà construit. Il ne signe
 rien.
 
-`installer.nsi` remplace l'installateur de la version Tauri : même dossier
+`installer.nsi` reprend l'installation des versions Tauri 0.4.x : même dossier
 (`%LOCALAPPDATA%\IDEuh`, ou celui choisi), mêmes clés HKCU, mêmes raccourcis, et l'exécutable est
 installé sous le nom `ideuh.exe` (sources citées en tête du script). Il prend `/P`, `/R`, `/S`,
 `/UPDATE`, `/ARGS`, `/NS` et `/D=`. Il ne tue jamais IDEuh : il attend sa sortie, puis lui demande
@@ -742,7 +737,7 @@ case. **À essayer sous un vrai Windows** :
 - construire `ideuh-native.exe` : lien de la ressource (`build.rs`) avec le manifeste de gpui,
   icône (fichier, fenêtres, barre des tâches), onglet « Détails » des propriétés, et démarrage sur
   une machine sans redistribuable Visual C++ ;
-- mettre à jour une vraie version Tauri par son bouton : une seule entrée dans « Applications
+- mettre à jour une vraie version 0.4.x par son bouton : une seule entrée dans « Applications
   installées », même dossier, raccourcis du menu Démarrer, du bureau et épinglés à la barre des
   tâches toujours valides, icône groupée avec la fenêtre, onglets rouverts, notifications ;
 - la demande de fermeture avec un travail en cours (confirmation d'IDEuh au premier plan ou non),
@@ -759,8 +754,15 @@ release une fois complète (voir le README de la racine).
 
 `scripts/sign-release.sh --version X.Y.Z FICHIER...` écrit `FICHIER.sig` (Linux x86_64), avec
 `TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` dans l'environnement. Pour un
-essai, **une clé jetable**, jamais celle des releases : `tauri signer generate -w /tmp/essai/cle`,
-puis `IDEUH_UPDATE_PUBKEY="$(cat /tmp/essai/cle.pub)"` à la place de la clé de l'application.
+essai, **une clé jetable**, jamais celle des releases, créée par
+[minisign](https://github.com/jedisct1/minisign) :
+
+```sh
+minisign -G -W -p /tmp/essai/cle.pub -s /tmp/essai/cle.key
+TAURI_SIGNING_PRIVATE_KEY="$(base64 -w0 /tmp/essai/cle.key)" \
+IDEUH_UPDATE_PUBKEY="$(base64 -w0 /tmp/essai/cle.pub)" \
+  scripts/sign-release.sh --version 1.0.0 /tmp/essai/fichier
+```
 
 ## Pas encore là
 
@@ -776,7 +778,7 @@ puis `IDEUH_UPDATE_PUBKEY="$(cat /tmp/essai/cle.pub)"` à la place de la clé de
   Menu des branches : suivre la tâche d'une branche.
 - Débogage : points d'arrêt conditionnels (la session les gère, rien ne les enregistre), choix du
   fil d'exécution.
-- Explorateur : les dossiers ignorés par Git ne sont pas surveillés (comme la version Tauri) :
+- Explorateur : les dossiers ignorés par Git ne sont pas surveillés :
   replier puis déplier les relit.
 - Événement du cœur reçu mais ignoré : `web:changed` (pas de pages web ici).
 - Symboles : ceux des serveurs de langage ne complètent pas l'index, et le plan du fichier vient

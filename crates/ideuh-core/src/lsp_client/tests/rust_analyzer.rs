@@ -88,8 +88,6 @@ fn a_small_project_is_analyzed() {
     let name = Range::new(Position::new(4, 3), Position::new(4, 9));
     assert_eq!(found.range, name);
     assert!(block_on(client.hover(&main, call)).unwrap().is_some());
-    assert_eq!(block_on(client.references(&main, call, true)).unwrap().len(), 2);
-    assert_eq!(block_on(client.document_symbols(&main)).unwrap().len(), 2);
     let renamed = block_on(client.rename(&main, call, "twice")).unwrap();
     assert!(!renamed.reaches_beyond(&main) && !renamed.steps.is_empty());
     let options = FormatOptions {

@@ -1,5 +1,4 @@
-//! Débogage, équivalent de `src/components/DebugPanel.tsx` et de la partie débogage de
-//! `RunToolbar.tsx`, sur la session du cœur (`ideuh_core::dap_session`) : configuration, points
+//! Débogage, sur la session du cœur (`ideuh_core::dap_session`) : configuration, points
 //! d'arrêt dans la marge de l'éditeur, ligne courante, pile, variables, console.
 //!
 //! La session vit hors du fil principal ; la vue garde une copie de son état, relue à chaque
@@ -42,7 +41,7 @@ use crate::ui::commands::{
     StepOut, StepOver, StopDebug, StopRun, ToggleBreakpoint,
 };
 use crate::ui::graph::flatten;
-use crate::ui::i18n::{lang, t};
+use crate::ui::i18n::{lang, t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::terminal::TerminalsPanel;
 use breakpoints::Breakpoints;
@@ -99,6 +98,13 @@ impl Project {
         let hook = core
             .projects
             .before_close(owner, move || stop_now(&closing));
+        let debugged = session.clone();
+        core.projects.announce_before_close(hook, move || {
+            debugged.is_debugging().then(|| {
+                let name = debugged.with_state(|s| s.name.clone());
+                t_with("native.close.debugging", &[("name", &name)]).to_string()
+            })
+        });
         Self {
             core,
             hook,
@@ -230,7 +236,7 @@ impl DebugView {
     }
 
     /// Crée la session une fois le projet ouvert, avec les points d'arrêt et la configuration
-    /// enregistrés, communs avec la version Tauri.
+    /// enregistrés, ceux de la version Tauri compris.
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.is_some() || self.opening.is_some() {
             return;

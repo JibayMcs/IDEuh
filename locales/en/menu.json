@@ -1,10 +1,4 @@
 {
-  "text": {
-    "cut": "Cut",
-    "copy": "Copy",
-    "paste": "Paste",
-    "selectAll": "Select All"
-  },
   "terminal": {
     "copy": "Copy",
     "paste": "Paste",
@@ -19,24 +13,14 @@
     "closeUnmodified": "Close Unmodified Tabs",
     "closeAll": "Close All Tabs",
     "openDiff": "Show Changes (Diff)",
-    "openFile": "Open File",
     "revealInTree": "Select in Project Tree",
     "sendToClaude": "Send to Claude"
   },
   "claude": {
     "relaunch": "Relaunch Session",
-    "copyId": "Copy Session ID",
-    "newConversation": "New Conversation",
-    "hide": "Remove from Conversation List"
+    "copyId": "Copy Session ID"
   },
   "terminalTabs": {
     "new": "New Terminal"
-  },
-  "panel": {
-    "collapse": "Collapse",
-    "expand": "Expand",
-    "hide": "Hide Panel",
-    "moveTo": "Move to the {zone} zone",
-    "resetLayout": "Reset Layout"
   }
 }

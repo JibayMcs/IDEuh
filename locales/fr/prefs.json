@@ -1,6 +1,5 @@
 {
   "title": "Préférences",
-  "closeHint": "Fermer (Échap)",
   "openSettingsFile": "Ouvrir settings.toml",
   "sections": {
     "general": "Général",
@@ -9,14 +8,11 @@
     "terminal": "Terminal",
     "assistants": "Assistants",
     "claude": "Claude",
-    "security": "Sécurité",
     "git": "Git",
     "files": "Fichiers",
     "languages": "Langages",
     "tasks": "Tâches",
-    "notifications": "Notifications",
-    "keys": "Raccourcis",
-    "plugins": "Extensions"
+    "keys": "Raccourcis"
   },
   "appearance": {
     "theme": "Thème",
@@ -38,17 +34,14 @@
     "lineHeightHint": "en pixels",
     "tabSize": "Taille des tabulations",
     "tabSizeHint": "par défaut, si le fichier ne l'impose pas",
-    "wordWrap": "Retour à la ligne automatique",
-    "minimap": "Minimap"
+    "wordWrap": "Retour à la ligne automatique"
   },
   "terminal": {
     "fontSize": "Taille de police",
     "shell": "Shell",
     "shellHint": "vide = $SHELL ; s'applique aux nouveaux terminaux",
     "scrollback": "Historique",
-    "scrollbackHint": "lignes conservées",
-    "webgl": "Rendu WebGL",
-    "webglHint": "déconseillé : à-coups pendant la frappe sous WebKitGTK"
+    "scrollbackHint": "lignes conservées"
   },
   "claude": {
     "binary": "Binaire claude",
@@ -66,8 +59,6 @@
     "contextWindow": "Fenêtre de contexte des conversations",
     "contextWindowHint": "jauge de contexte : déduite du transcript par défaut ; 200k ou 1M si elle se trompe",
     "contextWindowAuto": "auto (déduite)",
-    "handoffDocs": "Documents de passation : réglés dans Extensions, rubrique Plugins Claude Code",
-    "handoffDocsOpen": "Ouvrir Extensions",
     "mcp": "MCP IDEuh hors d'IDEuh",
     "mcpHint": "Un Claude lancé dans n'importe quel terminal pilote l'orchestrateur de l'IDEuh ouvert sur son projet (claude mcp add, pour tous les dossiers)",
     "mcpInstall": "Installer pour Claude",
@@ -107,7 +98,6 @@
     "introEnd": "({location}), indépendants de ce qui est installé sur le système. Un serveur détecté sur la machine n'est utilisé que si vous l'activez pour ce langage.",
     "installed": "Installé · {size}",
     "notInstalled": "Non installé",
-    "failed": "Échec",
     "managed": "Géré par IDEuh",
     "runtime": "runtime",
     "server": "serveur",
@@ -146,8 +136,6 @@
     "reviewModelHint": "haiku, sonnet, opus ou identifiant complet.",
     "sharedBuildDir": "Dossier de build Rust partagé",
     "sharedBuildDirHint": "Les tâches compilent dans .ideuh/worktrees/.target au lieu d'un target/ par worktree. Déconseillé : le profil allégé réduit déjà la place prise.",
-    "sharedBuildDirWarning": "Risque de valider le mauvais code : une vérification peut exécuter ce qu'un autre worktree a compilé, sans aucun signe visible.",
-    "sharedBuildDirWindows": "Sans effet sous Windows : chaque worktree garde son propre target/.",
     "buildDirMaxGb": "Taille maximale (Gio)",
     "buildDirMaxGbHint": "Au-delà, le dossier est vidé à l'ouverture du projet et après la fusion d'un run (0 = jamais).",
     "slimRustProfile": "Profil Rust allégé",
@@ -158,7 +146,6 @@
     "rustBuildsHint": "Vérifications qui lancent cargo en même temps sur toute la machine, tous projets confondus (0 = sans limite).",
     "memoryMax": "Limite de mémoire par nœud",
     "memoryMaxHint": "Chaque agent et chaque vérification tourne dans son propre scope systemd, plafonné par exemple à 8G ou 512M (Linux avec systemd seulement ; sans effet ailleurs). Un agent qui dépasse est tué et son nœud passe en échec. Vide = automatique pour les agents (un quart de la mémoire, au moins 4 Go), aucune limite pour les vérifications ; none ou 0 = aucune limite.",
-    "memoryMaxAuto": "Automatique",
     "memoryMaxInvalid": "Format invalide : un nombre suivi de K, M, G ou T (8G, 512M, 1.5G), un pourcentage de la mémoire (50%), none ou 0.",
     "memorySwap": "Autoriser le swap",
     "memorySwapHint": "Sans swap, un agent ou une vérification qui dépasse sa limite est tué au lieu de ralentir la machine.",
@@ -166,7 +153,6 @@
     "loopThresholdHint": "Tours consécutifs sans changement du worktree et avec la même réponse de l'agent avant de bloquer le nœud et de demander une décision (0 = jamais).",
     "codexBinary": "Codex CLI",
     "codexBinaryHint": "Chemin de Codex CLI, pour les assistants Codex et modèle local (Ollama).",
-    "codexBinaryAuto": "détection automatique",
     "agentModel": "Modèle des agents",
     "agentModelHint": "Pour les nouveaux graphes : un alias (opus, sonnet, haiku) ou un identifiant complet (claude-opus-5-5…).",
     "plannerModel": "Modèle du Planner",
@@ -187,7 +173,6 @@
     "onlyUnfocusedHint": "Pas d'alerte quand IDEuh est au premier plan : vous voyez déjà."
   },
   "keys": {
-    "intro": "Raccourcis globaux d'IDEuh (ceux de l'éditeur restent ceux de Monaco). « Modifier » puis la combinaison au clavier ; Échap annule. Enregistrés dans [keys] de settings.toml.",
     "change": "Modifier",
     "press": "Appuyez sur la combinaison…",
     "reset": "Par défaut",
@@ -196,7 +181,6 @@
     "conflict": "aussi utilisé par : {other}",
     "cmd": {
       "view.files": "Afficher / masquer les fichiers",
-      "view.claude": "Afficher / masquer Claude",
       "view.terminal": "Afficher / masquer le terminal",
       "claude.new": "Nouvelle conversation",
       "app.preferences": "Préférences",
@@ -209,18 +193,10 @@
       "file.save": "Enregistrer",
       "tab.close": "Fermer l'onglet",
       "project.open": "Ouvrir un dossier",
-      "orchestrator.open": "Orchestrer (graphe de tâches)",
-      "web.open": "Ouvrir une page web…",
-      "web.toggle": "Afficher / masquer la page web"
+      "orchestrator.open": "Orchestrer (graphe de tâches)"
     }
   },
-  "plugins": {
-    "intro": "Une extension est un dossier de {dir} contenant plugin.json (nom, permissions, panneau) et main.js ; le script appelle l'objet global ideuh. Rechargez après une modification. Les extensions intégrées (Page web) sont livrées avec IDEuh ; un dossier de même nom dans ce répertoire les remplace.",
-    "security": "Chaque extension s'exécute isolée (iframe sans accès à Tauri ni au reste de l'interface) et n'agit que par l'API ideuh, selon ses permissions : editor, fs (lecture des fichiers du projet), terminal, events, browser (pages web natives, adresses http et https).",
-    "permissions": "permissions : {list}"
-  },
   "assistants": {
-    "all": "Tout sur :",
     "conversations": "Conversations",
     "conversationsHint": "Assistant des nouvelles conversations du panneau (les conversations ouvertes gardent le leur).",
     "tasks": "Tâches",
@@ -235,7 +211,6 @@
     "commitHint": "Bouton « Générer » du panneau Modifications.",
     "codexModel": "Modèle de Codex",
     "codexModelHint": "Pour tout ce qui passe par Codex (gpt-5.5…). Vide : celui de ~/.codex/config.toml.",
-    "codexModelDefault": "celui de ~/.codex/config.toml",
     "refused": "{name} : déclaration refusée ({error}).",
     "escalation": "Escalade des agents",
     "escalationHint": "Dans les nouveaux graphes, un agent qui bute (vérifications, relecture ou intégration toujours en échec) passe le relais à un nœud greffé, sur le palier suivant : même tâche, même session, modèle plus fort.",

@@ -2,15 +2,15 @@
 ;
 ;   makensis -INPUTCHARSET UTF8 -DVERSION=X.Y.Z -DEXE=chemin\ideuh-native.exe [-DOUTFILE=...] installer.nsi
 ;
-; Il REMPLACE l'installateur que Tauri v2 génère : les utilisateurs le reçoivent par la mise à jour
+; Il REMPLACE l'installateur que Tauri v2 générait : les utilisateurs le reçoivent par la mise à jour
 ; intégrée de la version Tauri. Toutes les valeurs ci-dessous doivent donc rester les siennes.
 ;
 ; Source : gabarit NSIS de tauri-bundler 2.10.1, celui de `@tauri-apps/cli` 2.12.1
-; (package-lock.json, la CLI avec laquelle la CI construit les versions Tauri). Étiquette
+; (la CLI avec laquelle la CI construisait les versions Tauri 0.4.x). Étiquette
 ; `tauri-cli-v2.12.1` de https://github.com/tauri-apps/tauri, dossier
 ; crates/tauri-bundler/src/bundle/windows/nsis/ : installer.nsi, utils.nsh, mod.rs.
 ;
-; - PRODUCTNAME "IDEuh"          : `productName` de src-tauri/tauri.conf.json.
+; - PRODUCTNAME "IDEuh"          : `productName` de la configuration Tauri 0.4.x.
 ; - BUNDLEID "fr.jibaymcs.ideuh" : `identifier` du même fichier.
 ; - MANUFACTURER "jibaymcs"      : mod.rs, `publisher()` (absent ici), sinon
 ;                                  `bundle_id.split('.').nth(1)`.
@@ -23,7 +23,7 @@
 ;                                  "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 ; - Exécutable "ideuh.exe"       : installer.nsi, "$INSTDIR\${MAINBINARYNAME}.exe". mod.rs prend le
 ;                                  nom du binaire cargo (`main_binary.name()`), "ideuh"
-;                                  (src-tauri/Cargo.toml), faute de `mainBinaryName`.
+;                                  (crate de la version Tauri), faute de `mainBinaryName`.
 ; - Raccourcis                   : pas de `start_menu_folder`, donc "$SMPROGRAMS\IDEuh.lnk" et
 ;                                  "$DESKTOP\IDEuh.lnk", AppUserModelID = BUNDLEID.
 ;
@@ -375,7 +375,13 @@ FunctionEnd
 ; Remplace l'exécutable installé par la copie complète. L'ancien est mis de côté jusqu'à la réussite,
 ; puis supprimé ; en cas d'échec, il reprend sa place. Aucun fichier temporaire ne reste.
 Function ReplaceMainBinary
-  Delete "$INSTDIR\${MAINBINARY}.old"
+  ; Coupée entre les deux `Rename`, une installation précédente n'a laissé que `.old` : il reprend
+  ; d'abord sa place. `.old` n'est supprimé que si l'exécutable est là.
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARY}"
+    Delete "$INSTDIR\${MAINBINARY}.old"
+  ${ElseIf} ${FileExists} "$INSTDIR\${MAINBINARY}.old"
+    Rename "$INSTDIR\${MAINBINARY}.old" "$INSTDIR\${MAINBINARY}"
+  ${EndIf}
   ClearErrors
   ${If} ${FileExists} "$INSTDIR\${MAINBINARY}"
     Rename "$INSTDIR\${MAINBINARY}" "$INSTDIR\${MAINBINARY}.old"
@@ -395,6 +401,7 @@ Function ReplaceMainBinary
     Call CopyFailed
   ${EndIf}
 
+  ; Le nouvel exécutable est en place.
   Delete "$INSTDIR\${MAINBINARY}.old"
 FunctionEnd
 
@@ -531,6 +538,9 @@ Section Uninstall
   Call un.EnsureClosed
 
   Delete "$INSTDIR\${MAINBINARY}"
+  ; Restes d'un remplacement interrompu (voir ReplaceMainBinary).
+  Delete "$INSTDIR\${MAINBINARY}.old"
+  Delete "$INSTDIR\${MAINBINARY}.new"
   Delete "$INSTDIR\uninstall.exe"
   ; Sans /r : ce que l'utilisateur aurait mis dans le dossier reste.
   RMDir "$INSTDIR"

@@ -4,11 +4,6 @@
     "message": "{path}\n\nLes modifications non enregistrées seront perdues.",
     "ok": "Fermer sans enregistrer"
   },
-  "tab": {
-    "commit": "Changements du commit {rev}",
-    "review": "Modifications de « {title} »",
-    "task": "Fichier de la tâche « {title} » (base / worktree)"
-  },
   "conflict": {
     "message": "Ce fichier a été modifié sur le disque alors que vous avez des modifications non enregistrées.",
     "reload": "Recharger depuis le disque",
@@ -20,9 +15,6 @@
     "close": "Fermer"
   },
   "diffUnavailable": "Diff indisponible (fichier binaire ou trop volumineux)",
-  "mediaError": "Ce média ne peut pas être lu : format ou codec non pris en charge par le moteur web.",
-  "mediaFit": "Ajuster à la zone",
-  "mediaActual": "Taille réelle",
   "mediaTooLarge": "Fichier trop volumineux pour l'aperçu (plus de {size} Mo).",
   "binary": "Fichier binaire - non affiché",
   "tooLarge": "Fichier trop volumineux ({size} Mo)",
@@ -30,7 +22,6 @@
   "sendToClaude": "Envoyer à Claude",
   "shortcuts": {
     "explorer": "Explorateur",
-    "closeTab": "Fermer l'onglet",
     "findFile": "Rechercher un fichier",
     "findSymbol": "Rechercher un symbole",
     "findInFiles": "Rechercher dans les fichiers",
@@ -39,14 +30,12 @@
     "newTerminal": "Nouveau terminal",
     "preferences": "Préférences"
   },
-  "taskGone": "Tâche introuvable (supprimée ?)",
   "mediaZoomIn": "Zoom avant (+, molette)",
   "mediaZoomOut": "Zoom arrière (-, molette)",
   "mediaFitKey": "Ajuster à la zone (0)",
   "mediaActualKey": "Taille réelle (1)",
   "mediaCopy": "Copier l'image (Ctrl+C)",
   "mediaCopied": "Image copiée",
-  "mediaHint": "Molette : zoom · glisser : déplacer · double-clic : ajuster / taille réelle",
   "markdown": {
     "source": "Source Markdown",
     "split": "Source et aperçu côte à côte (défilement suivi)",

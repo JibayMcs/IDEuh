@@ -1,7 +1,7 @@
 # Contrats figés
 
 Ce que d'autres programmes voient d'IDEuh (Claude Code, Codex, d'autres sessions, d'autres
-instances). La version Rust native devra les reproduire à l'identique.
+instances). Les versions déjà installées et les fichiers déjà écrits en dépendent.
 
 Les tests sont dans `crates/ideuh-core/src/contracts/mod.rs`, et non dans des fichiers `tests/*.rs`, pour
 être lancés par `cargo test --lib` (gate « tests Rust »). Ce dossier contient les instantanés.
@@ -13,8 +13,8 @@ Les tests sont dans `crates/ideuh-core/src/contracts/mod.rs`, et non dans des fi
 | Configuration MCP | `mcp-config.json` | `mcpServers.ideuh` passé à Claude Code (commande, arguments, variables, cas AppImage), sa traduction pour Codex, les arguments de `claude mcp add` et le nom des variables `IDEUH_*`. |
 | Schéma SQLite | `schema.sql` | Tables et index de `.ideuh/ideuh.db` après toutes les migrations (voir « Base SQLite »). |
 | Modes de lancement | aucun (assertions) | `--hook`, `--mcp` et `--install` en premier argument ne lancent jamais l'interface : les hooks et les configurations MCP déjà écrites en dépendent. |
-| Hooks Claude Code | `hooks/*.json` (exemples, voir ci-dessous) | Entrée stdin, message du socket, sortie stdout et code de retour du relais `ideuh --hook`. Testés par `src-tauri/tests/hooks_contract.rs` (il lui faut le binaire), lancé par `cargo test -p ideuh --test hooks_contract`. |
-| Mises à jour | `updater.json` (voir ci-dessous) | Configuration du plugin, requêtes, noms des fichiers publiés, réponse du serveur et clé publique minisign. Testés dans `crates/ideuh-core/src/updater.rs` et `src-tauri/src/commands/updater.rs`. |
+| Hooks Claude Code | `hooks/*.json` (exemples, voir ci-dessous) | Entrée stdin, message du socket, sortie stdout et code de retour du relais `ideuh --hook`. Testés par `native/tests/hooks_contract.rs` (il lui faut le binaire `ideuh-native`), lancé depuis `native/` par `cargo test --test hooks_contract`. |
+| Mises à jour | `updater.json` (voir ci-dessous) | Configuration du plugin, requêtes, noms des fichiers publiés, réponse du serveur et clé publique minisign. Testés dans `crates/ideuh-core/src/updater.rs` et `native/src/app/updates.rs`. |
 
 Les descriptions des outils font partie du contrat : le modèle s'en sert pour les appeler. En
 revanche les `instructions` du serveur (réponse à `initialize`) ne sont pas figées.
@@ -23,8 +23,8 @@ L'ordre des clés d'un objet JSON n'est pas comparé ; l'ordre des listes (outil
 
 ## Base SQLite
 
-Pendant la cohabitation, la version Tauri et la version native ouvrent la même base
-`.ideuh/ideuh.db` de chaque projet. Les migrations (`MIGRATIONS` dans `crates/ideuh-core/src/tasks/mod.rs`,
+Des instances de versions différentes (une 0.4.x pas encore mise à jour comprise) peuvent ouvrir la
+même base `.ideuh/ideuh.db` d'un projet. Les migrations (`MIGRATIONS` dans `crates/ideuh-core/src/tasks/mod.rs`,
 suivies par `PRAGMA user_version`) sont **seulement additives et compatibles** :
 
 - permis : nouvelle table, nouvel index non unique, nouvelle colonne acceptant `NULL` ou munie
@@ -36,7 +36,7 @@ suivies par `PRAGMA user_version`) sont **seulement additives et compatibles** :
   qu'elles ne connaissent pas.
 
 Une base dont `user_version` dépasse le nombre de migrations connues est refusée sans être
-modifiée : toute nouvelle migration oblige donc à mettre à jour les deux versions.
+modifiée : toute nouvelle migration oblige donc à mettre à jour les instances plus anciennes.
 
 Avant de migrer une base existante, elle est copiée dans `ideuh.db.bak-v<ancienne version>`, à
 côté d'elle ; les deux dernières copies sont gardées.
@@ -73,9 +73,9 @@ Fichiers :
   - `stdout` : la ligne JSON attendue sur stdout (décision de permission), ou `null` si stdout
     doit rester vide.
   - `exit_code` : le code de retour attendu, toujours `0` (un hook ne bloque jamais Claude).
-- `src-tauri/tests/hooks_contract.rs` : le test qui lance le binaire `ideuh --hook` pour chaque exemple et
-  compare le socket, stdout et le code de retour. Il lance aussi les cas de socket absent et de
-  socket muet.
+- `native/tests/hooks_contract.rs` : le test qui lance le binaire `ideuh-native --hook` pour chaque
+  exemple et compare le socket, stdout et le code de retour. Il lance aussi les cas de socket
+  absent et de socket muet, sans affichage et avec un dossier personnel vide.
 
 Règles figées :
 
@@ -92,46 +92,49 @@ Règles figées :
   Il ne doit jamais bloquer Claude Code.
 
 Ajouter un cas : créer un fichier `hooks/<cas>.json` ; si la sortie change, c'est un changement
-de protocole, à faire en connaissance de cause et à reporter dans les deux implémentations.
+de protocole, à faire en connaissance de cause.
 
 ## Mises à jour
 
 Ce que le mécanisme de mise à jour attend du serveur (ideuh.jibaymcs.fr) et de la CI
-(`.github/workflows/release.yml`). La version Rust native doit accepter les installations
-existantes et les remplacer : elle reproduit donc ce contrat à l'identique.
+(`.github/workflows/release.yml`). Les installations Tauri 0.4.x doivent pouvoir se mettre à jour :
+le contrat reste celui qu'elles attendent.
 
 Fichiers :
 
-- `updater.json` : la configuration lue par le plugin (`plugins.updater` de `tauri.conf.json`),
-  les noms des fichiers publiés par plateforme (AppImage, installateur NSIS, signatures,
+- `updater.json` : la configuration des mises à jour (points d'accès, clé publique, au format du
+  plugin de Tauri), les noms des fichiers publiés par plateforme (AppImage, installateur NSIS, signatures,
   `SHA256SUMS`), la forme de la réponse du serveur (exemple fictif), l'identifiant et la clé
   publique minisign, le mode d'installation Windows.
 - La configuration est fournie au cœur par l'application (`Shared::set_update_config`) : le cœur
-  ne lit pas `src-tauri`. Le test `contracts_mise_a_jour_configuration` de
-  `src-tauri/src/commands/updater.rs` vérifie que `tauri.conf.json` donne bien la configuration de
-  l'instantané (points d'accès, clé publique, mode d'installation) ;
-  `cargo test -p ideuh --lib contracts_mise_a_jour`. Après un changement voulu de l'un d'eux, les
-  reporter à la main dans `updater.json`.
+  ne lit pas celle de l'application. Les tests de `native/src/app/updates.rs` vérifient que
+  l'application donne les points d'accès et la clé publique de l'instantané, sa propre version,
+  qu'elle exige une signature portant la version, et que l'installateur NSIS comprend le mode
+  d'installation ; depuis `native/`, `cargo test --lib app::updates`. Après un changement voulu de
+  l'un d'eux, les reporter à la main dans `updater.json`. `scripts/sign-release.sh` y lit la clé
+  publique.
 - Tests dans `crates/ideuh-core/src/updater.rs` :
   - `contracts_mise_a_jour_*` compare l'instantané et vérifie que le cœur accepte la clé et la
     réponse ; `cargo test --lib contracts_mise_a_jour` ;
   - `signature_minisign_*` vérifie, par la fonction du cœur (`minisign-verify`), qu'une signature
     valide est acceptée et qu'une signature altérée, ou faite avec une autre clé, est refusée ;
-    `cargo test --lib signature_minisign`.
+    `cargo test --lib signature_minisign` ;
+  - `updater/install_tests.rs` vérifie que les arguments passés à l'installateur Windows
+    correspondent au mode d'installation de l'instantané.
 
 Règles figées :
 
 - La clé d'accès (secret `IDEUH_UPDATE_KEY`, injecté par la CI à la compilation) n'est jamais
   dans le dépôt ni dans l'instantané. Seuls le nom de l'en-tête (`Authorization`) et son format
   (`Bearer <clé>`) sont figés.
-- Requête `GET` vers les points d'accès de `tauri.conf.json`, avec les variables du plugin
+- Requête `GET` vers les points d'accès de l'instantané, avec les variables du format Tauri
   (`{{current_version}}`, `{{target}}`, `{{arch}}`, `{{bundle_type}}`).
 - Les noms publiés sont ceux que `release.yml` écrit : le test échoue si la CI les renomme.
   Le fichier de signature porte le nom du fichier suivi de `.sig`.
 - Réponse : `204 No Content` signifie qu'il n'y a pas de mise à jour. Sinon, un JSON au format
   dynamique (`version`, `notes`, `pub_date` en RFC 3339, `url`, `signature`). Le champ
   `signature` est le contenu, encodé en base64, du fichier `.sig` minisign produit par la CI.
-- Clé publique : une clé minisign (`Ed`), encodée en base64 comme `plugins.updater.pubkey`.
+- Clé publique : une clé minisign (`Ed`), encodée en base64 (le format `pubkey` du plugin Tauri).
 
 Ce que les tests ne couvrent pas : aucune requête n'est faite au vrai serveur
 (`recherche_et_telechargement_sans_tauri` en simule un). Le contrat fige la configuration et le
@@ -151,43 +154,36 @@ Relire le diff de `updater.json` avant de le committer, et ne pas laisser la var
 
 ## Données de l'interface
 
-Certaines données ne vivent que dans le localStorage de la webview, qu'une application native ne
-peut pas relire. La version Tauri les recopie dans `local-storage.json`, dans le dossier de
-données de l'application (`app_data_dir` de Tauri, sous Linux
-`~/.local/share/<identifiant>/`) : objet JSON `clé -> valeur`, les valeurs étant les chaînes du
-localStorage telles quelles. Seules les clés `ideuh.*` sont copiées.
+La version Tauri (0.4.x) recopiait le localStorage de sa webview dans `local-storage.json`, dans le
+dossier de données de l'application (sous Linux `~/.local/share/fr.jibaymcs.ideuh/`) : objet JSON
+`clé -> valeur`, les valeurs étant les chaînes du localStorage telles quelles, pour les seules clés
+`ideuh.*`. L'application actuelle reprend ce fichier et y met à jour ce qu'elle gère, sans toucher au
+reste :
 
-- Le localStorage reste la source ; le fichier n'est qu'un miroir (`src/lib/localStoreMirror.ts`),
-  réécrit en entier au démarrage, au plus 500 ms après une écriture, et à la fermeture de la
-  fenêtre (au mieux : une fermeture par le système peut perdre la dernière demi-seconde).
-- L'application native y met à jour ce qu'elle gère, sans toucher au reste :
-  - `ideuh.breakpoints:*` : les points d'arrêt ;
-  - `ideuh.commit:*` : le brouillon de commit d'un dépôt (message et fichiers décochés ; ni l'amend
-    ni les blocs écartés ne sont gardés) ;
-  - `ideuh.activeRepo:*` : le dépôt du panneau Git ;
-  - `ideuh.run:*` : la configuration d'exécution choisie ;
-  - `ideuh.recentCommands`, `ideuh.markdownMode`, `ideuh.changesFilter`, `ideuh.plannerModel` et
-    `ideuh.taskAutonomy` ;
-  - dans `ideuh.session:*`, les champs `terminals`, `claudeTabs`, `activeClaude`, `expanded` et
-    `recentFiles`, les onglets `file` (un seul par fichier), `graph`, `diff`, `review`, `commit`,
-    `task`, `merge` et `history` (celui-ci n'existe que dans la version native), `activeTab`, et
-    `centerTab` (voir plus bas).
+- `ideuh.breakpoints:*` : les points d'arrêt ;
+- `ideuh.commit:*` : le brouillon de commit d'un dépôt (message et fichiers décochés ; ni l'amend
+  ni les blocs écartés ne sont gardés) ;
+- `ideuh.activeRepo:*` : le dépôt du panneau Git ;
+- `ideuh.run:*` : la configuration d'exécution choisie ;
+- `ideuh.recentCommands`, `ideuh.markdownMode`, `ideuh.changesFilter`, `ideuh.plannerModel` et
+  `ideuh.taskAutonomy` ;
+- dans `ideuh.session:*`, les champs `terminals`, `claudeTabs`, `activeClaude`, `expanded` et
+  `recentFiles`, les onglets `file` (un seul par fichier), `graph`, `diff`, `review`, `commit`,
+  `task`, `merge` et `history` (absent des versions Tauri), `activeTab`, et
+  `centerTab` (voir plus bas).
 
-  La version Tauri ne relit pas ces changements et les remplace à sa prochaine copie.
-- Un fichier illisible (tronqué) n'est jamais écrasé : la première écriture de la version native en
-  garde une copie, `local-storage.illisible-<n>.json`, et en commence un autre.
-- Écriture atomique par la commande `local_store_save` (`crates/ideuh-core/src/local_store.rs`).
+- Un fichier illisible (tronqué) n'est jamais écrasé : la première écriture en garde une copie,
+  `local-storage.illisible-<n>.json`, et en commence un autre.
+- Écriture atomique par `crates/ideuh-core/src/local_store.rs`.
 - Lecture typée : `local_store::read`, qui garde brutes les clés inconnues ou illisibles. Dans une
   session, une disposition ou `ideuh.graphView`, un champ ou un élément de type faux est ignoré et
   le reste est lu. Rien de cela n'est retiré du fichier. Testée par `cargo test --lib local_store`.
-- Les builds de développement utilisent le même fichier, avec le localStorage de leur propre
-  origine : il reflète le dernier IDEuh lancé.
 
-### Reprise par la version native
+### Reprise d'une installation Tauri
 
-Au premier lancement, la version native retrouve le travail laissé par la version Tauri. Une donnée
-n'a qu'une source : soit la même clé, que la version native met ensuite à jour, soit son propre
-fichier, qui l'emporte dès qu'il existe.
+Au premier lancement, l'application retrouve le travail laissé par la version Tauri. Une donnée
+n'a qu'une source : soit la même clé, qu'elle met ensuite à jour, soit son propre fichier, qui
+l'emporte dès qu'il existe.
 
 | Donnée | Reprise | Enregistrée ensuite dans |
 | --- | --- | --- |
@@ -201,10 +197,10 @@ fichier, qui l'emporte dès qu'il existe.
 
 - Sont ignorés : un fichier disparu (sauf dans un commit), un graphe ou une conversation supprimés,
   le worktree d'une tâche supprimé, un conflit résolu depuis.
-- `activeTab` vaut pour tous les onglets dans la version Tauri. La version native y note le fichier
+- `activeTab` valait pour tous les onglets dans la version Tauri. L'application y note le fichier
   de l'éditeur, et dans `centerTab` l'identifiant du graphe ou de la page affichés à sa place
   (`null` : l'éditeur). Sans `centerTab`, c'est `activeTab` qui compte.
-- Sans équivalent dans la version native, gardés tels quels sans être montrés : les onglets `web` et
+- Sans équivalent aujourd'hui, gardés tels quels sans être montrés : les onglets `web` et
   `webPages` (les pages s'ouvrent dans le navigateur du système), `sections` et `output` de
   `ideuh.graphView`, `ideuh.lang` (la langue vient des réglages), `ideuh.plugin.*` et les clés
   inconnues.
@@ -212,19 +208,19 @@ fichier, qui l'emporte dès qu'il existe.
 Toute nouvelle clé doit commencer par `ideuh.`, être ajoutée ici et à `LocalStore`.
 `<racine>` désigne le chemin absolu du projet.
 
-| Clé | Fichier | Sens | Format |
-| --- | --- | --- | --- |
-| `ideuh.session:<racine>` | `src/lib/project.ts` | Session d'un projet : onglets, conversations, terminaux, dossiers dépliés, fichiers récents, pages web | JSON `{tabs: [{id, kind, path, conv?, rev?, task?, wt?, oldPath?}], activeTab, claudeTabs: [], activeClaude, terminals: n, expanded: [], recentFiles: [], webPages: [{id, url, title?, placement}]}` ; la version native ajoute `centerTab` |
-| `ideuh.run:<racine>` | `src/lib/run.ts` | Configuration d'exécution sélectionnée | identifiant (texte) |
-| `ideuh.activeRepo:<racine>` | `src/lib/tasks.ts` | Dépôt du panneau Git | identifiant du dépôt (texte, vide pour la racine) |
-| `ideuh.commit:<racine du dépôt>` | `src/lib/git.ts` | Brouillon de commit (racine Git affichée : dépôt ou worktree) | JSON `{message, excluded: {chemin: true}}` |
-| `ideuh.breakpoints:<racine>` | `src/lib/debug/breakpoints.ts` | Points d'arrêt du débogueur | JSON `{fichier: [lignes]}` |
-| `ideuh.recentCommands` | `src/components/CommandPalette.tsx` | 12 dernières commandes de la palette | JSON `["catégorie: titre"]`, ou l'identifiant de la commande si la version native l'a lancée |
-| `ideuh.layout` | `src/lib/layout.ts`, `src/lib/layoutModel.ts` | Disposition des panneaux (aussi enregistrée par `layout_save`) | JSON `{left, right, bottom, showLeft, showRight, showBottom, showCenter, zones, hidden, collapsed, weights, conversationsHeight, conversationsOpen}` ; la version native ajoute `native` au fichier `layout.json` |
-| `ideuh.lang` | `src/lib/monacoLocale.ts` | Langue de Monaco au dernier lancement | `fr` ou `en` |
-| `ideuh.plannerModel` | `src/components/OrchestrateDialog.tsx` | Dernier modèle choisi pour le Planner | nom du modèle (texte) |
-| `ideuh.taskAutonomy` | `src/lib/tasks.ts` | Dernière autonomie choisie pour une tâche | `auto`, `edits` ou `bypass` |
-| `ideuh.changesFilter` | `src/components/Changes.tsx` | Filtre du panneau des changements | `on` ou `off` |
-| `ideuh.markdownMode` | `src/lib/markdownPreview.ts` | Mode d'affichage des fichiers Markdown | `source`, `split` ou `preview` |
-| `ideuh.graphView` | `src/lib/nodeView.ts` | Présentation de l'éditeur de graphe | JSON `{cards: {"<racine>#<graphe>#<nœud>": {w?, h?, open?}}, sections: {nom: bool}, panels: {nom: {w, h}}, graphs: {"<racine>#<graphe>": {view?: {x, y, z}, endpoints?, output?, look?: {dir, edges, spacing, files}}}}` |
-| `ideuh.plugin.<extension>` | `src/lib/plugins/host.ts` | Données d'une extension (`ideuh.storage`) | JSON `{clé: valeur quelconque}` |
+| Clé | Sens | Format |
+| --- | --- | --- |
+| `ideuh.session:<racine>` | Session d'un projet : onglets, conversations, terminaux, dossiers dépliés, fichiers récents, pages web | JSON `{tabs: [{id, kind, path, conv?, rev?, task?, wt?, oldPath?}], activeTab, claudeTabs: [], activeClaude, terminals: n, expanded: [], recentFiles: [], webPages: [{id, url, title?, placement}]}` ; l'application ajoute `centerTab` |
+| `ideuh.run:<racine>` | Configuration d'exécution sélectionnée | identifiant (texte) |
+| `ideuh.activeRepo:<racine>` | Dépôt du panneau Git | identifiant du dépôt (texte, vide pour la racine) |
+| `ideuh.commit:<racine du dépôt>` | Brouillon de commit (racine Git affichée : dépôt ou worktree) | JSON `{message, excluded: {chemin: true}}` |
+| `ideuh.breakpoints:<racine>` | Points d'arrêt du débogueur | JSON `{fichier: [lignes]}` |
+| `ideuh.recentCommands` | 12 dernières commandes de la palette | JSON `["catégorie: titre"]`, ou l'identifiant de la commande si l'application actuelle l'a lancée |
+| `ideuh.layout` | Disposition des panneaux (aussi enregistrée par `layout_save`) | JSON `{left, right, bottom, showLeft, showRight, showBottom, showCenter, zones, hidden, collapsed, weights, conversationsHeight, conversationsOpen}` ; l'application ajoute `native` au fichier `layout.json` |
+| `ideuh.lang` | Langue de l'éditeur web des versions Tauri, ignorée | `fr` ou `en` |
+| `ideuh.plannerModel` | Dernier modèle choisi pour le Planner | nom du modèle (texte) |
+| `ideuh.taskAutonomy` | Dernière autonomie choisie pour une tâche | `auto`, `edits` ou `bypass` |
+| `ideuh.changesFilter` | Filtre du panneau des changements | `on` ou `off` |
+| `ideuh.markdownMode` | Mode d'affichage des fichiers Markdown | `source`, `split` ou `preview` |
+| `ideuh.graphView` | Présentation de l'éditeur de graphe | JSON `{cards: {"<racine>#<graphe>#<nœud>": {w?, h?, open?}}, sections: {nom: bool}, panels: {nom: {w, h}}, graphs: {"<racine>#<graphe>": {view?: {x, y, z}, endpoints?, output?, look?: {dir, edges, spacing, files}}}}` |
+| `ideuh.plugin.<extension>` | Données d'une extension (`ideuh.storage`) | JSON `{clé: valeur quelconque}` |

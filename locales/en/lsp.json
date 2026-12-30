@@ -1,33 +1,16 @@
 {
   "actions": {
     "install": "Install",
-    "uninstall": "Uninstall",
-    "notNow": "Not now"
+    "uninstall": "Uninstall"
   },
   "banner": {
-    "support": "{name} support",
-    "offer": ": {components}, installed inside IDEuh ({size} to download). Nothing is installed on the system.",
     "npmPackages": " + npm packages",
     "absent": "{name} · {components} is missing ({size} to download, installed inside IDEuh only)",
     "later": "Later"
   },
   "log": {
     "title": "{name} server log",
-    "empty": "(empty)",
-    "starting": "Starting server: {reason}",
-    "unreadable": "unreadable message: {data}"
-  },
-  "reason": {
-    "fileInteraction": "interaction with a file",
-    "autoOpen": "automatic mode, file opened",
-    "userOpen": "{file} opened by the user",
-    "menuStart": "\"Start analysis\" (menu)",
-    "restart": "restart",
-    "symbolSearch": "symbol search (Ctrl+T)",
-    "editorClick": "click in the editor",
-    "editorKey": "typing in the editor",
-    "tabClick": "click on a tab",
-    "commandPalette": "command palette"
+    "empty": "(empty)"
   },
   "modes": {
     "onDemand": "On demand",
@@ -36,16 +19,6 @@
     "autoHint": "starts as soon as a file of the language is opened",
     "off": "Disabled",
     "offHint": "no language server"
-  },
-  "chip": {
-    "off": "disabled",
-    "error": "error",
-    "idle": "idle",
-    "systemServer": "{server} (system server)",
-    "analysisOff": "Code analysis disabled",
-    "idleHint": "Analysis idle: click or type in the file to start it",
-    "missing": "server missing",
-    "missingHint": "No analysis: the server for this language is not installed. Click to show the offer again."
   },
   "menu": {
     "system": "{server} · system",
@@ -56,18 +29,14 @@
     "start": "Start analysis",
     "restart": "Restart server",
     "modeTitle": "Analysis mode (all languages)",
-    "showLog": "Show log",
-    "settings": "Languages and tools…"
+    "showLog": "Show log"
   },
   "status": {
     "sleeping": "Idle: click or type in a file to restart analysis",
     "idleTimeout": "Idle after {minutes} min without activity: click or type in a file to restart",
     "disabled": "Analysis disabled",
     "exited": "The server stopped (exit code {code})",
-    "initFailed": "Initialization failed: {error}",
-    "serverStopped": "server stopped",
-    "serverMessage": "{server}: {message}",
-    "percent": "{n}%"
+    "initFailed": "Initialization failed: {error}"
   },
   "install": {
     "preparing": "Preparing…",

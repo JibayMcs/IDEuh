@@ -1,4 +1,4 @@
-//! Recherche approximative de fichiers (Ctrl+P), portée de `src/lib/fuzzy.ts` : les lettres de la
+//! Recherche approximative de fichiers (Ctrl+P) : les lettres de la
 //! requête doivent apparaître dans l'ordre ; on favorise le nom de fichier, les débuts de mots et
 //! les suites.
 
@@ -104,7 +104,6 @@ pub fn fuzzy_search<'a>(paths: &'a [String], query: &str, limit: usize) -> Vec<F
     found
 }
 
-/// Cas de `src/lib/fuzzy.test.ts`.
 #[cfg(test)]
 mod tests {
     use super::*;
