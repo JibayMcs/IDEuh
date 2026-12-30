@@ -88,9 +88,6 @@ pub(super) fn health<'a>(
         reason: status.reason.as_ref().map(reason_text),
         install: false,
     };
-    // Le travail annoncé par un serveur prêt ne compte que s'il analyse le fichier affiché, ou
-    // sans fichier.
-    let language_id = subject.as_ref().map(|subject| subject.language.id);
     // Le langage du fichier l'emporte : un autre serveur prêt ne l'analyse pas.
     if let Some(subject) = subject {
         let language = subject.language;
@@ -114,7 +111,13 @@ pub(super) fn health<'a>(
             Some((_, status)) if status.state == ClientState::Starting => {
                 return Health::Starting(status.progress.clone().map(Into::into));
             }
-            Some((_, status)) if status.state == ClientState::Ready => {}
+            // Le serveur du fichier est prêt : les autres ne le concernent pas, même en échec.
+            Some((id, status)) if status.state == ClientState::Ready => {
+                return match &status.progress {
+                    Some(progress) => Health::Analyzing(progress.clone().into()),
+                    None => Health::Ready(vec![server_name(id, status)]),
+                };
+            }
             _ => return Health::Idle(Some(language)),
         }
     }
@@ -126,9 +129,7 @@ pub(super) fn health<'a>(
     }
     let working = statuses
         .iter()
-        .filter(|(id, status)| {
-            status.state == ClientState::Ready && language_id.is_none_or(|own| own == *id)
-        })
+        .filter(|(_, status)| status.state == ClientState::Ready)
         .find_map(|(_, status)| status.progress.clone());
     if let Some(progress) = working {
         return Health::Analyzing(progress.into());
@@ -143,13 +144,15 @@ pub(super) fn health<'a>(
     let ready = statuses
         .iter()
         .filter(|(_, status)| status.state == ClientState::Ready);
-    let servers: Vec<String> = ready
-        .map(|(id, status)| status.server.clone().unwrap_or_else(|| id.to_string()))
-        .collect();
+    let servers: Vec<String> = ready.map(|(id, status)| server_name(id, status)).collect();
     match servers.is_empty() {
         true => Health::Idle(None),
         false => Health::Ready(servers),
     }
+}
+
+fn server_name(id: &str, status: &ClientStatus) -> String {
+    status.server.clone().unwrap_or_else(|| id.to_string())
 }
 
 #[cfg(test)]
@@ -200,8 +203,7 @@ mod tests {
         assert_eq!(of(Some(false), &working), Health::Analyzing("3/9".into()));
         // Le travail d'un autre serveur ne concerne pas le fichier affiché.
         let elsewhere = [("php", indexing), ("rust", status(ClientState::Ready))];
-        let both = Health::Ready(vec!["factice".into(), "factice".into()]);
-        assert_eq!(of(Some(false), &elsewhere), both);
+        assert_eq!(of(Some(false), &elsewhere), ready);
         assert_eq!(of(None, &elsewhere), Health::Analyzing("3/9".into()));
         let error = [("rust", status(ClientState::Error))];
         assert!(matches!(of(Some(false), &error), Health::Failed { .. }));
@@ -210,6 +212,23 @@ mod tests {
         assert_eq!(of(Some(false), &asleep), Health::Idle(Some(rust())));
         let ok = [("rust", status(ClientState::Ready))];
         assert_eq!(of(Some(false), &ok), ready);
+    }
+
+    /// Le serveur du fichier affiché est prêt : ni l'échec ni le démarrage d'un autre ne le
+    /// remplacent, à la barre comme au bandeau.
+    #[test]
+    fn a_ready_server_for_the_file_hides_the_others() {
+        let mut own = status(ClientState::Ready);
+        own.server = Some("rust-analyzer".into());
+        let expected = Health::Ready(vec!["rust-analyzer".into()]);
+        for other in [
+            ClientState::Error,
+            ClientState::Starting,
+            ClientState::Ready,
+        ] {
+            let found = [("php", status(other)), ("rust", own.clone())];
+            assert_eq!(of(Some(false), &found), expected, "{other:?}");
+        }
     }
 
     #[test]

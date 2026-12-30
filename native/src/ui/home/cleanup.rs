@@ -9,9 +9,9 @@ use gpui::{
 use gpui_component::button::ButtonVariant;
 use gpui_component::dialog::DialogButtonProps;
 use gpui_component::{ActiveTheme, WindowExt, h_flex};
-use ideuh_core::disk::{RecoverKind, human};
+use ideuh_core::disk::RecoverKind;
 
-use super::super::i18n::{t, t_count, t_with};
+use super::super::i18n::{byte_size, t, t_count, t_with};
 use crate::app::{CleanupPlan, Home};
 
 fn kind_key(kind: RecoverKind) -> &'static str {
@@ -42,12 +42,12 @@ pub fn confirm(home: Entity<Home>, plan: Arc<CleanupPlan>, window: &mut Window, 
                                 .child(t(kind_key(item.kind))),
                         ),
                 )
-                .child(div().text_color(muted).child(human(item.bytes)))
+                .child(div().text_color(muted).child(byte_size(item.bytes)))
         });
         let summary = t_count(
             "native.cleanup.summary",
             plan.items.len() as i64,
-            &[("size", &human(plan.bytes))],
+            &[("size", &byte_size(plan.bytes))],
         );
         let (home, approved) = (home.clone(), plan.clone());
         alert
