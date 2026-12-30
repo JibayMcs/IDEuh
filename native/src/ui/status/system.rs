@@ -221,7 +221,9 @@ impl SystemView {
             let hint = SharedString::from(format!("{core} : {}", percent(load)));
             div()
                 .id(("coeur", index))
-                .w(px(6.))
+                // Toute la largeur, comme les autres barres ; à la ligne au-delà d'environ 75 cœurs.
+                .flex_1()
+                .min_w(px(3.))
                 .h(px(24.))
                 .flex()
                 .flex_col()
