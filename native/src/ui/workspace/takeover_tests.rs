@@ -396,8 +396,7 @@ fn a_missing_or_damaged_store_does_not_prevent_the_launch(cx: &mut TestAppContex
 #[gpui::test]
 fn unknown_keys_survive_the_launch(cx: &mut TestAppContext) {
     let project = project();
-    let session = format!("ideuh.session:{}", project.name);
-    let store = json!({ "ideuh.futur": "x", "ideuh.layout": "{abîmé", "ideuh.markdownMode": 4, &session: "[1]" });
+    let store = json!({ "ideuh.futur": "x", "ideuh.layout": "{abîmé", "ideuh.markdownMode": 4, "ideuh.session:/autre": "[1]" });
     project.write_store(&store.to_string());
     let (_bench, core, view, cx) = project.launch(cx);
     wait(cx, "terminal ouvert", |cx| {
@@ -409,5 +408,56 @@ fn unknown_keys_survive_the_launch(cx: &mut TestAppContext) {
     for (key, value) in store.as_object().unwrap() {
         assert_eq!(&after[key], value, "{key}");
     }
+    core.pty.kill_all();
+}
+
+/// La session illisible du projet est copiée à côté, puis réenregistrée.
+#[gpui::test]
+fn an_unreadable_session_is_saved_again(cx: &mut TestAppContext) {
+    let project = project();
+    let key = format!("ideuh.session:{}", project.name);
+    let store = json!({ "ideuh.futur": "x", key: "{abîmée" }).to_string();
+    project.write_store(&store);
+    let (_bench, core, _view, cx) = project.launch(cx);
+    wait(cx, "session réenregistrée", |_| {
+        (local_store::terminals(&core, &project.name).ok()? == Some(1)).then_some(())
+    });
+    let aside = project.store().with_extension("illisible-1.json");
+    assert_eq!(std::fs::read_to_string(aside).unwrap(), store);
+    assert!(!project.store().with_extension("illisible-2.json").exists());
+    assert_eq!(project.entries()["ideuh.futur"], "x");
+    core.pty.kill_all();
+}
+
+/// Au-delà de 32 conversations, les suivantes n'ont pas d'onglet mais restent dans la session.
+#[gpui::test]
+fn conversations_beyond_the_tab_limit_stay_saved(cx: &mut TestAppContext) {
+    let project = project();
+    let ids: Vec<String> = (0..35)
+        .map(|n| format!("bbbbbbbb-0000-4000-8000-{n:012}"))
+        .collect();
+    let session =
+        |id: &String| json!({ "id": id, "title": id, "createdAt": "2026-01-09T00:00:00Z" });
+    let index = json!({ "version": 1, "sessions": ids.iter().map(session).collect::<Vec<_>>() });
+    let file = project.root.join(".ideuh/conversations/index.json");
+    std::fs::write(file, index.to_string()).unwrap();
+    let key = format!("ideuh.session:{}", project.name);
+    let saved = json!({ "claudeTabs": ids, "activeClaude": ids[0] }).to_string();
+    project.write_store(&json!({ key: saved }).to_string());
+
+    let (_bench, core, view, cx) = project.launch(cx);
+    sessions(&view, 32, cx);
+    let panel = view.read_with(cx, |v, _| v.terminals().clone());
+    // Une avec onglet, puis une sans : toutes deux supprimées.
+    for closed in [&ids[1], &ids[33]] {
+        panel.update_in(cx, |p, window, cx| p.close_session(closed, window, cx));
+    }
+    let mut left = ids.clone();
+    left.remove(33);
+    left.remove(1);
+    wait(cx, "session enregistrée", |_| {
+        (project.session()["claudeTabs"] == json!(left)).then_some(())
+    });
+    assert_eq!(panel.read_with(cx, |p, cx| p.sessions(cx).len()), 31);
     core.pty.kill_all();
 }
