@@ -430,12 +430,6 @@ pub fn debug_find_program(core: &Core, root: &str, cwd: &str, name: &str) -> Res
         .ok_or_else(|| Error::msg(format!("{name} introuvable (ni dans le PATH ni dans ~/.local/bin)")))
 }
 
-/// Fichiers sources de la pile d'appels présents sur le disque (ceux d'une bibliothèque
-/// compilée ailleurs, comme le glue C# de Godot, n'y sont pas).
-pub fn debug_paths_exist(paths: Vec<String>) -> Vec<bool> {
-    paths.iter().map(|p| Path::new(p).is_file()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

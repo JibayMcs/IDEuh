@@ -60,42 +60,7 @@ wire_enum!(
     ]
 );
 
-wire_enum!(
-    SymbolKind,
-    Variable,
-    [
-        File,
-        Module,
-        Namespace,
-        Package,
-        Class,
-        Method,
-        Property,
-        Field,
-        Constructor,
-        Enum,
-        Interface,
-        Function,
-        Variable,
-        Constant,
-        String,
-        Number,
-        Boolean,
-        Array,
-        Object,
-        Key,
-        Null,
-        EnumMember,
-        Struct,
-        Event,
-        Operator,
-        TypeParameter,
-    ]
-);
-
 wire_enum!(Severity, Hint, [Error, Warning, Info, Hint]);
-
-wire_enum!(HighlightKind, Text, [Text, Read, Write]);
 
 /// Texte à afficher (survol, documentation).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,36 +217,6 @@ pub struct Parameter {
     pub documentation: Option<Markup>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Highlight {
-    pub range: Range,
-    pub kind: HighlightKind,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct DocumentSymbol {
-    pub name: String,
-    pub detail: Option<String>,
-    pub kind: SymbolKind,
-    pub container: Option<String>,
-    pub deprecated: bool,
-    pub range: Range,
-    /// Nom du symbole dans `range`.
-    pub selection: Range,
-    pub children: Vec<DocumentSymbol>,
-}
-
-/// Symbole trouvé dans le projet (Ctrl+T).
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProjectSymbol {
-    pub name: String,
-    pub kind: SymbolKind,
-    pub container: Option<String>,
-    pub path: PathBuf,
-    /// Absente si le serveur ne la donne pas (LSP 3.17) : ouvrir le fichier en haut.
-    pub range: Option<Range>,
-}
-
 #[derive(Debug, Clone)]
 pub struct CodeAction {
     pub title: String,
@@ -294,14 +229,6 @@ pub struct CodeAction {
     pub command: Option<Command>,
     /// `None` : simple commande, rien à compléter.
     pub(crate) origin: Option<Origin>,
-}
-
-#[derive(Debug, Clone)]
-pub struct CodeLens {
-    pub range: Range,
-    /// Absente tant que la ligne n'est pas complétée (`resolve_code_lens`).
-    pub command: Option<Command>,
-    pub(crate) origin: Origin,
 }
 
 /// Ce qui sera renommé à une position.
@@ -538,26 +465,6 @@ impl Texts {
             unnecessary: has_tag(v, 1),
             deprecated: has_tag(v, 2),
             raw: v.clone(),
-        })
-    }
-
-    /// `DocumentSymbol` (en arbre) ou `SymbolInformation` (à plat).
-    pub fn symbol(&self, path: &Path, v: &Value) -> Option<DocumentSymbol> {
-        let range = self
-            .range(path, &v["range"])
-            .or_else(|| self.range(path, &v["location"]["range"]))?;
-        Some(DocumentSymbol {
-            name: string(&v["name"])?,
-            detail: string(&v["detail"]),
-            kind: SymbolKind::from_lsp(v["kind"].as_u64()),
-            container: string(&v["containerName"]),
-            deprecated: has_tag(v, 1) || v["deprecated"] == true,
-            range,
-            selection: self.range(path, &v["selectionRange"]).unwrap_or(range),
-            children: list(&v["children"])
-                .iter()
-                .filter_map(|c| self.symbol(path, c))
-                .collect(),
         })
     }
 }

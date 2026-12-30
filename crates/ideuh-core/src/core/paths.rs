@@ -63,18 +63,6 @@ impl AppPaths {
     pub fn config_dir(&self) -> Result<&Path> {
         known(&self.config, "configuration")
     }
-
-    pub fn cache_dir(&self) -> Result<&Path> {
-        known(&self.cache, "cache")
-    }
-
-    pub fn log_dir(&self) -> Result<&Path> {
-        known(&self.log, "journaux")
-    }
-
-    pub fn resource_dir(&self) -> Result<&Path> {
-        known(&self.resources, "ressources")
-    }
 }
 
 fn known<'a>(dir: &'a Option<PathBuf>, what: &str) -> Result<&'a Path> {

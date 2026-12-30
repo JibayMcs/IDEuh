@@ -8,7 +8,6 @@
     "dirty_other": "{count} fichiers ouverts avec des modifications non enregistrées seront fermés."
   },
   "copied": "Copié : {text}",
-  "copyFailed": "Copie impossible",
   "menu": {
     "newFile": "Nouveau fichier",
     "newFolder": "Nouveau dossier",
@@ -22,9 +21,6 @@
     "gitExclude": "Exclure de Git localement (.git/info/exclude)",
     "openInSystem": "Ouvrir dans l'explorateur de fichiers",
     "revealInSystem": "Afficher dans l'explorateur de fichiers"
-  },
-  "keys": {
-    "delete": "Suppr"
   },
   "pasted_one": "{count} élément collé",
   "pasted_other": "{count} éléments collés",

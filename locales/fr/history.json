@@ -13,7 +13,6 @@
   "noFiles": "Aucun fichier",
   "fileHistory": "Historique de {path}",
   "clearFile": "Revenir à l'historique de la branche",
-  "branch": "Branche",
   "current": "{name} (courante)",
   "cherryPick": "Cherry-pick sur la branche courante…",
   "newTag": "Nouveau tag ici…",
@@ -22,7 +21,6 @@
   "pushTag": "Pousser le tag {name}",
   "deleteTag": "Supprimer le tag {name}…",
   "fileHistoryMenu": "Historique du fichier",
-  "allBranches": "Toutes les branches",
   "rebaseFromHere": "Rebase interactif jusqu'à ce commit…",
   "rebaseMerges": "Rebase interactif : impossible à travers une fusion"
 }

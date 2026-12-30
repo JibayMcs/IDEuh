@@ -1,13 +1,7 @@
 {
-  "title": "Quota Claude",
-  "short": "quota",
-  "unavailable": "Quota Claude indisponible : {error}",
-  "limitLine": "{label} : {percent} %",
   "percent": "{percent} %",
   "refreshing": "Actualisation…",
   "resets": "Réinitialisation {when}",
-  "details": "Ce qui pèse sur la consommation (sessions de cette machine)",
-  "source": "Source : /usage de Claude Code (sans requête au modèle)",
   "limits": {
     "session": "Session en cours (5 h)",
     "weekAll": "Semaine · tous modèles",
@@ -17,6 +11,5 @@
     "minutes": "dans {n} min ({time})",
     "hours": "dans {h} h {m} ({time})",
     "days": "dans {n} j ({day} {time})"
-  },
-  "codexSource": "Limites relevées par Codex à son dernier échange (~/.codex)."
+  }
 }

@@ -27,7 +27,7 @@ mod workspace;
 mod boundary;
 
 pub use context::{Core, CoreParts, Shared};
-pub use event::{CoreEvent, EventSink, ProjectEvent, Scope, UpdateInfo, WebPageChange};
+pub use event::{CoreEvent, EventSink, ProjectEvent, Scope, UpdateInfo};
 pub use host::{Confirm, Host, SaveFile, Views};
 pub use paths::{APP_ID, AppPaths};
 pub use stream::{Closed, Sink, StreamSink, UpdateProgress};

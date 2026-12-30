@@ -51,33 +51,6 @@ fn label_at(commit: &BlameCommit, at: NaiveDateTime, lang: Lang) -> String {
     format!("{} {} {}", commit.short, commit.author, dates::short_date(at, lang))
 }
 
-/// Détail du commit au survol (Markdown) ; rien pour une ligne pas encore commitée.
-pub fn hover(id: &str, commit: &BlameCommit, lang: Lang) -> Option<String> {
-    (!is_uncommitted(id)).then(|| hover_at(commit, local(commit.time), lang))
-}
-
-fn hover_at(commit: &BlameCommit, at: NaiveDateTime, lang: Lang) -> String {
-    let (author, summary) = (escape(&commit.author), escape(&commit.summary));
-    let short = &commit.short;
-    format!(
-        "**{summary}**\n\n`{short}` · {author} · {}",
-        dates::full_date_time(at, lang)
-    )
-}
-
-/// Texte affiché tel quel dans du Markdown : un résumé comme « `*args` dans <T> » n'y met rien en
-/// forme, et n'y ajoute ni lien ni image.
-fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '|') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
 fn local(time: i64) -> NaiveDateTime {
     DateTime::from_timestamp(time, 0)
         .unwrap_or_default()
@@ -110,35 +83,16 @@ mod tests {
     }
 
     #[test]
-    fn labels_and_hover_follow_the_language() {
+    fn labels_follow_the_language() {
         let at = DateTime::parse_from_rfc3339("2026-10-05T15:04:09Z")
             .unwrap()
             .naive_utc();
         assert_eq!(label_at(&commit(), at, Lang::Fr), "abcdef1 Ada 05/10/26");
         assert_eq!(label_at(&commit(), at, Lang::En), "abcdef1 Ada 10/05/26");
-        assert_eq!(
-            hover_at(&commit(), at, Lang::Fr),
-            "**Résumé**\n\n`abcdef1` · Ada · 05/10/2026 15:04:09"
-        );
-        assert!(hover_at(&commit(), at, Lang::En).ends_with("10/5/2026, 3:04:09 PM"));
     }
 
     #[test]
-    fn the_hover_shows_the_text_of_the_commit_as_is() {
-        let commit = BlameCommit {
-            author: "a_b_".into(),
-            summary: "`x` *y* [z](u) <b> &amp; \\".into(),
-            ..commit()
-        };
-        let text = hover_at(&commit, NaiveDateTime::default(), Lang::Fr);
-        assert!(text.starts_with(r"**\`x\` \*y\* \[z\](u) \<b\> \&amp; \\**"), "{text}");
-        assert!(text.contains(r"· a\_b\_ ·"), "{text}");
-    }
-
-    #[test]
-    fn an_uncommitted_line_has_its_own_label_and_no_hover() {
+    fn an_uncommitted_line_has_its_own_label() {
         assert_eq!(label(UNCOMMITTED, &commit(), Lang::Fr), "Pas encore commité");
-        assert_eq!(hover(UNCOMMITTED, &commit(), Lang::Fr), None);
-        assert!(hover("abcdef1", &commit(), Lang::Fr).is_some());
     }
 }

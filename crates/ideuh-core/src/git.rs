@@ -52,11 +52,6 @@ pub struct GitStatus {
     pub has_commits: bool,
 }
 
-pub async fn git_status(core: &Core, root: &str) -> Result<GitStatus> {
-    let root = guard::check(core, root)?;
-    blocking(move || status(&root)).await
-}
-
 /// Branche courante du dépôt de `root` ; `None` pour une HEAD détachée, un dépôt sans commit ou
 /// sans dépôt. Léger (sans l'état des fichiers) : sert à revérifier une action avant de la lancer.
 pub fn current_branch(root: &Path) -> Option<String> {
@@ -196,28 +191,6 @@ fn branch_name(repo: &Repository) -> Option<String> {
                 .map(|t| t.trim_start_matches("refs/heads/").to_string())
         }),
     }
-}
-
-/// Contenu du fichier dans HEAD, utilisé comme côté « original » du diff.
-/// `None` si le fichier n'existe pas dans HEAD (nouveau fichier, dépôt vide…).
-pub async fn git_head_content(core: &Core, root: &str, path: String) -> Result<Option<FileContent>> {
-    let root = guard::check(core, root)?;
-    let path = guard::check(core, &path)?;
-    blocking(move || head_content(&root, &path)).await
-}
-
-fn head_content(root: &Path, path: &Path) -> Result<Option<FileContent>> {
-    let repo = Repository::open(root)?;
-    let workdir = repo.workdir().unwrap_or(root);
-    let rel = path.strip_prefix(workdir).unwrap_or(path);
-    let Ok(tree) = repo.head().and_then(|h| h.peel_to_tree()) else {
-        return Ok(None);
-    };
-    let Ok(entry) = tree.get_path(rel) else {
-        return Ok(None);
-    };
-    let blob = entry.to_object(&repo)?.peel_to_blob()?;
-    Ok(Some(decode_text(blob.content().to_vec())))
 }
 
 /// Retire de `.git/info/exclude` la ligne `/<dir>/` ajoutée jadis par IDEuh (et son commentaire
@@ -778,7 +751,7 @@ mod tests {
         assert_eq!(st.changes[0].kind, ChangeKind::Untracked);
         assert!(st.branch.is_some());
 
-        // Commit puis modification : le fichier doit passer en « modifié » avec le contenu HEAD dispo.
+        // Commit puis modification : le fichier doit passer en « modifié ».
         let mut index = repo.index().unwrap();
         index.add_path(Path::new("a.txt")).unwrap();
         let tree_id = index.write_tree().unwrap();
@@ -790,8 +763,6 @@ mod tests {
 
         let st = status(&tmp).unwrap();
         assert_eq!(st.changes[0].kind, ChangeKind::Modified);
-        let head = head_content(&tmp, &tmp.join("a.txt")).unwrap();
-        assert!(matches!(head, Some(FileContent::Text { ref content }) if content == "1"));
 
         crate::test_util::remove_dir(tmp);
     }
@@ -894,28 +865,5 @@ filename a.txt
             ("Ada", 1700000000, "Premier")
         );
         assert_eq!(b.commits[&"0".repeat(40)].short, "0000000");
-    }
-
-    #[test]
-    fn commands_run_from_the_core_alone() {
-        use crate::core::executor::block_on;
-
-        let base = std::env::temp_dir().join(format!("ideuh-gitcore-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(base.join("projet")).unwrap();
-        std::fs::create_dir_all(base.join("dehors")).unwrap();
-        let base = base.canonical().unwrap();
-        let root = base.join("projet");
-        Repository::init(&root).unwrap();
-        std::fs::write(root.join("a.txt"), "1").unwrap();
-        let (core, _) = crate::core::testing::core_in(&base);
-        crate::tabs::open_folder(&core, Some(&root)).unwrap();
-
-        let st = block_on(git_status(&core, &root.slash())).unwrap();
-        assert_eq!(st.changes.len(), 1);
-        let repos = block_on(crate::repos::repo_list(&core, &root.slash())).unwrap();
-        assert_eq!(repos.len(), 1);
-        // Le garde-fou s'applique aussi : un dossier hors des onglets est refusé.
-        assert!(block_on(git_status(&core, &base.join("dehors").slash())).is_err());
-        crate::test_util::remove_dir(base);
     }
 }

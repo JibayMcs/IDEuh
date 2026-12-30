@@ -74,9 +74,8 @@ pub trait Host: Views {
     fn allow_media(&self, root: &Path) -> Result<()>;
 }
 
-/// Vues des onglets de projet et pages web natives posées sur elles. L'état des onglets est au
-/// cœur (`tabs.rs`), qui appelle ces méthodes en tenant son verrou : elles ne doivent jamais
-/// revenir vers `tabs`.
+/// Vues des onglets de projet. L'état des onglets est au cœur (`tabs.rs`), qui appelle ces
+/// méthodes en tenant son verrou : elles ne doivent jamais revenir vers `tabs`.
 pub trait Views: Send + Sync {
     /// Crée la vue d'un onglet, sur son projet ou sur l'écran d'accueil.
     fn open_workspace(&self, id: &WorkspaceId, root: Option<&str>) -> Result<()>;
@@ -87,16 +86,4 @@ pub trait Views: Send + Sync {
     fn hide_workspace(&self, id: &WorkspaceId);
 
     fn close_workspace(&self, id: &WorkspaceId);
-
-    /// Ferme les pages web d'un onglet de projet (pas les onglets globaux).
-    fn close_pages_of(&self, id: &WorkspaceId);
-
-    /// Masque les pages web d'un onglet qui passe en arrière-plan.
-    fn hide_pages_of(&self, id: &WorkspaceId);
-
-    /// Masque les onglets globaux, sauf la page `except`.
-    fn hide_global_pages(&self, except: Option<&str>);
-
-    /// Ferme une page web, quel que soit son propriétaire.
-    fn close_page(&self, page: &str);
 }

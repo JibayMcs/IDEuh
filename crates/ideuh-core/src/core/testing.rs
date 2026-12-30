@@ -50,18 +50,6 @@ impl Views for Recorder {
     fn close_workspace(&self, id: &WorkspaceId) {
         self.note(format!("close {id}"));
     }
-    fn close_pages_of(&self, id: &WorkspaceId) {
-        self.note(format!("close-pages {id}"));
-    }
-    fn hide_pages_of(&self, id: &WorkspaceId) {
-        self.note(format!("hide-pages {id}"));
-    }
-    fn hide_global_pages(&self, except: Option<&str>) {
-        self.note(format!("hide-global {}", except.unwrap_or("-")));
-    }
-    fn close_page(&self, page: &str) {
-        self.note(format!("close-page {page}"));
-    }
 }
 
 impl Host for Recorder {

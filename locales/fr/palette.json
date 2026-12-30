@@ -4,17 +4,11 @@
   "category": {
     "file": "Fichier",
     "view": "Affichage",
-    "analysis": "Analyse",
-    "plugins": "Extensions"
+    "analysis": "Analyse"
   },
   "cmd": {
-    "openFolder": "Ouvrir un dossier…",
-    "findFile": "Rechercher un fichier",
     "findSymbol": "Rechercher un symbole",
-    "findInFiles": "Rechercher dans les fichiers",
-    "closeTab": "Fermer l'onglet",
     "closeAllTabs": "Fermer tous les onglets",
-    "newConversation": "Nouvelle conversation",
     "sendActiveFile": "Envoyer le fichier actif à Claude",
     "compact": "Compacter la conversation active (/compact)",
     "recheckMcp": "Revérifier les serveurs MCP",
@@ -39,16 +33,12 @@
     "toggleBottom": "Afficher / masquer la zone basse",
     "toggleRight": "Afficher / masquer la zone droite",
     "theme": "Thème : {theme}",
-    "preferences": "Préférences",
-    "newTerminal": "Nouveau terminal",
     "startAnalysis": "Démarrer l'analyse ({language})",
     "sleepAll": "Mettre en veille tous les serveurs de langage",
     "analysisMode": "Mode d'analyse : {mode}",
     "toggleEditor": "Afficher / masquer l'éditeur",
     "newTask": "Nouvelle tâche parallèle",
     "reviewRun": "Relire et fusionner le run d'intégration",
-    "orchestrate": "Orchestrer : objectifs → graphe de tâches",
-    "toggleConversations": "Afficher ou masquer l'historique des conversations",
     "handoff": "Passation vers une nouvelle conversation"
   },
   "theme": {

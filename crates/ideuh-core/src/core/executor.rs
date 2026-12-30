@@ -7,18 +7,13 @@
 use std::future::Future;
 use std::sync::LazyLock;
 
-use tokio::runtime::{Handle, Runtime};
+use tokio::runtime::Runtime;
 
 /// Travail lancé : son résultat s'attend avec `.await`, depuis n'importe quel exécuteur.
 /// L'abandonner ne l'arrête pas.
 pub type Task<T> = tokio::task::JoinHandle<T>;
 
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().expect("exécuteur du cœur"));
-
-/// Accès à l'exécuteur, pour l'interface qui le partage.
-pub fn handle() -> Handle {
-    RUNTIME.handle().clone()
-}
 
 /// Lance un travail bloquant sur un fil prévu pour cela.
 pub fn spawn_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Task<T> {

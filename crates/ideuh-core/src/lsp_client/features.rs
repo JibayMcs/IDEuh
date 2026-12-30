@@ -13,11 +13,10 @@ use super::client::{LanguageClient, Target};
 use super::jsonrpc::{Result, RpcError};
 use super::position::{Position, Range, TextEdit};
 use super::types::{
-    CodeAction, CodeLens, Command, CompletionItem, CompletionList, DocumentSymbol, Highlight, HighlightKind, Hover,
-    Location, Origin, ProjectSymbol, RenameTarget, SignatureHelp, SymbolKind, Texts, WorkspaceEdit, command, is_set,
-    list, markup, sources_of_edit, sources_of_locations, string, strings,
+    CodeAction, Command, CompletionItem, CompletionList, Hover, Location, Origin, RenameTarget, SignatureHelp, Texts,
+    WorkspaceEdit, command, is_set, list, markup, sources_of_edit, sources_of_locations, string, strings,
 };
-use super::uri::{path_to_uri, uri_to_path};
+use super::uri::path_to_uri;
 
 /// Ce qui ouvre la complétion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,69 +205,6 @@ impl LanguageClient {
         self.locations(method, target, params).await
     }
 
-    pub async fn references(
-        &self,
-        path: &Path,
-        position: Position,
-        include_declaration: bool,
-    ) -> Result<Vec<Location>> {
-        let Some(target) = self.target_for("referencesProvider", path) else {
-            return Ok(Vec::new());
-        };
-        let mut params = self.at(&target, position);
-        params["context"] = json!({ "includeDeclaration": include_declaration });
-        self.locations("textDocument/references", target, params).await
-    }
-
-    /// Autres occurrences, dans le document, du symbole sous le curseur.
-    pub async fn document_highlights(&self, path: &Path, position: Position) -> Result<Vec<Highlight>> {
-        let Some(target) = self.target_for("documentHighlightProvider", path) else {
-            return Ok(Vec::new());
-        };
-        let r = self
-            .request("textDocument/documentHighlight", self.at(&target, position))
-            .await?;
-        let texts = self.texts_of(&target);
-        let parse = |h: &Value| {
-            Some(Highlight {
-                range: texts.range(path, &h["range"])?,
-                kind: HighlightKind::from_lsp(h["kind"].as_u64()),
-            })
-        };
-        Ok(list(&r).iter().filter_map(parse).collect())
-    }
-
-    pub async fn document_symbols(&self, path: &Path) -> Result<Vec<DocumentSymbol>> {
-        let Some(target) = self.target_for("documentSymbolProvider", path) else {
-            return Ok(Vec::new());
-        };
-        let params = json!({ "textDocument": { "uri": target.uri } });
-        let r = self.request("textDocument/documentSymbol", params).await?;
-        let texts = self.texts_of(&target);
-        Ok(list(&r).iter().filter_map(|s| texts.symbol(path, s)).collect())
-    }
-
-    /// Recherche de symboles dans tout le projet.
-    pub async fn workspace_symbols(&self, query: &str) -> Result<Vec<ProjectSymbol>> {
-        if !self.supports("workspaceSymbolProvider") {
-            return Ok(Vec::new());
-        }
-        let r = self.request("workspace/symbol", json!({ "query": query })).await?;
-        let locations = list(&r).iter().map(|s| &s["location"]).filter(|l| is_set(&l["range"]));
-        let texts = self.texts(sources_of_locations(locations)).await;
-        let parse = |s: &Value| {
-            let path = uri_to_path(s["location"]["uri"].as_str()?)?;
-            Some(ProjectSymbol {
-                name: string(&s["name"])?,
-                kind: SymbolKind::from_lsp(s["kind"].as_u64()),
-                container: string(&s["containerName"]),
-                range: texts.range(&path, &s["location"]["range"]),
-                path,
-            })
-        };
-        Ok(list(&r).iter().filter_map(parse).collect())
-    }
-
     // -----------------------------------------------------------------------
     // Renommage
     // -----------------------------------------------------------------------
@@ -360,19 +296,6 @@ impl LanguageClient {
         self.format_request("textDocument/formatting", target, params).await
     }
 
-    pub async fn format_range(&self, path: &Path, range: Range, options: FormatOptions) -> Result<Vec<TextEdit>> {
-        let Some(target) = self.target_for("documentRangeFormattingProvider", path) else {
-            return Ok(Vec::new());
-        };
-        let params = json!({
-            "textDocument": { "uri": target.uri },
-            "range": target.text.range_to_wire(range, self.encoding()).json(),
-            "options": options.json(),
-        });
-        self.format_request("textDocument/rangeFormatting", target, params)
-            .await
-    }
-
     // -----------------------------------------------------------------------
     // Actions de code, CodeLens, commandes
     // -----------------------------------------------------------------------
@@ -458,35 +381,6 @@ impl LanguageClient {
             self.execute_command(command).await?;
         }
         Ok(true)
-    }
-
-    pub async fn code_lenses(&self, path: &Path) -> Result<Vec<CodeLens>> {
-        let Some(target) = self.target_for("codeLensProvider", path) else {
-            return Ok(Vec::new());
-        };
-        let params = json!({ "textDocument": { "uri": target.uri } });
-        let r = self.request("textDocument/codeLens", params).await?;
-        let texts = self.texts_of(&target);
-        let parse = |raw: &Value| {
-            Some(CodeLens {
-                range: texts.range(path, &raw["range"])?,
-                command: command(&raw["command"]),
-                origin: Self::origin(&target, raw),
-            })
-        };
-        Ok(list(&r).iter().filter_map(parse).collect())
-    }
-
-    /// Calcule le libellé et la commande d'un CodeLens, au moment de l'afficher.
-    pub async fn resolve_code_lens(&self, lens: &mut CodeLens) -> Result<()> {
-        if lens.command.is_none()
-            && self.supports("codeLensProvider")
-            && is_set(&self.cap("codeLensProvider")["resolveProvider"])
-        {
-            let r = self.request("codeLens/resolve", lens.origin.raw.clone()).await?;
-            lens.command = command(&r["command"]);
-        }
-        Ok(())
     }
 
     /// Exécute une commande du serveur ; ses éditions reviennent par [`super::ClientHost::apply_edit`].

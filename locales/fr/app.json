@@ -1,24 +1,4 @@
 {
-  "keys": {
-    "ctrl": "Ctrl",
-    "shift": "Maj",
-    "alt": "Alt",
-    "enter": "Entrée"
-  },
-  "openFolder": "Ouvrir un dossier",
-  "newConversation": "Nouvelle conversation",
-  "settingsError": "Réglages non appliqués : {error}",
-  "orphanGate": "Gate {unit} d'une session précédente encore en cours d'arrêt : ressources {resources} gardées jusqu'à sa fin",
-  "orphanGateUnknown": "Gate {unit} d'une session précédente encore en cours d'arrêt (ressources inconnues)",
-  "welcome": {
-    "tagline": "Éditeur + Git + terminal + Claude Code",
-    "openFolder": "Ouvrir un dossier",
-    "recent": "Récents"
-  },
-  "crash": {
-    "title": "Erreur inattendue dans l'interface",
-    "reload": "Recharger l'interface"
-  },
   "update": {
     "checkHint": "IDEuh {version} : cliquer pour chercher une mise à jour",
     "checking": "Recherche…",
@@ -29,8 +9,6 @@
     "current": "version actuelle : {version}",
     "later": "Plus tard",
     "install": "Installer et redémarrer",
-    "confirm": "IDEuh va télécharger la mise à jour, vérifier sa signature, remplacer l’application puis redémarrer. Les terminaux et sessions ouverts seront fermés.",
-    "confirmRunning": "{count} graphe(s) en cours dans ce projet : leurs agents seront interrompus par le redémarrage (ils reprendront à la relance du graphe). IDEuh va télécharger la mise à jour, vérifier sa signature, remplacer l’application puis redémarrer.",
     "downloading": "Téléchargement : {done} sur {total}…"
   },
   "newerDatabase": "Base créée par une version plus récente d'IDEuh : mettez IDEuh à jour."

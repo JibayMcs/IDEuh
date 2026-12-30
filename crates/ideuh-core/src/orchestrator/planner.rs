@@ -486,12 +486,6 @@ pub fn graph_replan(
     }
 }
 
-/// Annulation demandée par l'interface, pour un projet ouvert.
-pub fn graph_plan_cancel(core: &Core, root: &str) -> Result<()> {
-    cancel_planning(&guard::check(core, root)?);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

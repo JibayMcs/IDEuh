@@ -848,22 +848,6 @@ impl DebugSession {
         }
     }
 
-    /// Choisit un fil du programme arrêté.
-    pub async fn select_thread(&self, thread: i64) {
-        let generation = {
-            let mut data = self.data();
-            if data.state.status != DebugStatus::Stopped {
-                return;
-            }
-            data.generation += 1;
-            data.state.thread_id = Some(thread);
-            data.state.clear_stop();
-            data.generation
-        };
-        self.emit(DebugEvent::Changed);
-        self.load_stop(generation, Some(thread), None).await;
-    }
-
     /// Charge les enfants d'une variable ou d'un groupe.
     pub async fn expand(&self, reference: i64) {
         let (target, generation) = {
@@ -909,6 +893,7 @@ impl DebugSession {
         self.data().breakpoints.clone()
     }
 
+    #[cfg(test)]
     pub async fn toggle_breakpoint(&self, path: &str, line: u32) {
         let present = self
             .data()
@@ -947,13 +932,6 @@ impl DebugSession {
             }
         }
         self.breakpoints_changed(path).await;
-    }
-
-    pub async fn clear_breakpoints(&self) {
-        let paths: Vec<String> = std::mem::take(&mut self.data().breakpoints).into_keys().collect();
-        for path in paths {
-            self.breakpoints_changed(&path).await;
-        }
     }
 
     async fn breakpoints_changed(&self, path: &str) {

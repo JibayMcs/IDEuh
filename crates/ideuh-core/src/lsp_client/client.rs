@@ -255,10 +255,6 @@ impl LanguageClient {
         self.0.language
     }
 
-    pub fn root(&self) -> &Path {
-        &self.0.root
-    }
-
     pub(super) fn host(&self) -> &Arc<dyn ClientHost> {
         &self.0.host
     }
@@ -674,7 +670,8 @@ impl LanguageClient {
         self.state().diagnostics.get(path).map(|d| d.all()).unwrap_or_default()
     }
 
-    /// Fichiers qui ont des diagnostics (panneau « Problèmes »).
+    /// Fichiers qui ont des diagnostics.
+    #[cfg(test)]
     pub fn problems(&self) -> BTreeMap<PathBuf, Vec<Diagnostic>> {
         let state = self.state();
         let all = state.diagnostics.iter().map(|(p, d)| (p.clone(), d.all()));

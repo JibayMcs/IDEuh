@@ -2,21 +2,12 @@
   "views": {
     "files": "Files",
     "changes": "Changes",
-    "claude": "Claude",
     "terminal": "Terminal",
     "problems": "Problems",
     "history": "History",
     "search": "Search",
     "tasks": "Tasks",
-    "debug": "Debug",
-    "extensions": "Extensions",
-    "node": "Node",
-    "web": "Web page"
-  },
-  "zones": {
-    "left": "left",
-    "bottom": "bottom",
-    "right": "right"
+    "debug": "Debug"
   },
   "actions": {
     "cancel": "Cancel",
@@ -29,8 +20,7 @@
     "retry": "Retry",
     "open": "Open",
     "copyPath": "Copy path",
-    "copyRelativePath": "Copy relative path",
-    "ok": "OK"
+    "copyRelativePath": "Copy relative path"
   },
   "time": {
     "justNow": "just now",

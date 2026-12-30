@@ -4,11 +4,6 @@
     "warnings": "Avertissements",
     "infos": "Informations et suggestions"
   },
-  "empty": {
-    "off": "Analyse du code désactivée.",
-    "noServer": "Aucun serveur de langage actif : cliquez dans un fichier pour démarrer l'analyse.",
-    "none": "Aucun problème signalé par les serveurs actifs."
-  },
   "state": {
     "offTitle": "Analyse du code désactivée",
     "offDetail": "Aucun diagnostic n'est calculé : le projet n'est pas vérifié.",

@@ -1,33 +1,16 @@
 {
   "actions": {
     "install": "Installer",
-    "uninstall": "Désinstaller",
-    "notNow": "Pas maintenant"
+    "uninstall": "Désinstaller"
   },
   "banner": {
-    "support": "Support {name}",
-    "offer": " : {components}, installés dans IDEuh ({size} à télécharger). Rien n'est installé sur le système.",
     "npmPackages": " + paquets npm",
     "absent": "{name} · {components} est absent ({size} à télécharger, installé dans IDEuh seulement)",
     "later": "Plus tard"
   },
   "log": {
     "title": "Journal du serveur {name}",
-    "empty": "(vide)",
-    "starting": "Démarrage du serveur : {reason}",
-    "unreadable": "message illisible : {data}"
-  },
-  "reason": {
-    "fileInteraction": "interaction avec un fichier",
-    "autoOpen": "mode automatique, fichier ouvert",
-    "userOpen": "ouverture de {file} par l'utilisateur",
-    "menuStart": "« Démarrer l'analyse » (menu)",
-    "restart": "redémarrage",
-    "symbolSearch": "recherche de symboles (Ctrl+T)",
-    "editorClick": "clic dans l'éditeur",
-    "editorKey": "frappe dans l'éditeur",
-    "tabClick": "clic sur un onglet",
-    "commandPalette": "palette de commandes"
+    "empty": "(vide)"
   },
   "modes": {
     "onDemand": "À la demande",
@@ -36,16 +19,6 @@
     "autoHint": "démarre dès qu'un fichier du langage est ouvert",
     "off": "Désactivée",
     "offHint": "aucun serveur de langage"
-  },
-  "chip": {
-    "off": "désactivée",
-    "error": "erreur",
-    "idle": "en veille",
-    "systemServer": "{server} (serveur du système)",
-    "analysisOff": "Analyse du code désactivée",
-    "idleHint": "Analyse en veille : cliquez ou tapez dans le fichier pour la démarrer",
-    "missing": "serveur absent",
-    "missingHint": "Aucune analyse : le serveur de ce langage n'est pas installé. Cliquez pour le proposer à nouveau."
   },
   "menu": {
     "system": "{server} · système",
@@ -56,18 +29,14 @@
     "start": "Démarrer l'analyse",
     "restart": "Redémarrer le serveur",
     "modeTitle": "Mode d'analyse (tous langages)",
-    "showLog": "Afficher le journal",
-    "settings": "Langages et outils…"
+    "showLog": "Afficher le journal"
   },
   "status": {
     "sleeping": "En veille : cliquez ou tapez dans un fichier pour relancer l'analyse",
     "idleTimeout": "En veille après {minutes} min sans activité : cliquez ou tapez dans un fichier pour relancer",
     "disabled": "Analyse désactivée",
     "exited": "Le serveur s'est arrêté (code {code})",
-    "initFailed": "Initialisation impossible : {error}",
-    "serverStopped": "serveur arrêté",
-    "serverMessage": "{server} : {message}",
-    "percent": "{n} %"
+    "initFailed": "Initialisation impossible : {error}"
   },
   "install": {
     "preparing": "Préparation…",

@@ -1,12 +1,5 @@
 {
   "files": {
-    "newFile": "Nouveau fichier",
     "collapseAll": "Tout replier"
-  },
-  "edge": {
-    "left": "Gauche",
-    "right": "Droite",
-    "bottom": "Bas"
-  },
-  "sectionToggle": "Cliquer pour replier, glisser pour déplacer"
+  }
 }

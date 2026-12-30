@@ -256,6 +256,7 @@ impl<T: Clone + PartialEq + for<'a> From<&'a str>> Documents<T> {
     }
 
     /// Fichiers dont le tampon est ouvert : ceux à relire quand le disque change.
+    #[cfg(test)]
     pub fn open_paths(&self) -> impl Iterator<Item = &str> {
         self.0
             .iter()

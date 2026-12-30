@@ -1,22 +1,11 @@
 {
-  "projectMenu": {
-    "openFolder": "Open Folder…",
-    "recent": "Recent"
-  },
   "bypass": {
     "confirmMessage": "File commands will no longer be restricted to the project, and new Claude sessions will be started with {args} (no confirmation before running or changing anything). Graph launches and merges requested by Claude will also be approved without confirmation: nothing in IDEuh will ask you to approve them anymore.",
     "noArgs": "(no options: Preferences > Claude)",
     "confirmTitle": "Enable permission bypass?",
     "enable": "Enable",
     "tooltipOn": "Bypass on: no restrictions (click to turn off)",
-    "tooltipOff": "Permissions on: files restricted to the project, Claude asks for confirmation",
-    "labelOn": "Bypass",
-    "labelOff": "Protected"
-  },
-  "window": {
-    "minimize": "Minimize",
-    "restore": "Restore",
-    "maximize": "Maximize"
+    "tooltipOff": "Permissions on: files restricted to the project, Claude asks for confirmation"
   },
   "zonePanel": {
     "left": "Left panel",
@@ -25,7 +14,6 @@
   },
   "zoneToggle": "{zone}: {views}",
   "viewMenu": {
-    "button": "View",
     "tooltip": "Visible panels",
     "zone": {
       "left": "Left area",
@@ -34,19 +22,9 @@
     },
     "reset": "Reset Layout",
     "resetTitle": "Reset layout?",
-    "resetMessage": "Positions, sizes and hidden panels will return to the default layout.",
     "resetOk": "Reset",
     "dragHint": "Drag a panel's title bar to move it.",
     "editor": "Editor",
     "center": "Center"
-  },
-  "preferences": "Preferences ({shortcut})",
-  "editorToggle": "Editor: show / hide (shown again when you open a file)",
-  "tabs": {
-    "empty": "Home",
-    "new": "New tab (project)",
-    "close": "Close the tab (terminals and sessions of this project)",
-    "busyTitle": "Close the project?",
-    "busyConfirm": "This project still has work in progress:\n{list}\n\nThe tab's terminals and sessions will be stopped; graphs keep running in the background."
   }
 }

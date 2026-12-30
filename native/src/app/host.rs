@@ -197,12 +197,6 @@ impl Views for GpuiHost {
     fn close_workspace(&self, id: &WorkspaceId) {
         self.send(Request::View(ViewRequest::Close(id.clone())));
     }
-
-    // Les pages web natives sont abandonnées dans cette version (voir le README du cœur).
-    fn close_pages_of(&self, _id: &WorkspaceId) {}
-    fn hide_pages_of(&self, _id: &WorkspaceId) {}
-    fn hide_global_pages(&self, _except: Option<&str>) {}
-    fn close_page(&self, _page: &str) {}
 }
 
 /// Le cœur ne dit pas ce que ses questions risquent : toutes perdent quelque chose (fichiers,

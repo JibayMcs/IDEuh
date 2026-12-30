@@ -20,10 +20,6 @@ impl WorkspaceId {
     pub fn tab(n: u32) -> Self {
         Self(format!("tab-{n}"))
     }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
 impl fmt::Display for WorkspaceId {

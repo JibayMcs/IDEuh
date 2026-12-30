@@ -44,11 +44,6 @@ fn access_header_value(key: &str) -> String {
     format!("Bearer {key}")
 }
 
-/// En-tête d'accès de ce build (nom, valeur), pour l'installation par le plugin.
-pub fn access_header() -> Option<(&'static str, String)> {
-    ACCESS_KEY.map(|key| (ACCESS_HEADER, access_header_value(key)))
-}
-
 /// Ce que l'interface fournit au cœur pour les mises à jour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateConfig {
@@ -65,6 +60,7 @@ pub struct UpdateConfig {
 
 impl UpdateConfig {
     /// Lit la configuration au format du plugin de mise à jour de Tauri (`plugins.updater`).
+    #[cfg(test)]
     pub fn from_plugin(current_version: impl Into<String>, updater: &serde_json::Value) -> Result<Self> {
         let invalid = invalid_config;
         let endpoints = updater["endpoints"].as_array().ok_or_else(invalid)?;
@@ -96,12 +92,6 @@ struct Source {
 
 fn version(text: &str) -> Option<Version> {
     Version::parse(text.trim_start_matches('v')).ok()
-}
-
-/// Vrai si deux versions annoncées désignent la même version (`0.4.38` et `v0.4.38`, par
-/// exemple). Une version illisible n'est jamais la même qu'une autre.
-pub fn same_version(a: &str, b: &str) -> bool {
-    matches!((version(a), version(b)), (Some(a), Some(b)) if a == b)
 }
 
 /// Vrai si `a` est strictement plus récente que `b`. Une version illisible ne l'est jamais.
@@ -319,12 +309,6 @@ async fn fetch(source: &Source, release: &Release, progress: &StreamSink<UpdateP
         source.require_signed_version,
     )?;
     Ok(Verified(data))
-}
-
-/// Télécharge une mise à jour ; ses octets ne sont rendus que si leur signature est valide.
-pub async fn download(core: &Core, release: &Release, progress: &StreamSink<UpdateProgress>) -> Result<Vec<u8>> {
-    let file = fetch(&configured(core, ACCESS_KEY)?, release, progress).await?;
-    Ok(file.0)
 }
 
 /// Vérifie des octets téléchargés avec la configuration donnée, comme le fait [`fetch`] (sans

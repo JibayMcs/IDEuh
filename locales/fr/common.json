@@ -2,21 +2,12 @@
   "views": {
     "files": "Fichiers",
     "changes": "Modifications",
-    "claude": "Claude",
     "terminal": "Terminal",
     "problems": "Problèmes",
     "history": "Historique",
     "search": "Recherche",
     "tasks": "Tâches",
-    "debug": "Débogage",
-    "extensions": "Extensions",
-    "node": "Nœud",
-    "web": "Page web"
-  },
-  "zones": {
-    "left": "gauche",
-    "bottom": "bas",
-    "right": "droite"
+    "debug": "Débogage"
   },
   "actions": {
     "cancel": "Annuler",
@@ -29,8 +20,7 @@
     "retry": "Réessayer",
     "open": "Ouvrir",
     "copyPath": "Copier le chemin",
-    "copyRelativePath": "Copier le chemin relatif",
-    "ok": "OK"
+    "copyRelativePath": "Copier le chemin relatif"
   },
   "time": {
     "justNow": "à l'instant",

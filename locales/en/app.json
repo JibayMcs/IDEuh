@@ -1,24 +1,4 @@
 {
-  "keys": {
-    "ctrl": "Ctrl",
-    "shift": "Shift",
-    "alt": "Alt",
-    "enter": "Enter"
-  },
-  "openFolder": "Open Folder",
-  "newConversation": "New conversation",
-  "settingsError": "Settings not applied: {error}",
-  "orphanGate": "Gate {unit} from a previous session is still stopping: resources {resources} kept until it ends",
-  "orphanGateUnknown": "Gate {unit} from a previous session is still stopping (unknown resources)",
-  "welcome": {
-    "tagline": "Editor + Git + terminal + Claude Code",
-    "openFolder": "Open Folder",
-    "recent": "Recent"
-  },
-  "crash": {
-    "title": "Unexpected interface error",
-    "reload": "Reload interface"
-  },
   "update": {
     "checkHint": "IDEuh {version}: click to check for updates",
     "checking": "Checking…",
@@ -29,8 +9,6 @@
     "current": "current version: {version}",
     "later": "Later",
     "install": "Install and restart",
-    "confirm": "IDEuh will download the update, check its signature, replace the application and restart. Open terminals and sessions will be closed.",
-    "confirmRunning": "{count} graph(s) running in this project: their agents will be interrupted by the restart (they resume when the graph is resumed). IDEuh will download the update, check its signature, replace the application and restart.",
     "downloading": "Downloading: {done} of {total}…"
   },
   "newerDatabase": "This database was created by a newer version of IDEuh: please update IDEuh."
