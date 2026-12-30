@@ -18,7 +18,7 @@ use ideuh_core::sysmon::NodeUsage;
 use super::activity_bar::activity_bar;
 use super::ask::{self, AskView};
 use super::close;
-use super::commands::{NextProject, PreviousProject, ZoomCenter};
+use super::commands::{CheckUpdate, NextProject, PreviousProject, ZoomCenter};
 use super::debug;
 use super::home::HomeView;
 use super::i18n::t_with;
@@ -368,7 +368,10 @@ impl Render for MainWindow {
         let project = (!self.home_shown && !settings_shown)
             .then(|| self.projects.get(&self.state.read(cx).tabs().active))
             .flatten();
-        let root = tools::listen(div(), &self.tools, project, cx);
+        let status = self.status.clone();
+        let root = tools::listen(div(), &self.tools, project, cx).on_action(
+            move |_: &CheckUpdate, _, cx| status.update(cx, |status, cx| status.check_update(cx)),
+        );
         let root = match project {
             Some(project) => {
                 let project = project.read(cx);

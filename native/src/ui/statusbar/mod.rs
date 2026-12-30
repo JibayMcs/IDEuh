@@ -8,6 +8,9 @@ mod fit;
 mod quotas;
 #[cfg(test)]
 mod tests;
+mod update;
+#[cfg(test)]
+mod update_tests;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -22,6 +25,7 @@ use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
 use ideuh_core::core::CoreEvent;
 
 use self::fit::{Part, Widths, given_up};
+use self::update::UpdateBadge;
 use super::commands::{Shortcuts, run};
 use super::conversations::usage::Meters;
 use super::i18n::{lang, t, t_count, t_with};
@@ -49,7 +53,9 @@ pub struct StatusBar {
     /// Ressources de la machine, tant que le réglage le demande ; retirées, elles ne sont plus
     /// mesurées.
     system: Option<(Entity<SystemView>, [Subscription; 2])>,
-    _subscriptions: [Subscription; 2],
+    /// Version et mises à jour, toujours au bout de la barre.
+    update: Entity<UpdateBadge>,
+    _subscriptions: [Subscription; 3],
 }
 
 /// Un nœud choisi dans les ressources de la machine.
@@ -204,7 +210,10 @@ fn caret_button(
 impl StatusBar {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let meters = Meters::shared(cx);
+        let update = cx.new(|cx| UpdateBadge::new(state.clone(), cx));
         let subscriptions = [
+            // Son texte change la place qui reste aux autres.
+            cx.observe(&update, |_, _, cx| cx.notify()),
             cx.observe(&meters, |_, _, cx| cx.notify()),
             cx.subscribe(&state, |this, _, event: &CoreEvent, cx| {
                 if let CoreEvent::SettingsChanged(_) = event {
@@ -219,6 +228,7 @@ impl StatusBar {
             meters,
             quotas_open: false,
             system: None,
+            update,
             _subscriptions: subscriptions,
         };
         this.sync_system(cx);
@@ -266,6 +276,11 @@ impl StatusBar {
                 ],
             }
         });
+    }
+
+    /// Ouvre le détail des mises à jour et en cherche une (commande de la palette).
+    pub fn check_update(&mut self, cx: &mut Context<Self>) {
+        self.update.update(cx, |update, cx| update.open(cx));
     }
 
     fn open_quotas(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -321,7 +336,8 @@ impl StatusBar {
         let quotas = meters.installed().map(|meter| {
             text(meter.name.chars().count() + quotas::value(meter).chars().count()) + rem * 1.5
         });
-        let mut fixed = quotas.sum::<f32>() + edge + 24.;
+        let version = self.update.read(cx).label(cx).chars().count();
+        let mut fixed = quotas.sum::<f32>() + edge + 24. + text(version) + edge;
         let mut parts = Vec::new();
         // Ouvert, un élément n'est plus à céder, mais il prend toujours sa place.
         let mut give = |part: Part, width: f32, open: bool| match open {
@@ -461,6 +477,7 @@ impl Render for StatusBar {
             right.push(system.clone().into_any_element());
         }
         right.extend(self.overflow(&hidden, cost));
+        right.push(self.update.clone().into_any_element());
         // Aucun assistant du registre n'a de quota : rien à en dire.
         if !self.meters.read(cx).list().is_empty() {
             right.insert(0, self.quotas(shown(Part::Gauges), window, cx));

@@ -230,6 +230,18 @@
     "previous": "Previous project"
   },
   "update": {
+    "version": "v{version}",
+    "check": "Check for updates",
+    "retry": "Try again",
+    "unavailable": "This build cannot update itself: only published versions can (AppImage on Linux, installer on Windows).",
+    "downloadingShort": "Downloading {percent}%",
+    "installing": "Verifying and installing…",
+    "ready": "The update is installed. Restart IDEuh to use it.",
+    "restartToUpdate": "Restart to update",
+    "checkFailed": "Checking for updates failed",
+    "installFailed": "Installing the update failed",
+    "installHint": "The signature is checked before the application is replaced. Restarting closes terminals and sessions; if they are busy, IDEuh asks first.",
+    "noNotes": "No notes for this version.",
     "restart": "Restart",
     "restartBusy": "Restarting IDEuh stops what is still running in the terminals",
     "terminal": "Stopped by the restart: {name}"
