@@ -51,29 +51,33 @@ fn first_prompt(graph: &Graph, node: &GraphNode, vars: Option<&crate::tasks::Wor
 }
 
 fn system_extra(graph: &Graph, cfg: &crate::settings::Tasks) -> String {
-    let checked = match graph.config.verify {
+    brief_of(&graph.title, graph.config.verify, cfg.serial_tests)
+}
+
+/// Consigne système d'un agent, selon le mode de vérification du graphe.
+fn brief_of(title: &str, verify: VerifyMode, serial_tests: bool) -> String {
+    let checked = match verify {
         VerifyMode::Each => {
             "Les vérifications du projet sont lancées après ton tour ; en cas d'échec, tu recevras \
              leur rapport."
         }
         VerifyMode::Final => {
-            "IDEuh ne relance aucune vérification après ton tour ni à l'intégration : avant de \
-             finir, compile ce que tu as touché et lance tes propres tests, jusqu'à ce qu'ils \
-             passent. La suite complète du projet tourne une seule fois, dans un nœud final : ne \
-             la lance pas toi-même."
+            "Concentre-toi sur le code. Avant de finir, vérifie que ce que tu as touché compile et \
+             que tes tests propres passent, jusqu'à ce qu'ils passent. Ne lance jamais la suite \
+             complète du projet : elle tourne une seule fois, à la fin du graphe. IDEuh ne relance \
+             aucune vérification après ton tour ni à l'intégration."
         }
     };
     let mut extra = format!(
-        "Cette tâche fait partie du graphe « {} », exécuté par l'orchestrateur d'IDEuh sans \
+        "Cette tâche fait partie du graphe « {title} », exécuté par l'orchestrateur d'IDEuh sans \
          interface : personne ne répondra à tes questions pendant ton tour, avance seul. {checked} \
          Les fichiers verrouillés par d'autres tâches en cours te sont interdits en écriture. Ne \
-         committe pas : IDEuh committe lui-même ton travail avant de l'intégrer.",
-        graph.title
+         committe pas : IDEuh committe lui-même ton travail avant de l'intégrer."
     );
-    if cfg.serial_tests && graph.config.verify == VerifyMode::Final {
+    if serial_tests && verify == VerifyMode::Final {
         extra += " D'autres agents travaillent en même temps sur cette machine : limite-toi à la \
                    compilation et à tes tests ciblés, sans suite complète.";
-    } else if cfg.serial_tests {
+    } else if serial_tests {
         extra += " D'autres agents travaillent en même temps sur cette machine : ne lance pas \
                    toi-même de suite de tests (dotnet test, cargo test, npm test, pytest, tests \
                    d'intégration ou end-to-end…). IDEuh lance les tests un par un, après ton \
@@ -861,6 +865,20 @@ impl ChatLog {
 mod tests {
     use super::*;
     use crate::orchestrator::{Lock, PlannedTask, Risk};
+
+    #[test]
+    fn the_brief_follows_the_verification_mode() {
+        let (final_, each) = (
+            brief_of("G", VerifyMode::Final, false),
+            brief_of("G", VerifyMode::Each, false),
+        );
+        assert!(final_.contains("Concentre-toi sur le code"));
+        assert!(final_.contains("Ne lance jamais la suite complète"));
+        assert!(!final_.contains("sont lancées après ton tour"));
+        assert!(each.contains("sont lancées après ton tour"));
+        assert!(!each.contains("Ne lance jamais la suite complète"));
+        assert!(brief_of("G", VerifyMode::Final, true).contains("sans suite complète"));
+    }
 
     #[test]
     fn tells_transient_sandbox_failures() {

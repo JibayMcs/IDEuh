@@ -162,7 +162,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)."
+                  "description": "Tests ciblés du nœud, lancés par l'agent lui-même avant de finir (graphe final) ; jamais la suite complète du projet, qui tourne une seule fois dans la vérification finale. Graphe each : vérifications du nœud, rapides."
                 },
                 "powerOff": {
                   "type": "object",
@@ -277,11 +277,11 @@
                   "final",
                   "each"
                 ],
-                "description": "Vérifications : final (nouveaux graphes) : chaque agent vérifie ce qu'il touche pendant son tour, IDEuh ne relance rien derrière lui ni à l'intégration, la suite complète va dans un nœud de vérification final ; each : IDEuh vérifie chaque nœud puis l'état intégré."
+                "description": "Vérifications : final (nouveaux graphes) : chaque agent code et lance ses tests ciblés, jamais la suite complète ; une seule vérification finale avec toute la suite, ajoutée par IDEuh à la fin, aucune vérification intermédiaire ; each : IDEuh vérifie chaque nœud puis l'état intégré."
               },
               "securityReview": {
                 "type": "boolean",
-                "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, avant la vérification finale. Faux par défaut."
+                "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, en parallèle de la relecture, avant la vérification finale. Faux par défaut : à proposer à l'utilisateur quand le travail touche à des accès, des données personnelles, du réseau, des fichiers reçus ou des commandes, sans l'activer d'office."
               },
               "pauseAt": {
                 "type": "integer",
@@ -410,7 +410,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)."
+                  "description": "Tests ciblés du nœud, lancés par l'agent lui-même avant de finir (graphe final) ; jamais la suite complète du projet, qui tourne une seule fois dans la vérification finale. Graphe each : vérifications du nœud, rapides."
                 },
                 "powerOff": {
                   "type": "object",
@@ -558,11 +558,11 @@
                   "final",
                   "each"
                 ],
-                "description": "Vérifications : final (nouveaux graphes) : chaque agent vérifie ce qu'il touche pendant son tour, IDEuh ne relance rien derrière lui ni à l'intégration, la suite complète va dans un nœud de vérification final ; each : IDEuh vérifie chaque nœud puis l'état intégré."
+                "description": "Vérifications : final (nouveaux graphes) : chaque agent code et lance ses tests ciblés, jamais la suite complète ; une seule vérification finale avec toute la suite, ajoutée par IDEuh à la fin, aucune vérification intermédiaire ; each : IDEuh vérifie chaque nœud puis l'état intégré."
               },
               "securityReview": {
                 "type": "boolean",
-                "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, avant la vérification finale. Faux par défaut."
+                "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, en parallèle de la relecture, avant la vérification finale. Faux par défaut : à proposer à l'utilisateur quand le travail touche à des accès, des données personnelles, du réseau, des fichiers reçus ou des commandes, sans l'activer d'office."
               },
               "pauseAt": {
                 "type": "integer",

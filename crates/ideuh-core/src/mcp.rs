@@ -26,8 +26,8 @@ use crate::assistants::AssistantId;
 use crate::error::{Error, Result, blocking};
 use crate::integration::RunInfo;
 use crate::orchestrator::{
-    GraphConfig, GraphNode, NodeEdit, NodeWarning, PlannedTask, load_graph, read_only_dirs, read_only_warning,
-    save_held, validate,
+    GraphConfig, GraphNode, NodeEdit, NodeWarning, PlannedTask, VerifyMode, load_graph, read_only_dirs,
+    read_only_warning, save_held, validate,
 };
 use crate::orchestrator::{GraphStatus, NodeState, store};
 use crate::platform::Slash;
@@ -115,6 +115,17 @@ nettoyage (disk_cleanup), que l'utilisateur confirme dans IDEuh.
 
 Réponses allégées : graph_create, graph_update, graph_update_nodes et graph_get renvoient un résumé du graphe (réglages, état, message, problèmes du plan et, pour chaque nœud, id, titre, kind, état, message, dépendances, modèle, effort, palier) : ni consigne ni sortie. Pour la consigne ou la sortie d'un nœud, graph_get avec `nodeIds` (détail complet de ces nœuds) ; `detail: full` renvoie tout. graph_get garde les relectures en attente de décision, points numérotés. run_status ne montre la sortie que des vérifications en échec (60 dernières lignes) ; `full: true` montre toute la sortie.
 
+Déroulé d'un graphe (`config.verify`, `final` pour les nouveaux graphes) : chaque agent code et \
+lance ses propres tests ciblés (`checks` de son nœud), jamais la suite complète ; puis la relecture \
+et la relecture de sécurité, en parallèle ; puis une seule vérification finale avec toute la suite, \
+que IDEuh ajoute lui-même à la fin ; puis la fusion. Aucune vérification intermédiaire, quelle que \
+soit la taille du graphe : ne mets ni nœud `test` ni nœud `check`. Avec `each`, IDEuh vérifie chaque \
+nœud puis l'état intégré.
+
+Relecture de sécurité (`config.securityReview`) : quand le travail touche à des accès, des données \
+personnelles, du réseau, des fichiers reçus ou des commandes, propose-la à l'utilisateur ; ne \
+l'active jamais d'office.
+
 Règles de découpage (les mêmes que celles du Planner d'IDEuh) :
 {}
 
@@ -180,7 +191,7 @@ Claude les reçoivent en lecture seule ; Codex ne dispose pas de cette option, s
 Avant le lancement, IDEuh vérifie le bac à sable de l'autonomie auto et l'existence des commandes \
 des gates (y compris dans les worktrees) ; une gate qui ne peut pas tourner (code 126/127) \
 bloque le nœud au lieu d'envoyer l'agent en réparation.",
-        crate::orchestrator::planner::GRAPH_RULES
+        crate::orchestrator::planner::graph_rules(VerifyMode::Final)
     )
 }
 
@@ -211,7 +222,7 @@ fn node_schema() -> Value {
                 "mode": { "type": "string", "enum": ["exclusive", "shared"] }
             }, "required": ["pattern", "mode"] } },
             "acceptance": { "type": "array", "items": { "type": "string" }, "description": "Critères d'acceptation vérifiables." },
-            "checks": { "type": "array", "items": { "type": "string" }, "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)." },
+            "checks": { "type": "array", "items": { "type": "string" }, "description": "Tests ciblés du nœud, lancés par l'agent lui-même avant de finir (graphe final) ; jamais la suite complète du projet, qui tourne une seule fois dans la vérification finale. Graphe each : vérifications du nœud, rapides." },
             "powerOff": { "type": "object", "description": "Nœud shutdown : quand éteindre, en plus de ses dépendances. Sans heure, l'extinction attend aussi la fin du travail en cours dans IDEuh ; à l'heure dite, les graphes en cours sont mis en pause. Aucun nœud ne peut dépendre d'un shutdown.", "properties": {
                 "at": { "type": "string", "description": "Heure locale, 2026-12-31T23:30." },
                 "afterMerge": { "type": "boolean", "description": "Une fois le run du graphe fusionné." }
@@ -239,8 +250,8 @@ fn config_schema() -> Value {
             "plannerModel": { "type": "string", "description": "Modèle du Planner (replanification) : alias (opus, sonnet, haiku) ou identifiant complet." },
             "plannerExecutor": { "type": "string", "enum": executors(), "description": "Assistant du Planner (replanification)." },
             "escalate": { "type": "boolean", "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier." },
-            "verify": { "type": "string", "enum": ["final", "each"], "description": "Vérifications : final (nouveaux graphes) : chaque agent vérifie ce qu'il touche pendant son tour, IDEuh ne relance rien derrière lui ni à l'intégration, la suite complète va dans un nœud de vérification final ; each : IDEuh vérifie chaque nœud puis l'état intégré." },
-            "securityReview": { "type": "boolean", "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, avant la vérification finale. Faux par défaut." },
+            "verify": { "type": "string", "enum": ["final", "each"], "description": "Vérifications : final (nouveaux graphes) : chaque agent code et lance ses tests ciblés, jamais la suite complète ; une seule vérification finale avec toute la suite, ajoutée par IDEuh à la fin, aucune vérification intermédiaire ; each : IDEuh vérifie chaque nœud puis l'état intégré." },
+            "securityReview": { "type": "boolean", "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, en parallèle de la relecture, avant la vérification finale. Faux par défaut : à proposer à l'utilisateur quand le travail touche à des accès, des données personnelles, du réseau, des fichiers reçus ou des commandes, sans l'activer d'office." },
             "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." },
             "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé." }
         }
