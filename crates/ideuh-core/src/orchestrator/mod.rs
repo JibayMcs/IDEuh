@@ -49,13 +49,19 @@ pub enum NodeKind {
     Explore,
     /// Alerte de bureau (`goal` : le message), puis le graphe continue.
     Notify,
+    /// Éteint la machine (`power_off` : quand). Rien n'en dépend, et le graphe se termine sans
+    /// l'attendre : voir [`crate::power`].
+    Shutdown,
 }
 
 impl NodeKind {
     /// Le nœud travaille dans un dépôt (worktree d'une tâche ou du run) ; les autres (décision,
     /// validation, alerte) n'en ont pas besoin.
     pub fn uses_repo(self) -> bool {
-        !matches!(self, NodeKind::Human | NodeKind::Approval | NodeKind::Notify)
+        !matches!(
+            self,
+            NodeKind::Human | NodeKind::Approval | NodeKind::Notify | NodeKind::Shutdown
+        )
     }
 }
 
@@ -126,6 +132,9 @@ pub struct PlannedTask {
     /// Dossiers en lecture seule pour l'agent (absolus, ou `~/…`), en plus de ceux du graphe.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_only_paths: Vec<String>,
+    /// Quand éteindre, pour un nœud `shutdown`.
+    #[serde(default, skip_serializing_if = "crate::power::PowerOff::is_default")]
+    pub power_off: crate::power::PowerOff,
     pub risk: Risk,
 }
 
@@ -338,6 +347,12 @@ pub fn validate(plan: &Plan, root: &Path, repos: &[String]) -> Vec<String> {
         if t.kind == NodeKind::Shell && t.command.as_deref().is_none_or(|c| c.trim().is_empty()) {
             errors.push(format!("{} : tâche shell sans commande", t.id));
         }
+        if t.kind == NodeKind::Shutdown && t.depends.is_empty() && t.power_off.is_default() {
+            errors.push(format!(
+                "{} : dire quand éteindre (une heure, après la fusion, ou un lien depuis un nœud)",
+                t.id
+            ));
+        }
         for p in t.paths.iter().chain(t.locks.iter().map(|l| &l.pattern)) {
             if !valid_pattern(p) {
                 errors.push(format!(
@@ -368,6 +383,11 @@ pub fn validate(plan: &Plan, root: &Path, repos: &[String]) -> Vec<String> {
                 errors.push(format!("{} dépend d'elle-même", t.id));
             } else if !ids.contains(d.as_str()) {
                 errors.push(format!("{} dépend d'une tâche inconnue « {d} »", t.id));
+            } else if plan.tasks.iter().any(|o| o.id == *d && o.kind == NodeKind::Shutdown) {
+                errors.push(format!(
+                    "{} dépend de l'extinction « {d} » : rien ne vient après elle",
+                    t.id
+                ));
             }
         }
     }
@@ -749,6 +769,7 @@ pub(super) mod tests {
             acceptance: vec![],
             checks: vec![],
             read_only_paths: vec![],
+            power_off: Default::default(),
             risk: Risk::Low,
         }
     }

@@ -100,13 +100,14 @@
                     "test",
                     "review",
                     "explore",
-                    "notify"
+                    "notify",
+                    "shutdown"
                   ],
-                  "description": "agent par défaut."
+                  "description": "agent par défaut. shutdown éteint la machine de l'utilisateur : seulement s'il l'a demandé."
                 },
                 "repo": {
                   "type": "string",
-                  "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval et notify. paths et locks sont relatifs à ce dépôt."
+                  "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval, notify et shutdown. paths et locks sont relatifs à ce dépôt."
                 },
                 "command": {
                   "type": "string",
@@ -161,6 +162,20 @@
                     "type": "string"
                   },
                   "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)."
+                },
+                "powerOff": {
+                  "type": "object",
+                  "description": "Nœud shutdown : quand éteindre, en plus de ses dépendances. Sans heure, l'extinction attend aussi la fin du travail en cours dans IDEuh ; à l'heure dite, les graphes en cours sont mis en pause. Aucun nœud ne peut dépendre d'un shutdown.",
+                  "properties": {
+                    "at": {
+                      "type": "string",
+                      "description": "Heure locale, 2026-12-31T23:30."
+                    },
+                    "afterMerge": {
+                      "type": "boolean",
+                      "description": "Une fois le run du graphe fusionné."
+                    }
+                  }
                 },
                 "risk": {
                   "type": "string",
@@ -320,13 +335,14 @@
                     "test",
                     "review",
                     "explore",
-                    "notify"
+                    "notify",
+                    "shutdown"
                   ],
-                  "description": "agent par défaut."
+                  "description": "agent par défaut. shutdown éteint la machine de l'utilisateur : seulement s'il l'a demandé."
                 },
                 "repo": {
                   "type": "string",
-                  "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval et notify. paths et locks sont relatifs à ce dépôt."
+                  "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval, notify et shutdown. paths et locks sont relatifs à ce dépôt."
                 },
                 "command": {
                   "type": "string",
@@ -381,6 +397,20 @@
                     "type": "string"
                   },
                   "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)."
+                },
+                "powerOff": {
+                  "type": "object",
+                  "description": "Nœud shutdown : quand éteindre, en plus de ses dépendances. Sans heure, l'extinction attend aussi la fin du travail en cours dans IDEuh ; à l'heure dite, les graphes en cours sont mis en pause. Aucun nœud ne peut dépendre d'un shutdown.",
+                  "properties": {
+                    "at": {
+                      "type": "string",
+                      "description": "Heure locale, 2026-12-31T23:30."
+                    },
+                    "afterMerge": {
+                      "type": "boolean",
+                      "description": "Une fois le run du graphe fusionné."
+                    }
+                  }
                 },
                 "risk": {
                   "type": "string",

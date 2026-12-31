@@ -46,6 +46,7 @@ fn node(id: &str, kind: NodeKind, title: &str, depends: &[&str], state: NodeStat
             acceptance: Vec::new(),
             checks: Vec::new(),
             read_only_paths: Vec::new(),
+            power_off: Default::default(),
             risk: Risk::Low,
         },
         state,

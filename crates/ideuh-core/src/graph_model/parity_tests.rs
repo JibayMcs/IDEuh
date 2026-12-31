@@ -89,6 +89,7 @@ fn refusal_name(r: LinkRefusal) -> &'static str {
         LinkRefusal::SelfLink => "self",
         LinkRefusal::Exists => "exists",
         LinkRefusal::Cycle => "cycle",
+        LinkRefusal::AfterShutdown | LinkRefusal::AfterMerge => unreachable!("absent du TypeScript"),
     }
 }
 
@@ -112,6 +113,7 @@ fn outputs(c: &Case) -> (Value, Vec<(Vec<EditNode>, String)>) {
         .map(|n| LayoutInput {
             id: n.id.clone(),
             depends: n.depends.clone(),
+            shutdown: None,
             x: n.x,
             y: n.y,
             w: n.w,

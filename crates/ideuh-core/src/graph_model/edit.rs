@@ -11,6 +11,8 @@ use crate::orchestrator::{
     GraphConfig, GraphNode, GraphStatus, Lock, LockMode, NodeKind, NodeState, PlannedTask, Risk,
 };
 
+use crate::power::PowerOff;
+
 /// Nœud en cours d'édition : celui que l'enregistrement du graphe reçoit.
 pub use crate::orchestrator::NodeEdit as EditNode;
 
@@ -67,6 +69,11 @@ pub fn blank_node(kind: NodeKind, id: &str, title: &str, at: Option<(f64, f64)>,
             acceptance: vec![],
             checks: vec![],
             read_only_paths: vec![],
+            power_off: PowerOff {
+                at: None,
+                // Un départ valide ; l'heure ou un lien se choisissent ensuite.
+                after_merge: kind == NodeKind::Shutdown,
+            },
             risk: Risk::Low,
         },
         model: None,
@@ -103,6 +110,16 @@ pub enum LinkRefusal {
     SelfLink,
     Exists,
     Cycle,
+    /// Rien ne vient après une extinction.
+    AfterShutdown,
+    /// Seule une extinction vient après la fusion.
+    AfterMerge,
+}
+
+pub fn is_shutdown(nodes: &[EditNode], id: &str) -> bool {
+    nodes
+        .iter()
+        .any(|n| n.task.id == id && n.task.kind == NodeKind::Shutdown)
 }
 
 /// Pourquoi le lien `from → to` est impossible, ou `None` s'il est valide. Une dépendance vers
@@ -111,7 +128,16 @@ pub fn link_refusal(nodes: &[EditNode], from: &str, to: &str) -> Option<LinkRefu
     if from == to {
         return Some(LinkRefusal::SelfLink);
     }
+    if is_shutdown(nodes, from) {
+        return Some(LinkRefusal::AfterShutdown);
+    }
     let target = nodes.iter().find(|n| n.task.id == to);
+    if from == MERGE {
+        return match target {
+            Some(n) if n.task.kind == NodeKind::Shutdown => n.task.power_off.after_merge.then_some(LinkRefusal::Exists),
+            _ => Some(LinkRefusal::AfterMerge),
+        };
+    }
     if target.is_some_and(|n| n.task.depends.iter().any(|d| d == from)) {
         return Some(LinkRefusal::Exists);
     }
@@ -119,12 +145,16 @@ pub fn link_refusal(nodes: &[EditNode], from: &str, to: &str) -> Option<LinkRefu
     reaches(nodes, to, from).then_some(LinkRefusal::Cycle)
 }
 
-/// Ajoute le lien `from → to` ; liste inchangée s'il est refusé.
+/// Ajoute le lien `from → to` (depuis la fusion : une extinction après elle) ; liste inchangée s'il est refusé.
 pub fn add_link(nodes: &[EditNode], from: &str, to: &str) -> Vec<EditNode> {
     let mut out = nodes.to_vec();
     if link_refusal(nodes, from, to).is_none() {
         for n in out.iter_mut().filter(|n| n.task.id == to) {
-            n.task.depends.push(from.into());
+            if from == MERGE {
+                n.task.power_off.after_merge = true;
+            } else {
+                n.task.depends.push(from.into());
+            }
         }
     }
     out
@@ -133,6 +163,9 @@ pub fn add_link(nodes: &[EditNode], from: &str, to: &str) -> Vec<EditNode> {
 pub fn remove_link(nodes: &[EditNode], from: &str, to: &str) -> Vec<EditNode> {
     let mut out = nodes.to_vec();
     for n in out.iter_mut().filter(|n| n.task.id == to) {
+        if from == MERGE {
+            n.task.power_off.after_merge = false;
+        }
         n.task.depends.retain(|d| d != from);
     }
     out
@@ -155,10 +188,14 @@ pub fn insert_between(nodes: &[EditNode], id: &str, from: &str, to: &str) -> Vec
     let linked = match (from == OBJECTIVE, to == MERGE) {
         (true, true) => false,
         (true, false) => known(to).is_some_and(|n| n.task.depends.is_empty()),
-        (false, true) => known(from).is_some() && !nodes.iter().any(|n| n.task.depends.iter().any(|d| d == from)),
+        (false, true) => {
+            // Une extinction ne compte pas comme une suite : la fusion garde son lien.
+            let mut others = nodes.iter().filter(|n| n.task.kind != NodeKind::Shutdown);
+            known(from).is_some() && !others.any(|n| n.task.depends.iter().any(|d| d == from))
+        }
         (false, false) => known(to).is_some_and(|n| n.task.depends.iter().any(|d| d == from)),
     };
-    if !linked || id == from || id == to || known(id).is_none() || !is_unlinked(nodes, id) {
+    if !linked || id == from || id == to || known(id).is_none() || !is_unlinked(nodes, id) || is_shutdown(nodes, id) {
         return out;
     }
     for n in &mut out {
@@ -637,5 +674,25 @@ mod tests {
         assert_eq!((nodes[0].x, nodes[0].y), (Some(1.0), Some(2.0)));
         assert_eq!(reset_layout(&mut nodes).len(), 2);
         assert!(nodes.iter().all(|n| n.x.is_none() && n.y.is_none()));
+    }
+
+    #[test]
+    fn only_a_shutdown_follows_the_merge_and_nothing_follows_it() {
+        let node = |id: &str, kind| blank_node(kind, id, id, None, "");
+        let nodes = vec![node("a", NodeKind::Agent), node("off", NodeKind::Shutdown)];
+        assert!(nodes[1].task.power_off.after_merge);
+        assert_eq!(link_refusal(&nodes, MERGE, "off"), Some(LinkRefusal::Exists));
+        assert_eq!(link_refusal(&nodes, MERGE, "a"), Some(LinkRefusal::AfterMerge));
+        assert_eq!(link_refusal(&nodes, "off", "a"), Some(LinkRefusal::AfterShutdown));
+        let removed = remove_link(&nodes, MERGE, "off");
+        assert!(!removed[1].task.power_off.after_merge);
+        assert_eq!(add_link(&removed, MERGE, "off"), nodes);
+        // Liée à « a », elle ne prend pas la place de la fusion.
+        let linked = add_link(&removed, "a", "off");
+        let mut with_b = linked.clone();
+        with_b.push(node("b", NodeKind::Notify));
+        let between = insert_between(&with_b, "b", "a", MERGE);
+        assert_eq!(between[2].task.depends, ["a"]);
+        assert_eq!(insert_between(&linked, "off", "a", MERGE), linked);
     }
 }

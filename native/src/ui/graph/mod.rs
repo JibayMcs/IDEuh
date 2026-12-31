@@ -859,6 +859,7 @@ pub(super) fn kind_key(kind: NodeKind) -> &'static str {
         NodeKind::Review => "review",
         NodeKind::Explore => "explore",
         NodeKind::Notify => "notify",
+        NodeKind::Shutdown => "shutdown",
     }
 }
 
@@ -871,6 +872,8 @@ fn refusal_text(refusal: &Refusal) -> SharedString {
                 LinkRefusal::SelfLink => t("orchestrator.form.refusal.self"),
                 LinkRefusal::Exists => t_with("orchestrator.form.refusal.exists", &values),
                 LinkRefusal::Cycle => t_with("orchestrator.form.refusal.cycle", &values),
+                LinkRefusal::AfterShutdown => t("orchestrator.form.refusal.afterShutdown"),
+                LinkRefusal::AfterMerge => t("orchestrator.form.refusal.afterMerge"),
             }
         }
     }

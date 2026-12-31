@@ -38,6 +38,7 @@ pub fn kind_icon(kind: NodeKind) -> IconName {
         NodeKind::Review => IconName::ScanEye,
         NodeKind::Explore => IconName::Telescope,
         NodeKind::Notify => IconName::Bell,
+        NodeKind::Shutdown => IconName::Power,
     }
 }
 

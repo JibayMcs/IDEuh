@@ -70,6 +70,16 @@ pub trait Host: Views {
         crate::open::open_path(path)
     }
 
+    /// Fichiers modifiés et pas enregistrés. Bloquant : hors du fil principal.
+    fn unsaved_files(&self) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+
+    /// Éteint la machine.
+    fn power_off(&self) -> Result<()> {
+        crate::power::system_power_off()
+    }
+
     /// Autorise l'interface à lire les médias (images, vidéos, sons) sous `root`.
     fn allow_media(&self, root: &Path) -> Result<()>;
 }

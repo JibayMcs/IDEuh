@@ -81,6 +81,7 @@ fn node(id: &str, kind: NodeKind, title: &str, goal: &str, deps: &[&str]) -> Tem
             acceptance: vec![],
             checks: vec![],
             read_only_paths: vec![],
+            power_off: Default::default(),
             risk: Risk::Low,
         },
         model: None,

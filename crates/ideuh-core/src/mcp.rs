@@ -201,8 +201,8 @@ fn node_schema() -> Value {
             "id": { "type": "string", "description": "Identifiant court et stable (t1, t2…)." },
             "title": { "type": "string" },
             "goal": { "type": "string", "description": "Consigne complète et autonome pour l'agent (ou la question d'un nœud explore, le message d'un notify, l'action d'un human)." },
-            "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "test", "review", "explore", "notify"], "description": "agent par défaut." },
-            "repo": { "type": "string", "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval et notify. paths et locks sont relatifs à ce dépôt." },
+            "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "test", "review", "explore", "notify", "shutdown"], "description": "agent par défaut. shutdown éteint la machine de l'utilisateur : seulement s'il l'a demandé." },
+            "repo": { "type": "string", "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval, notify et shutdown. paths et locks sont relatifs à ce dépôt." },
             "command": { "type": "string", "description": "Commande d'un nœud shell (ou d'un nœud test, à défaut de checks)." },
             "depends": { "type": "array", "items": { "type": "string" }, "description": "Identifiants des nœuds dont celui-ci a besoin." },
             "paths": { "type": "array", "items": { "type": "string" }, "description": "Fichiers ou motifs (src/lib/**) que la tâche crée ou modifie, relatifs au dépôt du nœud." },
@@ -212,6 +212,10 @@ fn node_schema() -> Value {
             }, "required": ["pattern", "mode"] } },
             "acceptance": { "type": "array", "items": { "type": "string" }, "description": "Critères d'acceptation vérifiables." },
             "checks": { "type": "array", "items": { "type": "string" }, "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)." },
+            "powerOff": { "type": "object", "description": "Nœud shutdown : quand éteindre, en plus de ses dépendances. Sans heure, l'extinction attend aussi la fin du travail en cours dans IDEuh ; à l'heure dite, les graphes en cours sont mis en pause. Aucun nœud ne peut dépendre d'un shutdown.", "properties": {
+                "at": { "type": "string", "description": "Heure locale, 2026-12-31T23:30." },
+                "afterMerge": { "type": "boolean", "description": "Une fois le run du graphe fusionné." }
+            } },
             "risk": { "type": "string", "enum": ["low", "medium", "high"], "description": "low par défaut." },
             "model": { "type": "string", "description": "Modèle propre au nœud (sinon celui du graphe ou, si le graphe escalade, celui du palier). Un nœud avec son modèle n'escalade pas." },
             "effort": { "type": "string", "description": "Effort de raisonnement propre au nœud (low, medium, high, xhigh, max), avec son modèle à lui. Sans modèle propre, l'effort est celui du palier." },

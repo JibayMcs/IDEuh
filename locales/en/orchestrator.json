@@ -85,7 +85,8 @@
     "test": "tests",
     "review": "review",
     "explore": "exploration",
-    "notify": "notification"
+    "notify": "notification",
+    "shutdown": "shutdown"
   },
   "risk": {
     "low": "low risk",
@@ -185,7 +186,8 @@
     "review": "A read-only Claude reviews all the integrated work.",
     "approval": "You approve (or reject) the integrated changes before going on.",
     "human": "An action only you can do; the graph waits for your \"Done\".",
-    "notify": "A desktop alert at this step, then the graph goes on."
+    "notify": "A desktop alert at this step, then the graph goes on.",
+    "shutdown": "Turns the computer off after the merge, after other nodes or at a set time."
   },
   "goalLabel": {
     "agent": "Instructions",
@@ -196,7 +198,8 @@
     "review": "What to look at first",
     "approval": "What to approve",
     "human": "What you need to do",
-    "notify": "Message"
+    "notify": "Message",
+    "shutdown": "Note"
   },
   "newNode": {
     "agent": "New task",
@@ -207,7 +210,8 @@
     "review": "Review",
     "approval": "Approval",
     "human": "Human action",
-    "notify": "Notification"
+    "notify": "Notification",
+    "shutdown": "Shut down the PC"
   },
   "form": {
     "title": "Node {id}",
@@ -235,7 +239,9 @@
     "refusal": {
       "self": "A node can't depend on itself.",
       "exists": "{to} already depends on {from}.",
-      "cycle": "Link refused: {from} already depends on {to}, it would loop."
+      "cycle": "Link refused: {from} already depends on {to}, it would loop.",
+      "afterShutdown": "Nothing comes after a shutdown.",
+      "afterMerge": "Only a shutdown can come after the merge."
     },
     "inherited": "Inherited",
     "tier": "Starting rung",

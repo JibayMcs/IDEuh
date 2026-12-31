@@ -19,6 +19,9 @@ const GAP_Y: f64 = 22.0;
 pub struct LayoutInput {
     pub id: String,
     pub depends: Vec<String>,
+    /// Extinction de la machine : hors du chemin vers la fusion ; vrai si elle vient après elle.
+    #[serde(default)]
+    pub shutdown: Option<bool>,
     /// Position choisie à la main (sinon disposition automatique).
     #[serde(default)]
     pub x: Option<f64>,
@@ -163,27 +166,35 @@ pub fn layout_graph(input: &[LayoutInput], opts: &LayoutOptions) -> Layout {
     for n in input {
         depth(&n.id, &deps, &mut layer, &mut visiting);
     }
-    let last = layer.values().copied().max().unwrap_or(0) + 1;
-
-    let with_children: HashSet<&str> = deps.values().flatten().copied().collect();
+    let steps = || input.iter().filter(|n| n.shutdown.is_none());
+    let last = steps().map(|n| layer[n.id.as_str()]).max().unwrap_or(0) + 1;
+    for n in input.iter().filter(|n| n.shutdown == Some(true)) {
+        layer.insert(&n.id, last + 1);
+    }
+    let top = layer.values().copied().max().unwrap_or(0).max(last);
+    // Un nœud que seule une extinction attend mène quand même à la fusion.
+    let with_children: HashSet<&str> = steps().flat_map(|n| deps[n.id.as_str()].iter().copied()).collect();
 
     let mut edges: Vec<(&str, &str)> = Vec::new();
     for n in input {
         let id = n.id.as_str();
-        if deps[id].is_empty() {
+        if deps[id].is_empty() && n.shutdown.is_none() {
             edges.push((OBJECTIVE, id));
         }
         edges.extend(deps[id].iter().map(|&d| (d, id)));
-        if !with_children.contains(id) {
+        if n.shutdown.is_none() && !with_children.contains(id) {
             edges.push((id, MERGE));
         }
+        if n.shutdown == Some(true) {
+            edges.push((MERGE, id));
+        }
     }
-    if input.is_empty() {
+    if steps().next().is_none() {
         edges.push((OBJECTIVE, MERGE));
     }
 
     // Couches dans l'ordre du plan, puis balayages par barycentre.
-    let mut layers: Vec<Vec<&str>> = vec![Vec::new(); last + 1];
+    let mut layers: Vec<Vec<&str>> = vec![Vec::new(); top + 1];
     layers[0].push(OBJECTIVE);
     for n in input {
         layers[layer[n.id.as_str()]].push(&n.id);
@@ -202,9 +213,9 @@ pub fn layout_graph(input: &[LayoutInput], opts: &LayoutOptions) -> Layout {
     for sweep in 0..4 {
         let down = sweep % 2 == 0;
         let order: Vec<usize> = if down {
-            (1..=last).collect()
+            (1..=top).collect()
         } else {
-            (0..last).rev().collect()
+            (0..top).rev().collect()
         };
         let neighbours = if down { &incoming } else { &outgoing };
         for li in order {
@@ -314,10 +325,11 @@ fn with_positions(layout: &mut Layout, input: &[LayoutInput], sizes: &Sizes, tb:
             move_to(layout, &n.id, x, y);
         }
     }
+    let off = |id: &str| input.iter().any(|n| n.id == id && n.shutdown.is_some());
     let tasks: Vec<&Placed> = layout
         .nodes
         .values()
-        .filter(|p| p.id != OBJECTIVE && p.id != MERGE)
+        .filter(|p| p.id != OBJECTIVE && p.id != MERGE && !off(&p.id))
         .collect();
     if tasks.is_empty() {
         return;
@@ -337,6 +349,23 @@ fn with_positions(layout: &mut Layout, input: &[LayoutInput], sizes: &Sizes, tb:
     };
     move_to(layout, OBJECTIVE, start.0, start.1);
     move_to(layout, MERGE, end.0, end.1);
+    // Les extinctions qui la suivent restent derrière elle, sauf placées à la main.
+    let (w, h) = sizes.of(MERGE);
+    let mut next = if tb {
+        (end.0, end.1 + h + gap)
+    } else {
+        (end.0 + w + gap, end.1)
+    };
+    let free = |n: &&LayoutInput| n.shutdown == Some(true) && (n.x.is_none() || n.y.is_none());
+    for n in input.iter().filter(free) {
+        move_to(layout, &n.id, next.0, next.1);
+        let (w, h) = sizes.of(&n.id);
+        if tb {
+            next.0 += w + GAP_Y;
+        } else {
+            next.1 += h + GAP_Y;
+        }
+    }
 }
 
 /// Cadre de l'ensemble des cartes (positions à la main : il peut commencer en négatif).
@@ -474,6 +503,30 @@ pub fn edge_shape(e: &EdgeEnds, style: EdgeStyle, dir: Dir, lane: f64) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shutdown_is_out_of_the_way_to_the_merge() {
+        let off = |id: &str, depends: &[&str], after| LayoutInput {
+            shutdown: Some(after),
+            ..task(id, depends)
+        };
+        let nodes = [
+            task("a", &[]),
+            off("lie", &["a"], false),
+            off("heure", &[], false),
+            off("fin", &[], true),
+        ];
+        let layout = layout_graph(&nodes, &LayoutOptions::default());
+        let edges: Vec<(&str, &str)> = layout.edges.iter().map(|e| (&*e.from, &*e.to)).collect();
+        assert_eq!(edges, [(OBJECTIVE, "a"), ("a", MERGE), ("a", "lie"), (MERGE, "fin")]);
+        assert!(layout.nodes["fin"].x > layout.nodes[MERGE].x);
+        // Rangé à la main, le reste laisse l'extinction derrière la fusion.
+        let mut nodes = nodes;
+        (nodes[0].x, nodes[0].y) = (Some(3000.0), Some(0.0));
+        let layout = layout_graph(&nodes, &LayoutOptions::default());
+        assert!(layout.nodes[MERGE].x > 3000.0);
+        assert!(layout.nodes["fin"].x > layout.nodes[MERGE].x);
+    }
 
     fn task(id: &str, depends: &[&str]) -> LayoutInput {
         LayoutInput {

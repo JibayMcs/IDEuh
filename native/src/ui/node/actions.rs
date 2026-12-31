@@ -415,6 +415,7 @@ mod tests {
             Shell,
             Test,
             NodeKind::Notify,
+            NodeKind::Shutdown,
         ];
         for kind in kinds {
             for state in states {

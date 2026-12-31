@@ -85,7 +85,8 @@
     "test": "tests",
     "review": "relecture",
     "explore": "exploration",
-    "notify": "notification"
+    "notify": "notification",
+    "shutdown": "extinction"
   },
   "risk": {
     "low": "risque faible",
@@ -185,7 +186,8 @@
     "review": "Un Claude en lecture seule relit tout le travail intégré.",
     "approval": "Vous validez (ou refusez) les changements intégrés avant la suite.",
     "human": "Une action que vous seul pouvez faire ; le graphe attend votre « C'est fait ».",
-    "notify": "Une alerte de bureau à cette étape, puis le graphe continue."
+    "notify": "Une alerte de bureau à cette étape, puis le graphe continue.",
+    "shutdown": "Éteint l'ordinateur après la fusion, après d'autres nœuds ou à une heure donnée."
   },
   "goalLabel": {
     "agent": "Consigne",
@@ -196,7 +198,8 @@
     "review": "Points à regarder en priorité",
     "approval": "Ce qu'il faut valider",
     "human": "Ce que vous devez faire",
-    "notify": "Message"
+    "notify": "Message",
+    "shutdown": "Note"
   },
   "newNode": {
     "agent": "Nouvelle tâche",
@@ -207,7 +210,8 @@
     "review": "Relecture",
     "approval": "Validation",
     "human": "Action humaine",
-    "notify": "Notification"
+    "notify": "Notification",
+    "shutdown": "Extinction du PC"
   },
   "form": {
     "title": "Nœud {id}",
@@ -235,7 +239,9 @@
     "refusal": {
       "self": "Un nœud ne peut pas dépendre de lui-même.",
       "exists": "{to} dépend déjà de {from}.",
-      "cycle": "Lien refusé : {from} dépend déjà de {to}, ce serait une boucle."
+      "cycle": "Lien refusé : {from} dépend déjà de {to}, ce serait une boucle.",
+      "afterShutdown": "Rien ne vient après une extinction.",
+      "afterMerge": "Seule une extinction peut venir après la fusion."
     },
     "inherited": "Hérité",
     "tier": "Palier de départ",

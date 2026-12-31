@@ -12,6 +12,7 @@ use crate::settings::{Settings, SettingsState};
 pub(crate) struct Recorder {
     calls: Mutex<Vec<String>>,
     events: Mutex<Vec<CoreEvent>>,
+    unsaved: Mutex<Vec<PathBuf>>,
 }
 
 impl Recorder {
@@ -22,6 +23,10 @@ impl Recorder {
     /// Appels reçus depuis la dernière lecture (`show tab-1`…).
     pub fn take_calls(&self) -> Vec<String> {
         std::mem::take(&mut self.calls.lock().unwrap())
+    }
+
+    pub fn set_unsaved(&self, files: Vec<PathBuf>) {
+        *self.unsaved.lock().unwrap() = files;
     }
 
     /// Événements reçus depuis la dernière lecture.
@@ -89,6 +94,13 @@ impl Host for Recorder {
     }
     fn open_path(&self, path: &Path) -> Result<()> {
         self.note(format!("open-path {}", path.display()));
+        Ok(())
+    }
+    fn unsaved_files(&self) -> Result<Vec<PathBuf>> {
+        Ok(self.unsaved.lock().unwrap().clone())
+    }
+    fn power_off(&self) -> Result<()> {
+        self.note("power-off");
         Ok(())
     }
     fn allow_media(&self, _root: &Path) -> Result<()> {

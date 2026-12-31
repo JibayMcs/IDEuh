@@ -438,6 +438,7 @@ impl Board {
             .map(|n| LayoutInput {
                 id: n.id.clone(),
                 depends: n.depends.clone(),
+                shutdown: (n.kind == NodeKind::Shutdown).then_some(n.power_off.after_merge),
                 x: n.x,
                 y: n.y,
                 w: Some(self.body(&n.id).0),

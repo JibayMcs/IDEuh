@@ -278,6 +278,22 @@ pub(crate) fn active_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Projets dont un nœud travaille dans cette instance : un graphe qui n'attend que l'utilisateur
+/// n'en est pas.
+pub(crate) fn working_roots() -> Vec<PathBuf> {
+    let runners = RUNNERS.lock().unwrap();
+    let working = runners.iter().filter(|(_, run)| !run.active.lock().unwrap().is_empty());
+    working.map(|((root, _), _)| root.clone()).collect()
+}
+
+/// Test : un nœud « travaille » dans ce projet tant que le garde vit.
+#[cfg(test)]
+pub(crate) fn test_working(root: &Path) -> impl Drop + use<> {
+    let running = test_running(root);
+    runner(root, TEST_GRAPH).active.lock().unwrap().insert("n".into());
+    running
+}
+
 /// Test : un graphe « tourne » dans ce projet tant que le garde vit.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_running(root: &Path) -> impl Drop + use<> {
@@ -892,6 +908,7 @@ pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<(
         if let Some(runner) = existing_runner(root, id) {
             runner.quota_paused.store(false, Ordering::SeqCst);
         }
+        crate::power::arm(root, &graph);
         Ok(())
     })?;
     let runner = runner(root, id);
@@ -1130,7 +1147,9 @@ fn advance(ctx: &Ctx) -> Result<Next> {
     {
         return Ok(Next::Stop);
     }
-    let finished = graph.nodes.iter().all(|n| n.state.is_done());
+    // L'extinction vient après le graphe : il se termine sans elle.
+    let mut steps = graph.nodes.iter().filter(|n| n.kind != NodeKind::Shutdown);
+    let finished = steps.all(|n| n.state.is_done());
     // Avant de libérer les dépendants : rien ne part après un nœud marqué. Sur le dernier nœud,
     // le graphe est simplement terminé.
     if !finished && let Some(reached) = pause_point::pause_if_reached(ctx, &db, &graph)? {
@@ -1146,7 +1165,8 @@ fn advance(ctx: &Ctx) -> Result<Next> {
         .collect();
     let mut changed = false;
     for n in &graph.nodes {
-        if n.state == NodeState::Pending && n.depends.iter().all(|d| done.contains(d.as_str())) {
+        let step = n.kind != NodeKind::Shutdown;
+        if step && n.state == NodeState::Pending && n.depends.iter().all(|d| done.contains(d.as_str())) {
             db.execute(
                 "UPDATE graph_nodes SET state = ?1 WHERE graph_id = ?2 AND node_id = ?3",
                 params![NodeState::Ready, ctx.graph, n.id],
@@ -1254,7 +1274,8 @@ fn launch(ctx: &Ctx) -> Result<()> {
     let parallelism = graph.config.parallelism.max(1) as usize;
     let mut slots = parallelism.saturating_sub(active.len());
     let mut started: Vec<&GraphNode> = Vec::new();
-    for n in graph.nodes.iter().filter(|n| n.state == NodeState::Ready) {
+    let ready = |n: &&GraphNode| n.state == NodeState::Ready && n.kind != NodeKind::Shutdown;
+    for n in graph.nodes.iter().filter(ready) {
         if ctx.runner.active.lock().unwrap().contains(&n.id) {
             continue;
         }
@@ -2353,6 +2374,7 @@ mod tests {
                 acceptance: vec![],
                 checks: vec![],
                 read_only_paths: vec![],
+                power_off: Default::default(),
                 risk: Risk::Low,
             },
             model: None,
@@ -2626,6 +2648,7 @@ mod tests {
             acceptance: vec![],
             checks: checks.iter().map(|c| c.to_string()).collect(),
             read_only_paths: vec![],
+            power_off: Default::default(),
             risk: crate::orchestrator::Risk::Low,
         };
         let nodes = [
@@ -4278,6 +4301,7 @@ mod tests {
             acceptance: vec![],
             checks: vec![],
             read_only_paths: vec![],
+            power_off: Default::default(),
             risk: crate::orchestrator::Risk::Low,
         };
         let id = crate::orchestrator::create_graph(&root, "g", "", &[node])
@@ -4675,6 +4699,7 @@ mod tests {
                 acceptance: vec![],
                 checks: vec![],
                 read_only_paths: vec![],
+                power_off: Default::default(),
                 risk: crate::orchestrator::Risk::Low,
             };
             db.execute(
@@ -4755,6 +4780,7 @@ mod tests {
             acceptance: vec![],
             checks: vec![],
             read_only_paths: vec![],
+            power_off: Default::default(),
             risk: crate::orchestrator::Risk::Low,
         };
         let db = open_db(&root).unwrap();
@@ -4884,6 +4910,7 @@ mod tests {
             acceptance: vec![],
             checks: vec![],
             read_only_paths: vec![],
+            power_off: Default::default(),
             risk: crate::orchestrator::Risk::Low,
         };
         let db = open_db(&root).unwrap();
@@ -5095,6 +5122,7 @@ mod tests {
             acceptance: vec![],
             checks: vec![],
             read_only_paths: vec![],
+            power_off: Default::default(),
             risk: crate::orchestrator::Risk::Low,
         };
         let db = open_db(&root).unwrap();

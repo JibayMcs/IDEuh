@@ -267,8 +267,10 @@ pub fn list_graphs(root: &Path) -> Result<Vec<GraphSummary>> {
     let mut stmt = db
         .prepare(
             "SELECT g.id, g.title, g.status, g.created_at,
-                    (SELECT COUNT(*) FROM graph_nodes n WHERE n.graph_id = g.id),
-                    (SELECT COUNT(*) FROM graph_nodes n WHERE n.graph_id = g.id AND n.state IN ('merged', 'skipped'))
+                    (SELECT COUNT(*) FROM graph_nodes n WHERE n.graph_id = g.id
+                     AND json_extract(n.spec, '$.kind') != 'shutdown'),
+                    (SELECT COUNT(*) FROM graph_nodes n WHERE n.graph_id = g.id AND n.state IN ('merged', 'skipped')
+                     AND json_extract(n.spec, '$.kind') != 'shutdown')
              FROM graphs g WHERE g.status != 'deleted' ORDER BY g.id DESC",
         )
         .map_err(sql)?;

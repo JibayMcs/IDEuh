@@ -1027,7 +1027,7 @@ impl Scene<'_> {
         if self.board.editing() && !end {
             // L'entrée est plus petite : la sortie reste le geste principal.
             let entry = (self.board.entry_at(card), HANDLE_R - 1.5);
-            let entry = Some(entry).filter(|_| self.board.node_editable(&card.id));
+            let entry = self.board.node_editable(&card.id).then_some(entry);
             let exit = Some((self.board.handle_at(card), HANDLE_R));
             for ((x, y), side) in entry.into_iter().chain(exit) {
                 out.push(Item::Rect {

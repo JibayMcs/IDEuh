@@ -45,6 +45,8 @@ pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
             ctx.set_output(id, message)?;
             ctx.set(id, NodeState::Merged, None)
         }
+        // Jamais lancé : l'extinction est décidée hors du graphe (power.rs).
+        NodeKind::Shutdown => Ok(()),
         NodeKind::Shell => run_shell(ctx, &node),
         NodeKind::Check | NodeKind::Test => run_check(ctx, &node),
         NodeKind::Review => run_review(ctx, &graph, &node),

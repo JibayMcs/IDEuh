@@ -54,6 +54,8 @@ pub enum CoreEvent {
     /// Activité d'une session Claude (hooks) ou Codex (journal suivi).
     ClaudeHook(HookEvent),
     UpdateAvailable(UpdateInfo),
+    /// Extinction de la machine annoncée ; `None` : annulée ou remise.
+    PowerOff(Option<crate::power::Countdown>),
     /// Ressources d'une vérification orpheline, gardées (`held`) puis rendues.
     GatesOrphan {
         hold: OrphanHold,
@@ -141,6 +143,7 @@ impl CoreEvent {
             Self::SettingsError(_) => "settings:error",
             Self::ClaudeHook(_) => "claude:hook",
             Self::UpdateAvailable(_) => "update:available",
+            Self::PowerOff(_) => "power:off",
             Self::GatesOrphan { .. } => "gates:orphan",
             Self::Project { event, .. } => event.name(),
         }

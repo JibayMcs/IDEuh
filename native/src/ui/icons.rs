@@ -93,6 +93,7 @@ gpui_kit_assets::icon_assets!(
         Pencil,
         Play,
         Plus,
+        Power,
         RedoDot,
         RefreshCw,
         Regex,
