@@ -44,10 +44,14 @@ struct PowerOffNotice;
 fn power_off_notice(countdown: &Countdown) -> Notification {
     let at = Local::now() + TimeDelta::from_std(countdown.delay).unwrap_or_default();
     let at = at.format("%H:%M:%S").to_string();
-    let message = t_with(
+    let mut message = t_with(
         "native.powerOff.message",
         &[("graph", countdown.graph.as_str()), ("at", at.as_str())],
-    );
+    )
+    .to_string();
+    if countdown.interrupts_conversation {
+        message = format!("{message} {}", t("native.powerOff.conversation"));
+    }
     Notification::warning(message)
         .title(t("native.powerOff.title"))
         .id::<PowerOffNotice>()
