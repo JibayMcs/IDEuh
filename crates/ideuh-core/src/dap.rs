@@ -341,6 +341,10 @@ pub async fn debug_cargo_build(core: &Core, root: &str, cwd: &str, args: Vec<Str
         cmd.current_dir(&cwd)
             .args(&args)
             .arg("--message-format=json-render-diagnostics");
+        // Les vérifications d'IDEuh désactivent les infos de débogage ; le programme
+        // à déboguer en a besoin, donc on laisse le Cargo.toml du projet décider.
+        cmd.env_remove("CARGO_PROFILE_DEV_DEBUG")
+            .env_remove("CARGO_PROFILE_TEST_DEBUG");
         let out = crate::process::Run::new("cargo", Duration::from_secs(1800)).finish(cmd)?;
         if !out.success {
             let tail: Vec<&str> = out.stderr.trim().lines().rev().take(15).collect();
