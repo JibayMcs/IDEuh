@@ -394,7 +394,8 @@
   "powerOff": {
     "title": "Shutdown scheduled",
     "message": "The graph « {graph} » shuts the machine down at {at}.",
-    "cancel": "Cancel the shutdown"
+    "cancel": "Cancel the shutdown",
+    "conversation": "A conversation is still working, it will be interrupted."
   },
   "node": {
     "dock": "Dock to the right of the graph",

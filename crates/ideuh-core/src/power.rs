@@ -12,8 +12,13 @@
 //! Sans heure, elle attend aussi que le reste du travail d'IDEuh soit fini. Un graphe qui n'attend
 //! que l'utilisateur (validation, décision) ne la retient pas : c'est voulu. Avec une heure, elle a
 //! lieu à l'heure dite : les graphes en cours sont mis en pause et reprendront où ils en étaient.
-//! Chaque arrêt doit être confirmé (au plus [`UNCONFIRMED_WAIT`]) avant l'extinction ; sinon la
-//! machine reste allumée et le nœud dit pourquoi.
+//! Une conversation qui travaille encore ne la retient pas : elle est interrompue (elle se reprend
+//! ensuite), et le compte à rebours le dit.
+//!
+//! Chaque arrêt doit être confirmé avant l'extinction (voir [`UNCONFIRMED_WAIT`]) ; sinon la
+//! machine reste allumée et le nœud dit pourquoi. La pause n'arrête ni l'intégration d'une tâche ni
+//! la fusion d'un run : leur fin est attendue, dans tous les projets, sans les interrompre et au
+//! plus [`INTEGRATION_WAIT`]. Le nœud le dit pendant ce temps, et l'annulation reste possible.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -39,17 +44,29 @@ pub const DELAY: Duration = Duration::from_secs(120);
 const EVERY: Duration = Duration::from_secs(5);
 /// Au-delà de ce retard, une heure passée entre deux lectures l'a été pendant une veille.
 const LATE: TimeDelta = TimeDelta::minutes(5);
-/// Attente, au plus, de la confirmation d'un arrêt (graphes mis en pause) avant d'éteindre.
+/// Échéance de confirmation des arrêts, fixée avant les pauses : une fois passée, un arrêt encore
+/// non confirmé n'est plus attendu. Elle ne borne pas la durée totale : chaque pause attend
+/// elle-même ses vérifications (jusqu'à 30 s par graphe) avant que l'échéance soit consultée.
 const UNCONFIRMED_WAIT: Duration = if cfg!(test) {
     Duration::from_millis(300)
 } else {
     Duration::from_secs(60)
 };
+/// Attente, au plus, de la fin des intégrations et fusions de run en cours avant d'éteindre.
+const INTEGRATION_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    Duration::from_secs(15 * 60)
+};
+/// Entre deux regards sur une intégration attendue.
+const POLL: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
 /// Programme lancé à la place de l'extinction (essais).
 const PROGRAM_ENV: &str = "IDEUH_POWEROFF_BIN";
 
 const MISSED: &str = "Heure passée sans qu'IDEuh soit là pour éteindre : extinction ignorée.";
 const CANCELED: &str = "Extinction annulée.";
+const INTEGRATING: &str = "Attend la fin de l'intégration ou de la fusion en cours avant d'éteindre \
+(15 minutes au plus, annulable).";
 
 /// Quand éteindre, en plus des dépendances du nœud. Tout ce qui est demandé doit être vrai.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +151,8 @@ pub struct Countdown {
     /// Titre du graphe.
     pub graph: String,
     pub delay: Duration,
+    /// Une conversation travaille encore : l'extinction l'interrompra.
+    pub interrupts_conversation: bool,
 }
 
 /// Projet, graphe et nœud.
@@ -198,9 +217,51 @@ fn busy(core: &Core) -> Option<String> {
                 .map_or_else(|| "un graphe".into(), |title| format!("le graphe « {title} »")),
         );
     }
+    conversation_working(core).then(|| "une conversation".into())
+}
+
+fn conversation_working(core: &Core) -> bool {
     let sessions = crate::handoff::open_sessions(core);
-    let working = sessions.values().any(|activity| *activity == Some(Activity::Working));
-    working.then(|| "une conversation".into())
+    sessions.values().any(|activity| *activity == Some(Activity::Working))
+}
+
+/// En test, les intégrations et fusions des autres tests du processus ne comptent pas.
+fn counted(root: &Path) -> bool {
+    !cfg!(test) || root.to_string_lossy().contains("ideuh-power-")
+}
+
+/// Une intégration ou une fusion de run est-elle en cours, dans un projet quelconque ? Une base
+/// illisible compte comme telle : rien ne peut alors être confirmé.
+fn integrating(core: &Core, due: &Due) -> bool {
+    let processing = crate::integration::processing_roots();
+    let merging = crate::integration::merging_roots();
+    if processing.iter().chain(&merging).any(|root| counted(root)) {
+        return true;
+    }
+    // Gates d'intégration encore inscrites sous la clé d'un graphe (arrêt non confirmé, gate
+    // confiée en arrière-plan).
+    let mut roots = crate::tabs::roots(core);
+    roots.extend(crate::scheduler::active_roots());
+    roots.push(due.key.0.clone());
+    roots.sort();
+    roots.dedup();
+    roots.iter().filter(|root| counted(root)).any(|root| {
+        if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
+            return false;
+        }
+        let ids: Result<Vec<i64>> = open_db(root).and_then(|db| {
+            db.prepare("SELECT id FROM graphs")
+                .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+                .map_err(sql)
+        });
+        ids.map_or(true, |ids| {
+            let keys: Vec<String> = ids
+                .into_iter()
+                .map(|id| crate::tasks::verify::integration_key(root, id))
+                .collect();
+            crate::tasks::verify::is_running(&keys)
+        })
+    })
 }
 
 /// Graphes du projet qui ont une extinction en attente.
@@ -225,6 +286,21 @@ fn set(core: &Core, key: &Key, state: NodeState, message: &str) -> Result<()> {
     let (root, graph, node) = key;
     crate::scheduler::with_plan(root, *graph, || {
         crate::scheduler::set_state(&open_db(root)?, *graph, node, state, Some(message))
+    })?;
+    crate::scheduler::emit_changed(core, root, *graph);
+    Ok(())
+}
+
+/// Change le message d'une extinction en attente, sans toucher à son état.
+fn set_message(core: &Core, key: &Key, message: Option<&str>) -> Result<()> {
+    let (root, graph, node) = key;
+    crate::scheduler::with_plan(root, *graph, || {
+        let db = open_db(root)?;
+        let current = load_graph(&db, *graph)?;
+        match current.nodes.iter().find(|n| n.id == *node) {
+            Some(n) => crate::scheduler::set_state(&db, *graph, node, n.state, message),
+            None => Ok(()),
+        }
     })?;
     crate::scheduler::emit_changed(core, root, *graph);
     Ok(())
@@ -316,12 +392,17 @@ fn still_wanted(key: &Key, now: NaiveDateTime) -> bool {
 fn count_down(core: &Core, due: &Due, tick: Duration, clock: impl Fn() -> NaiveDateTime) -> Result<()> {
     CANCEL.store(false, Ordering::SeqCst);
     let announce = |countdown| core.emit(CoreEvent::PowerOff(countdown));
+    let interrupts_conversation = conversation_working(core);
     announce(Some(Countdown {
         graph: due.title.clone(),
         delay: DELAY,
+        interrupts_conversation,
     }));
     let minutes = DELAY.as_secs() / 60;
-    let body = format!("Demandée par le graphe « {} ». Annulable dans IDEuh.", due.title);
+    let mut body = format!("Demandée par le graphe « {} ». Annulable dans IDEuh.", due.title);
+    if interrupts_conversation {
+        body.push_str(" Une conversation travaille encore, elle sera interrompue.");
+    }
     alert(
         core,
         AlertKind::Action,
@@ -342,18 +423,86 @@ fn count_down(core: &Core, due: &Due, tick: Duration, clock: impl Fn() -> NaiveD
             return Ok(());
         }
     }
-    let done = turn_off(core, due);
-    if let Err(e) = &done {
-        announce(None);
-        set(core, &due.key, NodeState::Blocked, &e.to_string())?;
-        alert(core, AlertKind::Error, "IDEuh : extinction impossible", &e.to_string());
+    match turn_off(core, due, &clock) {
+        Ok(Outcome::Off) => {}
+        Ok(Outcome::Canceled) => {
+            announce(None);
+            return set(core, &due.key, NodeState::Skipped, CANCELED);
+        }
+        Ok(Outcome::Dropped) => announce(None),
+        Err(e) => {
+            announce(None);
+            set(core, &due.key, NodeState::Blocked, &e.to_string())?;
+            alert(core, AlertKind::Error, "IDEuh : extinction impossible", &e.to_string());
+        }
     }
     Ok(())
 }
 
-/// Met en pause les graphes en cours, attend la confirmation de chaque arrêt, puis éteint. Un
-/// arrêt non confirmé (ou une erreur de pause) garde la machine allumée.
-fn turn_off(core: &Core, due: &Due) -> Result<()> {
+/// Ce qu'il est advenu d'une extinction au bout de son compte à rebours.
+enum Outcome {
+    Off,
+    /// Annulée par l'utilisateur pendant l'attente.
+    Canceled,
+    /// Plus due, ou du travail a repris : abandonnée, comme pendant le compte à rebours.
+    Dropped,
+}
+
+/// Met en pause les graphes en cours, attend la confirmation de chaque arrêt puis la fin des
+/// intégrations et fusions de run, et éteint. Un arrêt non confirmé, une erreur de pause ou une
+/// intégration trop longue gardent la machine allumée.
+fn turn_off(core: &Core, due: &Due, clock: &impl Fn() -> NaiveDateTime) -> Result<Outcome> {
+    check_unsaved(core)?;
+    pause_all(due)?;
+    if integrating(core, due) {
+        let (root, graph, node) = &due.key;
+        set_message(core, &due.key, Some(INTEGRATING))?;
+        let deadline = Instant::now() + INTEGRATION_WAIT;
+        let mut last = clock();
+        while integrating(core, due) {
+            std::thread::sleep(POLL);
+            if CANCEL.load(Ordering::SeqCst) {
+                return Ok(Outcome::Canceled);
+            }
+            let now = clock();
+            // La machine a dormi : rien ne s'éteint au réveil.
+            if now - last > LATE {
+                armed().remove(&due.key);
+                set(core, &due.key, NodeState::Skipped, MISSED)?;
+                return Ok(Outcome::Dropped);
+            }
+            last = now;
+            if !still_wanted(&due.key, now) || (!due.timed && busy(core).is_some()) {
+                // Le message d'attente ne vaut plus, sauf si le nœud a été décidé entre-temps.
+                let current = load_graph(&open_db(root)?, *graph)?;
+                if current.nodes.iter().any(|n| n.id == *node && waits(n)) {
+                    set_message(core, &due.key, None)?;
+                }
+                return Ok(Outcome::Dropped);
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::msg(
+                    "Extinction refusée : une intégration ou une fusion est toujours en cours après \
+                     15 minutes. La machine reste allumée ; les graphes mis en pause reprendront à la main.",
+                ));
+            }
+        }
+        // L'attente a pu être longue : un graphe a pu reprendre, un fichier être modifié.
+        pause_all(due)?;
+        check_unsaved(core)?;
+    }
+    if CANCEL.load(Ordering::SeqCst) {
+        return Ok(Outcome::Canceled);
+    }
+    // Écrit juste avant l'ordre, une fois tous les arrêts confirmés : le graphe ne redemandera
+    // pas l'extinction au prochain démarrage.
+    let at = Local::now().format("%H:%M");
+    set(core, &due.key, NodeState::Merged, &format!("Machine éteinte à {at}."))?;
+    core.host.power_off()?;
+    Ok(Outcome::Off)
+}
+
+fn check_unsaved(core: &Core) -> Result<()> {
     let unsaved = core.host.unsaved_files()?;
     if !unsaved.is_empty() {
         let files: Vec<String> = unsaved.iter().map(|f| f.display().to_string()).collect();
@@ -362,6 +511,11 @@ fn turn_off(core: &Core, due: &Due) -> Result<()> {
             files.join(", ")
         )));
     }
+    Ok(())
+}
+
+/// Met en pause les graphes en cours et attend la confirmation de chaque arrêt.
+fn pause_all(due: &Due) -> Result<()> {
     let deadline = Instant::now() + UNCONFIRMED_WAIT;
     let mut unconfirmed = Vec::new();
     for root in crate::scheduler::active_roots() {
@@ -378,8 +532,9 @@ fn turn_off(core: &Core, due: &Due) -> Result<()> {
             }
         }
     }
-    // Le graphe de l'extinction n'est pas remis en pause (il peut être terminé), mais une de ses
-    // vérifications peut tourner encore après une pause non confirmée antérieure.
+    // Le graphe de l'extinction n'est mis en pause ci-dessus que s'il tourne (il peut être
+    // terminé) : dans tous les cas, une de ses vérifications peut tourner encore après une pause non
+    // confirmée antérieure.
     let (root, graph, _) = &due.key;
     if !crate::scheduler::wait_stopped(root, *graph, deadline) && !unconfirmed.contains(&due.title) {
         unconfirmed.push(due.title.clone());
@@ -391,11 +546,7 @@ fn turn_off(core: &Core, due: &Due) -> Result<()> {
             unconfirmed.join(" », « ")
         )));
     }
-    // Écrit juste avant l'ordre, une fois tous les arrêts confirmés : le graphe ne redemandera
-    // pas l'extinction au prochain démarrage.
-    let at = Local::now().format("%H:%M");
-    set(core, &due.key, NodeState::Merged, &format!("Machine éteinte à {at}."))?;
-    core.host.power_off()
+    Ok(())
 }
 
 /// Demande l'extinction au système. Une version de développement ne le fait jamais.
@@ -701,5 +852,68 @@ mod tests {
         let (state, message) = bench.off();
         assert_eq!(state, NodeState::Blocked);
         assert!(message.unwrap().contains("n'est pas confirmé"));
+    }
+
+    /// Lance le compte à rebours d'une extinction à heure dite pendant que `hold` la retient,
+    /// attend que le nœud le dise, puis laisse `then` décider de la suite.
+    fn while_integrating<G>(hold: impl FnOnce(&Bench) -> G, then: impl FnOnce(G)) -> Bench {
+        let bench = Bench::new(timed("2026-12-31T02:00"), &[]);
+        bench.scan("2026-12-31T01:00");
+        let due = bench.scan("2026-12-31T02:00").unwrap();
+        let held = hold(&bench);
+        std::thread::scope(|scope| {
+            let core = &bench.core;
+            let counting = scope.spawn(move || count_down(core, &due, Duration::ZERO, || at("2026-12-31T02:00")));
+            let t0 = Instant::now();
+            while bench.off().1.as_deref() != Some(INTEGRATING) && t0.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(bench.off().1.as_deref(), Some(INTEGRATING));
+            std::thread::sleep(POLL * 5);
+            assert!(!counting.is_finished() && !bench.powered_off(), "l'intégration retient");
+            then(held);
+            counting.join().unwrap().unwrap();
+        });
+        bench
+    }
+
+    fn integration_of(bench: &Bench) -> crate::tasks::verify::Registration {
+        let key = crate::tasks::verify::integration_key(&bench.root, bench.id);
+        crate::tasks::verify::Registration::with(&key, crate::process::Cancel::new())
+    }
+
+    #[test]
+    fn an_integration_holds_it_then_lets_it_go() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let bench = while_integrating(integration_of, drop);
+        assert!(bench.powered_off());
+        assert_eq!(bench.off().0, NodeState::Merged);
+
+        let merging = |bench: &Bench| crate::integration::Merging::start(&bench.root);
+        let bench = while_integrating(merging, drop);
+        assert!(bench.powered_off());
+    }
+
+    #[test]
+    fn it_can_be_canceled_while_an_integration_holds_it() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = None;
+        let bench = while_integrating(integration_of, |held| {
+            cancel();
+            kept = Some(held);
+        });
+        assert!(!bench.powered_off());
+        assert_eq!(bench.off(), (NodeState::Skipped, Some(CANCELED.into())));
+    }
+
+    #[test]
+    fn an_endless_integration_keeps_the_machine_on() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = None;
+        let bench = while_integrating(integration_of, |held| kept = Some(held));
+        assert!(!bench.powered_off());
+        let (state, message) = bench.off();
+        assert_eq!(state, NodeState::Blocked);
+        assert!(message.unwrap().contains("toujours en cours"));
     }
 }

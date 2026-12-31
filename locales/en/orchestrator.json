@@ -257,7 +257,7 @@
       "merge": "When",
       "mergeWait": "Wait for the graph to merge",
       "mergeSkip": "Do not wait for the merge",
-      "help": "Without a time, the shutdown waits for the work in progress in IDEuh to finish (a graph that only waits for your decision does not hold it). At the time set, the running graphs are paused and resume afterwards; if their stop is not confirmed within 60 seconds, the computer stays on and the node says why. A 2-minute countdown is shown and can be cancelled. IDEuh must stay open."
+      "help": "Without a time, the shutdown waits for the work in progress in IDEuh to finish (a graph that only waits for your decision does not hold it). At the time set, the running graphs are paused and resume afterwards; if their stop is not confirmed, the computer stays on and the node says why. A conversation still working at the time set is interrupted (you can resume it). An integration or merge in progress is waited for first, 15 minutes at most. A 2-minute countdown is shown and can be cancelled. IDEuh must stay open."
     }
   },
   "empty": "Empty graph",
