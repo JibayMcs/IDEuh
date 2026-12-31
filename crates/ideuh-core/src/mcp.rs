@@ -26,8 +26,8 @@ use crate::assistants::AssistantId;
 use crate::error::{Error, Result, blocking};
 use crate::integration::RunInfo;
 use crate::orchestrator::{
-    GraphConfig, GraphNode, NodeEdit, NodeKind, NodeWarning, PlannedTask, load_graph, read_only_dirs,
-    read_only_warning, save_held, validate,
+    GraphConfig, GraphNode, NodeEdit, NodeWarning, PlannedTask, load_graph, read_only_dirs, read_only_warning,
+    save_held, validate,
 };
 use crate::orchestrator::{GraphStatus, NodeState, store};
 use crate::platform::Slash;
@@ -201,7 +201,7 @@ fn node_schema() -> Value {
             "id": { "type": "string", "description": "Identifiant court et stable (t1, t2…)." },
             "title": { "type": "string" },
             "goal": { "type": "string", "description": "Consigne complète et autonome pour l'agent (ou la question d'un nœud explore, le message d'un notify, l'action d'un human)." },
-            "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "test", "review", "explore", "notify", "shutdown"], "description": "agent par défaut. shutdown éteint la machine de l'utilisateur : seulement s'il l'a demandé." },
+            "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "test", "review", "security", "explore", "notify", "shutdown"], "description": "agent par défaut. shutdown éteint la machine de l'utilisateur : seulement s'il l'a demandé." },
             "repo": { "type": "string", "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval, notify et shutdown. paths et locks sont relatifs à ce dépôt." },
             "command": { "type": "string", "description": "Commande d'un nœud shell (ou d'un nœud test, à défaut de checks)." },
             "depends": { "type": "array", "items": { "type": "string" }, "description": "Identifiants des nœuds dont celui-ci a besoin." },
@@ -240,6 +240,7 @@ fn config_schema() -> Value {
             "plannerExecutor": { "type": "string", "enum": executors(), "description": "Assistant du Planner (replanification)." },
             "escalate": { "type": "boolean", "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier." },
             "verify": { "type": "string", "enum": ["final", "each"], "description": "Vérifications : final (nouveaux graphes) : chaque agent vérifie ce qu'il touche pendant son tour, IDEuh ne relance rien derrière lui ni à l'intégration, la suite complète va dans un nœud de vérification final ; each : IDEuh vérifie chaque nœud puis l'état intégré." },
+            "securityReview": { "type": "boolean", "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, avant la vérification finale. Faux par défaut." },
             "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." },
             "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé." }
         }
@@ -925,7 +926,7 @@ fn call_tool(core: &Core, call: &Call) -> Result<Value> {
             changed(core, root, id);
             let head = match created {
                 Some(n) => format!("Nœud de correction « {n} » créé ; le nœud se relancera après lui."),
-                None if target.kind == NodeKind::Review && target.review.is_some() => {
+                None if target.kind.is_review() && target.review.is_some() => {
                     let titles: Vec<&str> = request
                         .dismiss
                         .iter()
@@ -1485,6 +1486,7 @@ fn merged_config(root: &Path, current: &GraphConfig, patch: &Value) -> Result<Gr
                 "escalate",
                 "verify",
                 "readOnlyPaths",
+                "securityReview",
             ]
             .contains(&k.as_str())
             {

@@ -36,6 +36,7 @@ pub fn kind_icon(kind: NodeKind) -> IconName {
         NodeKind::Check => IconName::ListChecks,
         NodeKind::Test => IconName::FlaskConical,
         NodeKind::Review => IconName::ScanEye,
+        NodeKind::Security => IconName::ShieldCheck,
         NodeKind::Explore => IconName::Telescope,
         NodeKind::Notify => IconName::Bell,
         NodeKind::Shutdown => IconName::Power,

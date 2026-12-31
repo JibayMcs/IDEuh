@@ -1963,8 +1963,11 @@ fn verification_keys(root: &Path, id: i64, graph: &Graph, integration: bool) -> 
         .iter()
         .flat_map(|n| {
             let task = n.task_id.clone();
-            let gate = matches!(n.kind, NodeKind::Check | NodeKind::Test | NodeKind::Shell)
-                .then(|| crate::tasks::verify::node_gate_key(root, id, &n.id));
+            let gate = matches!(
+                n.kind,
+                NodeKind::Check | NodeKind::Test | NodeKind::Shell | NodeKind::Security
+            )
+            .then(|| crate::tasks::verify::node_gate_key(root, id, &n.id));
             task.into_iter().chain(gate)
         })
         .chain(integration.then(|| crate::tasks::verify::integration_key(root, id)))
@@ -3443,6 +3446,92 @@ mod tests {
             .filter(|e| matches!(e.scope(), crate::core::Scope::Project(r) if r == root))
             .map(|e| e.name())
             .collect()
+    }
+
+    /// Relecture de sécurité avec un faux `claude` : lancée dans un clone où `origin/HEAD` est la
+    /// base du run, supprimé ensuite, sans toucher aux références du dépôt ; un faux succès à
+    /// 0 tour et un autre assistant arrêtent le nœud.
+    #[cfg(unix)]
+    #[test]
+    fn security_review_runs_in_a_throwaway_clone() {
+        use std::os::unix::fs::PermissionsExt;
+        let report = r##"{"type":"result","subtype":"success","is_error":false,"num_turns":4,"result":"# Vuln 1: XSS: `gen.txt:1`\n\n* Severity: High\n* Description: x"}"##;
+        let fake =
+            r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"fatal: bad revision"}"#;
+        for (reply, executor) in [(report, None), (fake, None), (report, Some(AssistantId::CODEX))] {
+            let nodes = [
+                small_node("gen", NodeKind::Shell, Some("echo produit > gen.txt"), &[]),
+                small_node("secu", NodeKind::Security, None, &["gen"]),
+            ];
+            let (root, id, core, _) = project_with_core("secu", &nodes);
+            let base = root.parent().unwrap();
+            let seen = base.join("vu");
+            std::fs::write(base.join("reponse"), reply).unwrap();
+            let claude = base.join("claude");
+            std::fs::write(
+                &claude,
+                format!(
+                    "#!/bin/sh\n{{ pwd; git rev-parse origin/HEAD; git diff --name-only origin/HEAD...; }} > '{}'\ncat '{}'\n",
+                    seen.display(),
+                    base.join("reponse").display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut settings = Settings::default();
+            settings.claude.binary = claude.slash();
+            if let Some(executor) = executor {
+                open_db(&root)
+                    .unwrap()
+                    .execute(
+                        "UPDATE graph_nodes SET executor = ?1 WHERE graph_id = ?2 AND node_id = 'secu'",
+                        params![executor, id],
+                    )
+                    .unwrap();
+            }
+            // Référence que l'utilisateur a déjà : elle ne doit pas bouger.
+            let lc = crate::git_cli::LOCAL_TIMEOUT;
+            let git = |args: &[&str]| crate::git_cli::git(&root, args, lc).unwrap();
+            git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+            git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            let main = git(&["rev-parse", "main"]);
+
+            start(&core, &root, id, &settings).unwrap();
+            assert!(
+                wait_until(|| matches!(node_row(&root, id, "secu").0.as_str(), "merged" | "blocked" | "failed")),
+                "{:?}",
+                node_row(&root, id, "secu")
+            );
+            let (state, message) = node_row(&root, id, "secu");
+            assert_eq!(state, "blocked", "{message:?}");
+            let message = message.unwrap_or_default();
+            assert_eq!(
+                git(&["symbolic-ref", "refs/remotes/origin/HEAD"]).trim(),
+                "refs/remotes/origin/main"
+            );
+            assert_eq!(git(&["rev-parse", "origin/main", "main"]), format!("{main}{main}"));
+            let node = node_of(&load_graph(&open_db(&root).unwrap(), id).unwrap(), "secu").unwrap();
+            if executor.is_some() {
+                assert!(message.contains("demande Claude Code"), "{message}");
+                assert!(!seen.exists());
+            } else {
+                let seen = std::fs::read_to_string(&seen).unwrap();
+                let lines: Vec<&str> = seen.lines().collect();
+                let run = crate::integration::run_info(&root, "").unwrap().unwrap();
+                assert!(lines[0].contains("ideuh-security-"), "{seen}");
+                assert!(!Path::new(lines[0]).exists(), "clone supprimé");
+                assert_eq!(lines[1], run.base_sha);
+                assert_eq!(lines[2], "gen.txt");
+                if reply == report {
+                    assert!(message.starts_with("Relecture de sécurité : 1 point"), "{message}");
+                    assert_eq!(node.review.unwrap().findings[0].file, "gen.txt");
+                } else {
+                    assert!(message.contains("0 échange"), "{message}");
+                    assert!(node.review.is_none());
+                }
+            }
+            crate::test_util::remove_dir(base);
+        }
     }
 
     /// Un petit graphe, lancé comme le fait l'interface, va jusqu'au bout avec un contexte sans

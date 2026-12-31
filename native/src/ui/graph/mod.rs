@@ -897,6 +897,7 @@ pub(super) fn kind_key(kind: NodeKind) -> &'static str {
         NodeKind::Check => "check",
         NodeKind::Test => "test",
         NodeKind::Review => "review",
+        NodeKind::Security => "security",
         NodeKind::Explore => "explore",
         NodeKind::Notify => "notify",
         NodeKind::Shutdown => "shutdown",

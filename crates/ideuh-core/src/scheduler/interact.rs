@@ -81,7 +81,7 @@ pub(super) fn fix_prompt(graph: &Graph, node: &GraphNode, request: &FixRequest) 
     if !instruction.is_empty() {
         parts.push(format!("## Consigne de l'utilisateur\n{instruction}"));
     }
-    if parts.is_empty() || (selected.is_empty() && instruction.is_empty() && node.kind == NodeKind::Review) {
+    if parts.is_empty() || (selected.is_empty() && instruction.is_empty() && node.kind.is_review()) {
         return None;
     }
     Some(format!(
@@ -247,7 +247,7 @@ fn fix_held(root: &Path, id: i64, node: &str, request: &FixRequest, rungs: &[u32
         Some(prompt) => add_fix_node(&db, &graph, &n, &prompt, rungs).map(Some),
         // Tout est écarté d'une relecture : elle est validée, pas relancée (une relecture
         // complète pour rien).
-        None if !request.dismiss.is_empty() && n.kind == NodeKind::Review && n.review.is_some() => {
+        None if !request.dismiss.is_empty() && n.kind.is_review() && n.review.is_some() => {
             let review = n.review.as_ref().map(|r| r.findings.as_slice()).unwrap_or_default();
             let reasons: Vec<String> = request
                 .dismiss

@@ -13,6 +13,7 @@ use crate::orchestrator::{PlannedTask, Risk, VerifyMode};
 use crate::process::Cancel;
 
 const TITLE: &str = "Vérification finale";
+const SECURITY_TITLE: &str = "Relecture de sécurité";
 
 /// Sortie des gates mise dans la consigne d'une correction, au plus : la consigne est un argument
 /// de commande, que Linux limite à 128 Kio.
@@ -59,11 +60,11 @@ fn reach(from: &str, next: impl Fn(&str) -> Vec<String>) -> HashSet<String> {
     seen
 }
 
-/// Nœud final du dépôt : un `check` sans commandes propres, sans code après lui ; le plus en aval.
-fn find(nodes: &[GraphNode], repo: &str) -> Option<String> {
+/// Nœud de ce type du dépôt, sans commandes propres ni code après lui ; le plus en aval.
+fn find(nodes: &[GraphNode], repo: &str, kind: NodeKind) -> Option<String> {
     let last = |n: &&GraphNode| {
         let after = descendants(nodes, &n.id);
-        n.kind == NodeKind::Check
+        n.kind == kind
             && n.repo == repo
             && n.checks.is_empty()
             && !nodes.iter().any(|o| writes(o.kind) && after.contains(&o.id))
@@ -103,79 +104,154 @@ fn loose(nodes: &[GraphNode], id: &str, finals: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Met les nœuds de vérification finale à leur place (plan tenu par l'appelant) : ajoutés s'ils
-/// manquent, reliés à tous les nœuds sans suite, remis en attente si du travail reste à intégrer
-/// avant eux. Rend vrai si le plan a changé. Un nœud final en cours n'est pas touché : il est relu
-/// à sa sortie.
-pub(super) fn sync(db: &Connection, root: &Path, graph: &Graph) -> Result<bool> {
-    if graph.config.verify != VerifyMode::Final || !graph.nodes.iter().any(|n| n.kind == NodeKind::Agent) {
-        return Ok(false);
-    }
-    let active = active_nodes(root, graph.id);
-    let repos: BTreeSet<&str> = graph
+/// Dépôts où des nœuds produisent du code.
+fn code_repos(graph: &Graph) -> BTreeSet<&str> {
+    graph
         .nodes
         .iter()
         .filter(|n| writes(n.kind))
         .map(|n| n.repo.as_str())
+        .collect()
+}
+
+/// Met les relectures de sécurité demandées puis les vérifications finales à leur place. La
+/// sécurité d'abord : la vérification finale vient après elle, ses corrections sont testées.
+pub(super) fn sync(db: &Connection, root: &Path, graph: &Graph) -> Result<bool> {
+    let secured = sync_security(db, root, graph)?;
+    let reloaded = secured.then(|| load_graph(db, graph.id)).transpose()?;
+    Ok(sync_final(db, root, reloaded.as_ref().unwrap_or(graph))? || secured)
+}
+
+/// Une relecture de sécurité par dépôt (`securityReview`) : ajoutée si elle manque, après les
+/// derniers nœuds de code, et relancée quand du code arrive avant elle.
+fn sync_security(db: &Connection, root: &Path, graph: &Graph) -> Result<bool> {
+    if !graph.config.security_review || !graph.nodes.iter().any(|n| writes(n.kind)) {
+        return Ok(false);
+    }
+    let active = active_nodes(root, graph.id);
+    atomic(db, |db| {
+        let mut nodes = graph.nodes.clone();
+        let mut changed = false;
+        for repo in code_repos(graph) {
+            let id = match find(&nodes, repo, NodeKind::Security) {
+                Some(id) => id,
+                None => {
+                    insert(db, graph.id, &nodes, repo, NodeKind::Security)?;
+                    nodes = load_graph(db, graph.id)?.nodes;
+                    changed = true;
+                    find(&nodes, repo, NodeKind::Security)
+                        .ok_or_else(|| Error::msg("nœud de relecture de sécurité introuvable"))?
+                }
+            };
+            let after = descendants(&nodes, &id);
+            let before = ancestors(&nodes, &id);
+            let code: HashSet<&str> = nodes
+                .iter()
+                .filter(|n| writes(n.kind) && n.repo == repo)
+                .map(|n| n.id.as_str())
+                .collect();
+            // Dans l'ordre du plan.
+            let missing: Vec<String> = nodes
+                .iter()
+                .map(|n| n.id.as_str())
+                .filter(|n| code.contains(n) && !after.contains(*n) && !before.contains(*n))
+                .filter(|n| !descendants(&nodes, n).iter().any(|d| code.contains(d.as_str())))
+                .map(str::to_string)
+                .collect();
+            changed |= place(db, graph.id, &mut nodes, &id, missing, &active)?;
+        }
+        Ok(changed)
+    })
+}
+
+/// Ajoute les dépendances `missing` au nœud `id`, et le remet en attente s'il doit repasser. Un
+/// nœud en cours ou ignoré par l'utilisateur n'est pas touché.
+fn place(
+    db: &Connection,
+    graph: i64,
+    nodes: &mut [GraphNode],
+    id: &str,
+    missing: Vec<String>,
+    active: &HashSet<String>,
+) -> Result<bool> {
+    let done: HashSet<String> = nodes
+        .iter()
+        .filter(|n| n.state.is_done())
+        .map(|n| n.id.clone())
         .collect();
+    let Some(node) = nodes.iter_mut().find(|n| n.id == id) else {
+        return Ok(false);
+    };
+    // Ignoré : l'utilisateur s'en passe (la fusion du run, elle, exige toujours ses gates).
+    if active.contains(id) || node.state == NodeState::Skipped {
+        return Ok(false);
+    }
+    let mut changed = false;
+    if !missing.is_empty() {
+        node.task.depends.extend(missing.iter().cloned());
+        db.execute(
+            "UPDATE graph_nodes SET spec = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+            params![serde_json::to_string(&node.task)?, graph, id],
+        )
+        .map_err(sql)?;
+        changed = true;
+    }
+    let waits = node.task.depends.iter().any(|d| !done.contains(d));
+    let again = match node.state {
+        NodeState::Ready => waits,
+        NodeState::Merged => waits || !missing.is_empty(),
+        _ => false,
+    };
+    if again {
+        set_state(db, graph, id, NodeState::Pending, None)?;
+        node.state = NodeState::Pending;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// Met les nœuds de vérification finale à leur place (plan tenu par l'appelant) : ajoutés s'ils
+/// manquent, reliés à tous les nœuds sans suite, remis en attente si du travail reste à intégrer
+/// avant eux. Rend vrai si le plan a changé. Un nœud final en cours n'est pas touché : il est relu
+/// à sa sortie.
+fn sync_final(db: &Connection, root: &Path, graph: &Graph) -> Result<bool> {
+    if graph.config.verify != VerifyMode::Final || !graph.nodes.iter().any(|n| n.kind == NodeKind::Agent) {
+        return Ok(false);
+    }
+    let active = active_nodes(root, graph.id);
     atomic(db, |db| {
         let mut nodes = graph.nodes.clone();
         let mut finals = Vec::new();
-        for repo in repos {
-            finals.push(match find(&nodes, repo) {
+        for repo in code_repos(graph) {
+            finals.push(match find(&nodes, repo, NodeKind::Check) {
                 Some(id) => id,
                 None => {
-                    insert(db, graph.id, &nodes, repo)?;
+                    insert(db, graph.id, &nodes, repo, NodeKind::Check)?;
                     nodes = load_graph(db, graph.id)?.nodes;
-                    find(&nodes, repo).ok_or_else(|| Error::msg("nœud de vérification finale introuvable"))?
+                    find(&nodes, repo, NodeKind::Check)
+                        .ok_or_else(|| Error::msg("nœud de vérification finale introuvable"))?
                 }
             });
         }
         let mut changed = nodes.len() != graph.nodes.len();
         for id in &finals {
             let missing = loose(&nodes, id, &finals);
-            let done: HashSet<String> = nodes
-                .iter()
-                .filter(|n| n.state.is_done())
-                .map(|n| n.id.clone())
-                .collect();
-            let Some(node) = nodes.iter_mut().find(|n| &n.id == id) else {
-                continue;
-            };
-            // Ignoré : l'utilisateur s'en passe (la fusion du run, elle, exige toujours ses gates).
-            if active.contains(id) || node.state == NodeState::Skipped {
-                continue;
-            }
-            if !missing.is_empty() {
-                node.task.depends.extend(missing.iter().cloned());
-                db.execute(
-                    "UPDATE graph_nodes SET spec = ?1 WHERE graph_id = ?2 AND node_id = ?3",
-                    params![serde_json::to_string(&node.task)?, graph.id, id],
-                )
-                .map_err(sql)?;
-                changed = true;
-            }
-            let waits = node.task.depends.iter().any(|d| !done.contains(d));
-            let again = match node.state {
-                NodeState::Ready => waits,
-                NodeState::Merged => waits || !missing.is_empty(),
-                _ => false,
-            };
-            if again {
-                set_state(db, graph.id, id, NodeState::Pending, None)?;
-                node.state = NodeState::Pending;
-                changed = true;
-            }
+            changed |= place(db, graph.id, &mut nodes, id, missing, &active)?;
         }
         Ok(changed)
     })
 }
 
-/// Ajoute au graphe le nœud de vérification finale du dépôt, sans dépendance pour l'instant.
-fn insert(db: &Connection, graph: i64, nodes: &[GraphNode], repo: &str) -> Result<()> {
+/// Ajoute au graphe la vérification finale ou la relecture de sécurité du dépôt, sans dépendance
+/// pour l'instant.
+fn insert(db: &Connection, graph: i64, nodes: &[GraphNode], repo: &str, kind: NodeKind) -> Result<()> {
+    let (name, title, added) = match kind {
+        NodeKind::Security => ("relecture-securite", SECURITY_TITLE, "relecture de sécurité ajoutée"),
+        _ => ("verification-finale", TITLE, "vérification finale ajoutée"),
+    };
     let base = match repo {
-        "" => "verification-finale".to_string(),
-        repo => format!("verification-finale-{}", repo.replace(['/', '\\'], "-")),
+        "" => name.to_string(),
+        repo => format!("{name}-{}", repo.replace(['/', '\\'], "-")),
     };
     let id = (1..)
         .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
@@ -183,9 +259,9 @@ fn insert(db: &Connection, graph: i64, nodes: &[GraphNode], repo: &str) -> Resul
         .unwrap();
     let task = PlannedTask {
         id: id.clone(),
-        title: TITLE.into(),
+        title: title.into(),
         goal: String::new(),
-        kind: NodeKind::Check,
+        kind,
         repo: repo.to_string(),
         climb: None,
         effort: None,
@@ -218,7 +294,7 @@ fn insert(db: &Connection, graph: i64, nodes: &[GraphNode], repo: &str) -> Resul
         ],
     )
     .map_err(sql)?;
-    log_event(db, graph, Some(&id), "added", "vérification finale ajoutée")
+    log_event(db, graph, Some(&id), "added", added)
 }
 
 /// Une correction automatique peut-elle encore partir pour ce nœud ? Au plus autant que de paliers
@@ -460,6 +536,52 @@ mod tests {
         plan.state(FINAL, NodeState::Skipped);
         plan.add("d", NodeKind::Agent, &[], "");
         assert!(!plan.sync());
+    }
+
+    #[test]
+    fn a_security_review_sits_between_the_code_and_the_final_check() {
+        let plan = Plan::new(
+            "final",
+            &[
+                ("a", NodeKind::Agent, &[], ""),
+                ("b", NodeKind::Agent, &["a"], ""),
+                ("c", NodeKind::Shell, &[], ""),
+                ("relecture", NodeKind::Review, &["b", "c"], ""),
+            ],
+        );
+        open_db(&plan.root)
+            .unwrap()
+            .execute(
+                "UPDATE graphs SET config = ?1",
+                [r#"{"verify":"final","securityReview":true}"#],
+            )
+            .unwrap();
+        assert!(plan.sync());
+        let security = plan.node("relecture-securite");
+        assert_eq!(
+            (security.title.as_str(), security.kind),
+            (SECURITY_TITLE, NodeKind::Security)
+        );
+        // Derniers nœuds de code, en parallèle de la relecture.
+        assert_eq!(security.depends, ["b", "c"]);
+        assert_eq!(plan.node(FINAL).depends, ["relecture", "relecture-securite"]);
+
+        // Correction demandée par la sécurité : elle repasse, et la vérification finale après elle.
+        for n in ["a", "b", "c", "relecture", "relecture-securite", FINAL] {
+            plan.state(n, NodeState::Merged);
+        }
+        plan.state("relecture-securite", NodeState::Blocked);
+        let graph = plan.graph();
+        let security = node_of(&graph, "relecture-securite").unwrap();
+        add_fix_node(&open_db(&plan.root).unwrap(), &graph, &security, "corrige", &[0]).unwrap();
+        assert!(plan.sync());
+        assert_eq!(
+            plan.node("relecture-securite").depends,
+            ["b", "c", "relecture-securite-correction-1"]
+        );
+        assert_eq!(plan.node(FINAL).state, NodeState::Pending);
+        assert!(descendants(&plan.graph().nodes, "relecture-securite-correction-1").contains(FINAL));
+        assert_eq!(plan.graph().nodes.len(), 7);
     }
 
     #[test]

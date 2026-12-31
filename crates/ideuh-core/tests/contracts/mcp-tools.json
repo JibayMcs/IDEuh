@@ -99,6 +99,7 @@
                     "check",
                     "test",
                     "review",
+                    "security",
                     "explore",
                     "notify",
                     "shutdown"
@@ -278,6 +279,10 @@
                 ],
                 "description": "Vérifications : final (nouveaux graphes) : chaque agent vérifie ce qu'il touche pendant son tour, IDEuh ne relance rien derrière lui ni à l'intégration, la suite complète va dans un nœud de vérification final ; each : IDEuh vérifie chaque nœud puis l'état intégré."
               },
+              "securityReview": {
+                "type": "boolean",
+                "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, avant la vérification finale. Faux par défaut."
+              },
               "pauseAt": {
                 "type": "integer",
                 "minimum": 0,
@@ -342,6 +347,7 @@
                     "check",
                     "test",
                     "review",
+                    "security",
                     "explore",
                     "notify",
                     "shutdown"
@@ -553,6 +559,10 @@
                   "each"
                 ],
                 "description": "Vérifications : final (nouveaux graphes) : chaque agent vérifie ce qu'il touche pendant son tour, IDEuh ne relance rien derrière lui ni à l'intégration, la suite complète va dans un nœud de vérification final ; each : IDEuh vérifie chaque nœud puis l'état intégré."
+              },
+              "securityReview": {
+                "type": "boolean",
+                "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, avant la vérification finale. Faux par défaut."
               },
               "pauseAt": {
                 "type": "integer",
