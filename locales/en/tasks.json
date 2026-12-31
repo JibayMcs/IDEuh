@@ -66,7 +66,8 @@
     "title": "Merge task",
     "confirm": "Merge \"{title}\" ({branch}) into {target}?\n\nThe task's uncommitted work is committed to its branch first.",
     "confirmWorking": "Claude is still working on \"{title}\". Merge {branch} into {target} anyway?\n\nThe task's uncommitted work is committed to its branch first.",
-    "done": "Task merged: {summary}"
+    "done": "Task merged: {summary}",
+    "unverified": "This task has no passed, up-to-date verification: the merge goes ahead without the project's gates having run on this work."
   },
   "remove": {
     "title": "Delete task",

@@ -524,6 +524,12 @@ fn process_item(
 
     let run_wt = run_worktree(root, &run.repo, run.number);
     let before = git(&run_wt, &["rev-parse", "HEAD"], LOCAL_TIMEOUT)?.trim().to_string();
+    // Notée avant la fusion : une fermeture pendant la fusion ramène le run à cette tête.
+    db.execute(
+        "UPDATE run_items SET base = ?1 WHERE run_id = ?2 AND task_id = ?3",
+        params![before, run.id, task_id],
+    )
+    .map_err(sql)?;
     let msg = format!("Tâche : {}", task.title);
     let live = crate::tasks::live_log(root, &format!("task-{task_id}"));
     gates::live_phase(Some(&live), &format!("integrate:{}", run.branch));
@@ -882,6 +888,27 @@ fn merged_outside(workdir: &Path, run: &RunRow) -> bool {
     check().unwrap_or(false)
 }
 
+/// Tête du run d'avant la fusion interrompue. `base` : celle notée avant la fusion. Sans elle (run
+/// ouvert par une version qui ne la notait pas), le premier parent de HEAD si HEAD est la fusion de
+/// la tâche (`task_branch`) ; sinon HEAD lui-même, la fusion n'ayant pas été validée.
+fn pre_merge_head(worktree: &Path, base: Option<&str>, task_branch: Option<&str>) -> String {
+    if let Some(base) = base {
+        return base.to_string();
+    }
+    let rev = |spec: &str| {
+        git(worktree, &["rev-parse", "--verify", "-q", spec], LOCAL_TIMEOUT)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let head = rev("HEAD").unwrap_or_default();
+    let merged = match (task_branch, rev("HEAD^2")) {
+        (Some(branch), Some(second)) => rev(branch).as_deref() == Some(second.as_str()),
+        _ => false,
+    };
+    if merged { rev("HEAD^1").unwrap_or(head) } else { head }
+}
+
 /// Run ouvert du dépôt `repo`.
 pub fn run_info(root: &Path, repo: &str) -> Result<Option<RunInfo>> {
     if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
@@ -916,29 +943,23 @@ pub fn run_info(root: &Path, repo: &str) -> Result<Option<RunInfo>> {
     let worktree = run_worktree(root, repo, run.number);
     // Traitement interrompu (IDEuh fermé en pleine fusion) : état intégré restauré.
     if owner && !processing {
-        let stale: i64 = db
+        // Une seule intégration à la fois : la première tâche en vol est celle de la fusion.
+        let stale: Option<(String, Option<String>)> = db
             .query_row(
-                "SELECT COUNT(*) FROM run_items WHERE run_id = ?1 AND status IN ('merging', 'verifying')",
+                "SELECT task_id, base FROM run_items WHERE run_id = ?1 AND status IN ('merging', 'verifying')
+                 ORDER BY position LIMIT 1",
                 [run.id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
+            .optional()
             .map_err(sql)?;
-        if stale > 0 && worktree.is_dir() {
-            let last: Option<String> = db
-                .query_row(
-                    "SELECT sha FROM run_items WHERE run_id = ?1 AND status = 'integrated' ORDER BY updated_at DESC LIMIT 1",
-                    [run.id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(sql)?
-                .flatten();
+        if let Some((task_id, base)) = stale.filter(|_| worktree.is_dir()) {
+            let branch = find(&db, &task_id)
+                .ok()
+                .map(|row| info(&db, root, (&workdir, &sub), &row).branch);
             let _ = git(&worktree, &["merge", "--abort"], LOCAL_TIMEOUT);
-            let _ = git(
-                &worktree,
-                &["reset", "--hard", last.as_deref().unwrap_or(&run.base_sha)],
-                LOCAL_TIMEOUT,
-            );
+            let head = pre_merge_head(&worktree, base.as_deref(), branch.as_deref());
+            let _ = git(&worktree, &["reset", "--hard", &head], LOCAL_TIMEOUT);
             db.execute(
                 "UPDATE run_items SET status = 'failed', message = 'interrompu (IDEuh fermé pendant l''intégration)' WHERE run_id = ?1 AND status IN ('merging', 'verifying')",
                 [run.id],
@@ -2523,6 +2544,113 @@ mod tests {
         for t in crate::tasks::list(&root).unwrap() {
             crate::tasks::remove(&root, &t.id, true).unwrap();
         }
+        crate::test_util::remove_dir(root);
+    }
+
+    fn quiet() -> Settings {
+        let mut settings = Settings::default();
+        settings.tasks.review = ReviewMode::Off;
+        settings
+    }
+
+    fn head(wt: &Path) -> String {
+        git(wt, &["rev-parse", "HEAD"], LOCAL_TIMEOUT)
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// Sha de l'élément `id` du run, une fois fusionné.
+    fn sha_of(root: &Path, id: &str) -> String {
+        let info = run_info(root, "").unwrap().unwrap();
+        info.items.into_iter().find(|i| i.task_id == id).unwrap().sha.unwrap()
+    }
+
+    /// IDEuh fermé en pleine fusion : la tâche redevient « merging », sa fusion reste dans le run.
+    fn interrupted(root: &Path, id: &str) {
+        open_db(root)
+            .unwrap()
+            .execute("UPDATE run_items SET status = 'merging' WHERE task_id = ?1", [id])
+            .unwrap();
+    }
+
+    /// Trois tâches intégrées dans la même seconde : la reprise revient à la tête notée avant la
+    /// fusion interrompue, pas à la plus récente par date.
+    #[test]
+    fn interrupted_merge_returns_to_the_head_noted_before_it() {
+        let root = repo();
+        let settings = quiet();
+        let first = task(&root, "Modifier a", "a.txt", "UN\n2\n3\n");
+        let second = task(&root, "Ajouter b", "b.txt", "B\n");
+        let third = task(&root, "Ajouter c", "c.txt", "C\n");
+        for t in [&first, &second, &third] {
+            enqueue(&root, &t.id).unwrap();
+        }
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        open_db(&root)
+            .unwrap()
+            .execute("UPDATE run_items SET updated_at = 7", [])
+            .unwrap();
+        let expected = sha_of(&root, &second.id);
+        interrupted(&root, &third.id);
+        let wt = PathBuf::from(run_info(&root, "").unwrap().unwrap().worktree);
+        assert_eq!(head(&wt), expected);
+        assert_eq!(status(&root, &first.id), ItemStatus::Integrated);
+        assert_eq!(status(&root, &second.id), ItemStatus::Integrated);
+        assert_eq!(status(&root, &third.id), ItemStatus::Failed);
+        assert!(wt.join("b.txt").exists() && !wt.join("c.txt").exists());
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Commit d'un nœud `shell` fait dans le run, sans ligne dans `run_items` : la reprise le garde.
+    #[test]
+    fn interrupted_merge_keeps_a_shell_commit_of_the_run() {
+        let root = repo();
+        let settings = quiet();
+        let first = task(&root, "Modifier a", "a.txt", "UN\n2\n3\n");
+        enqueue(&root, &first.id).unwrap();
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        let wt = PathBuf::from(run_info(&root, "").unwrap().unwrap().worktree);
+        std::fs::write(wt.join("shell.txt"), "shell\n").unwrap();
+        git(&wt, &["add", "-A"], LOCAL_TIMEOUT).unwrap();
+        git(&wt, &["commit", "-qm", "Nœud shell"], LOCAL_TIMEOUT).unwrap();
+        let shell = head(&wt);
+        let second = task(&root, "Ajouter b", "b.txt", "B\n");
+        enqueue(&root, &second.id).unwrap();
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        assert_eq!(status(&root, &second.id), ItemStatus::Integrated);
+        interrupted(&root, &second.id);
+        // La reprise a lieu à la lecture du run.
+        assert_eq!(status(&root, &second.id), ItemStatus::Failed);
+        assert_eq!(head(&wt), shell);
+        assert!(wt.join("shell.txt").exists() && !wt.join("b.txt").exists());
+        assert_eq!(status(&root, &second.id), ItemStatus::Failed);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Run ouvert par une version qui ne notait pas la tête : la fusion interrompue est défaite, son
+    /// premier parent redevient la tête.
+    #[test]
+    fn a_run_from_an_older_version_resumes_before_the_interrupted_merge() {
+        let root = repo();
+        let settings = quiet();
+        let first = task(&root, "Modifier a", "a.txt", "UN\n2\n3\n");
+        let second = task(&root, "Ajouter b", "b.txt", "B\n");
+        for t in [&first, &second] {
+            enqueue(&root, &t.id).unwrap();
+        }
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        let expected = sha_of(&root, &first.id);
+        open_db(&root)
+            .unwrap()
+            .execute("UPDATE run_items SET base = NULL", [])
+            .unwrap();
+        interrupted(&root, &second.id);
+        let wt = PathBuf::from(run_info(&root, "").unwrap().unwrap().worktree);
+        assert_eq!(head(&wt), expected);
+        assert_eq!(status(&root, &first.id), ItemStatus::Integrated);
+        assert_eq!(status(&root, &second.id), ItemStatus::Failed);
+        assert!(!wt.join("b.txt").exists());
         crate::test_util::remove_dir(root);
     }
 }

@@ -1,4 +1,4 @@
--- Schéma de .ideuh/ideuh.db, user_version = 14
+-- Schéma de .ideuh/ideuh.db, user_version = 15
 
 CREATE INDEX graph_events_graph ON graph_events (graph_id, id);
 
@@ -90,7 +90,7 @@ CREATE TABLE run_items (
          message TEXT,
          results TEXT,
          sha TEXT,
-         updated_at INTEGER NOT NULL,
+         updated_at INTEGER NOT NULL, base TEXT,
          PRIMARY KEY (run_id, task_id)
      );
 

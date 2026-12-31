@@ -288,7 +288,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 14] = [
+const MIGRATIONS: [&str; 15] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -447,6 +447,9 @@ const MIGRATIONS: [&str; 14] = [
          at INTEGER NOT NULL,
          PRIMARY KEY (run_id, tree)
      );",
+    // Tête du run juste avant la fusion de chaque tâche (integration.rs) : la reprise après une
+    // fermeture en pleine fusion y revient.
+    "ALTER TABLE run_items ADD COLUMN base TEXT;",
 ];
 
 /// Nombre de sauvegardes d'avant migration conservées à côté de la base.
