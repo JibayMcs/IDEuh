@@ -257,7 +257,7 @@
       "merge": "Quand",
       "mergeWait": "Attendre la fusion du graphe",
       "mergeSkip": "Ne pas attendre la fusion",
-      "help": "Sans heure, l'extinction attend la fin du travail en cours dans IDEuh. À l'heure dite, les graphes en cours sont mis en pause et reprendront ensuite. Un compte à rebours de 2 minutes s'affiche, annulable. IDEuh doit rester ouvert."
+      "help": "Sans heure, l'extinction attend la fin du travail en cours dans IDEuh (un graphe qui attend seulement votre décision ne la retient pas). À l'heure dite, les graphes en cours sont mis en pause et reprendront ensuite ; si leur arrêt n'est pas confirmé sous 60 secondes, la machine reste allumée et le nœud le dit. Un compte à rebours de 2 minutes s'affiche, annulable. IDEuh doit rester ouvert."
     }
   },
   "empty": "Graphe vide",

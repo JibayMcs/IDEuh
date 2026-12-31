@@ -70,9 +70,12 @@ pub trait Host: Views {
         crate::open::open_path(path)
     }
 
-    /// Fichiers modifiés et pas enregistrés. Bloquant : hors du fil principal.
+    /// Fichiers modifiés et pas enregistrés. Bloquant : hors du fil principal. Par défaut, une
+    /// erreur : un hôte qui ne sait pas répondre ne laisse pas éteindre la machine.
     fn unsaved_files(&self) -> Result<Vec<PathBuf>> {
-        Ok(Vec::new())
+        Err(crate::error::Error::msg(
+            "fichiers non enregistrés non vérifiables : la machine reste allumée",
+        ))
     }
 
     /// Éteint la machine.

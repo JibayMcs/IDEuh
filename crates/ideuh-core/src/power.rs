@@ -9,14 +9,17 @@
 //! - un compte à rebours ([`DELAY`]) s'affiche d'abord, et s'annule ;
 //! - des fichiers non enregistrés l'empêchent.
 //!
-//! Sans heure, elle attend aussi que le reste du travail d'IDEuh soit fini. Avec une heure, elle a
+//! Sans heure, elle attend aussi que le reste du travail d'IDEuh soit fini. Un graphe qui n'attend
+//! que l'utilisateur (validation, décision) ne la retient pas : c'est voulu. Avec une heure, elle a
 //! lieu à l'heure dite : les graphes en cours sont mis en pause et reprendront où ils en étaient.
+//! Chaque arrêt doit être confirmé (au plus [`UNCONFIRMED_WAIT`]) avant l'extinction ; sinon la
+//! machine reste allumée et le nœud dit pourquoi.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -36,6 +39,12 @@ pub const DELAY: Duration = Duration::from_secs(120);
 const EVERY: Duration = Duration::from_secs(5);
 /// Au-delà de ce retard, une heure passée entre deux lectures l'a été pendant une veille.
 const LATE: TimeDelta = TimeDelta::minutes(5);
+/// Attente, au plus, de la confirmation d'un arrêt (graphes mis en pause) avant d'éteindre.
+const UNCONFIRMED_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(60)
+};
 /// Programme lancé à la place de l'extinction (essais).
 const PROGRAM_ENV: &str = "IDEUH_POWEROFF_BIN";
 
@@ -287,19 +296,24 @@ fn examine(
     }))
 }
 
-/// L'extinction attend toujours : ni ignorée par l'utilisateur, ni dans un graphe annulé.
-fn still_wanted(key: &Key) -> bool {
+/// L'extinction est toujours due à `now` : ni ignorée par l'utilisateur, ni dans un graphe annulé,
+/// ni repoussée (heure, lien ajouté, fusion retirée).
+fn still_wanted(key: &Key, now: NaiveDateTime) -> bool {
     let (root, graph, node) = key;
     let graph = open_db(root).and_then(|db| load_graph(&db, *graph));
     // Base occupée : le doute ne retient pas le compte à rebours, relu à la seconde suivante.
     graph.is_ok_and(|graph| {
         let live = !matches!(graph.status, GraphStatus::Cancelled | GraphStatus::Deleted);
-        live && graph.nodes.iter().any(|n| n.id == *node && waits(n))
+        live && graph
+            .nodes
+            .iter()
+            .any(|n| n.id == *node && waits(n) && is_due(&graph, n, now))
     })
 }
 
 /// Compte à rebours, puis extinction. `tick` : durée d'une seconde (les tests la raccourcissent).
-fn count_down(core: &Core, due: &Due, tick: Duration) -> Result<()> {
+/// `clock` : l'heure, relue à chaque seconde.
+fn count_down(core: &Core, due: &Due, tick: Duration, clock: impl Fn() -> NaiveDateTime) -> Result<()> {
     CANCEL.store(false, Ordering::SeqCst);
     let announce = |countdown| core.emit(CoreEvent::PowerOff(countdown));
     announce(Some(Countdown {
@@ -320,8 +334,10 @@ fn count_down(core: &Core, due: &Due, tick: Duration) -> Result<()> {
             announce(None);
             return set(core, &due.key, NodeState::Skipped, CANCELED);
         }
-        // Du travail a repris : l'extinction sans heure l'attend, et sera annoncée de nouveau.
-        if !still_wanted(&due.key) || (!due.timed && busy(core).is_some()) {
+        // Plus due (heure repoussée, lien ajouté, fusion retirée) : abandonnée, sans rien écrire
+        // dans le nœud. Du travail a repris : l'extinction sans heure l'attend, et sera annoncée
+        // de nouveau.
+        if !still_wanted(&due.key, clock()) || (!due.timed && busy(core).is_some()) {
             announce(None);
             return Ok(());
         }
@@ -335,6 +351,8 @@ fn count_down(core: &Core, due: &Due, tick: Duration) -> Result<()> {
     Ok(())
 }
 
+/// Met en pause les graphes en cours, attend la confirmation de chaque arrêt, puis éteint. Un
+/// arrêt non confirmé (ou une erreur de pause) garde la machine allumée.
 fn turn_off(core: &Core, due: &Due) -> Result<()> {
     let unsaved = core.host.unsaved_files()?;
     if !unsaved.is_empty() {
@@ -344,16 +362,39 @@ fn turn_off(core: &Core, due: &Due) -> Result<()> {
             files.join(", ")
         )));
     }
-    // Écrit avant : le graphe ne redemandera pas l'extinction au prochain démarrage.
-    let at = Local::now().format("%H:%M");
-    set(core, &due.key, NodeState::Merged, &format!("Machine éteinte à {at}."))?;
+    let deadline = Instant::now() + UNCONFIRMED_WAIT;
+    let mut unconfirmed = Vec::new();
     for root in crate::scheduler::active_roots() {
         for (id, title) in crate::scheduler::running_graph_list(&root) {
-            if let Err(e) = crate::scheduler::pause(&root, id) {
-                eprintln!("[ideuh] pause avant extinction ({title}) : {e}");
+            let stopped = match crate::scheduler::pause(&root, id) {
+                Ok(stopped) => stopped,
+                Err(e) => {
+                    eprintln!("[ideuh] pause avant extinction ({title}) : {e}");
+                    false
+                }
+            };
+            if !stopped && !crate::scheduler::wait_stopped(&root, id, deadline) {
+                unconfirmed.push(title);
             }
         }
     }
+    // Le graphe de l'extinction n'est pas remis en pause (il peut être terminé), mais une de ses
+    // vérifications peut tourner encore après une pause non confirmée antérieure.
+    let (root, graph, _) = &due.key;
+    if !crate::scheduler::wait_stopped(root, *graph, deadline) && !unconfirmed.contains(&due.title) {
+        unconfirmed.push(due.title.clone());
+    }
+    if !unconfirmed.is_empty() {
+        return Err(Error::msg(format!(
+            "Extinction refusée : l'arrêt du travail n'est pas confirmé dans le graphe « {} ». \
+             La machine reste allumée ; les graphes sont en pause et reprendront à la main.",
+            unconfirmed.join(" », « ")
+        )));
+    }
+    // Écrit juste avant l'ordre, une fois tous les arrêts confirmés : le graphe ne redemandera
+    // pas l'extinction au prochain démarrage.
+    let at = Local::now().format("%H:%M");
+    set(core, &due.key, NodeState::Merged, &format!("Machine éteinte à {at}."))?;
     core.host.power_off()
 }
 
@@ -396,7 +437,7 @@ pub fn watch(core: Core) {
             std::thread::sleep(EVERY);
             let now = Local::now().naive_local();
             if let Some(due) = scan(&core, since, now)
-                && let Err(e) = count_down(&core, &due, Duration::from_secs(1))
+                && let Err(e) = count_down(&core, &due, Duration::from_secs(1), || Local::now().naive_local())
             {
                 eprintln!("[ideuh] extinction ({}) : {e}", due.title);
             }
@@ -542,7 +583,7 @@ mod tests {
             assert!(bench.off().1.unwrap().contains("Attend la fin"));
         }
         let due = bench.scan("2026-12-31T20:02").unwrap();
-        count_down(&bench.core, &due, Duration::ZERO).unwrap();
+        count_down(&bench.core, &due, Duration::ZERO, || at("2026-12-31T20:02")).unwrap();
         assert!(bench.powered_off());
         assert_eq!(bench.off().0, NodeState::Merged);
         assert!(bench.scan("2026-12-31T20:03").is_none(), "une seule fois");
@@ -611,7 +652,7 @@ mod tests {
                 cancel();
             }
         });
-        count_down(&bench.core, &due, Duration::from_millis(20)).unwrap();
+        count_down(&bench.core, &due, Duration::from_millis(20), || at("2026-12-31T02:00")).unwrap();
         canceling.join().unwrap();
         assert!(!bench.powered_off());
         assert_eq!(bench.off(), (NodeState::Skipped, Some(CANCELED.into())));
@@ -620,10 +661,45 @@ mod tests {
         bench.scan("2026-12-31T01:00");
         let due = bench.scan("2026-12-31T02:00").unwrap();
         bench.host.set_unsaved(vec!["brouillon.md".into()]);
-        count_down(&bench.core, &due, Duration::ZERO).unwrap();
+        count_down(&bench.core, &due, Duration::ZERO, || at("2026-12-31T02:00")).unwrap();
         assert!(!bench.powered_off());
         let (state, message) = bench.off();
         assert_eq!(state, NodeState::Blocked);
         assert!(message.unwrap().contains("brouillon.md"));
+    }
+
+    #[test]
+    fn a_node_no_longer_due_during_the_countdown_is_not_turned_off() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let bench = Bench::new(timed("2026-12-31T02:00"), &[]);
+        bench.scan("2026-12-31T01:00");
+        let due = bench.scan("2026-12-31T02:00").unwrap();
+        // L'heure est repoussée pendant le compte à rebours.
+        bench.sql(
+            "UPDATE graph_nodes SET spec = json_set(spec, '$.powerOff.at', '2026-12-31T23:00') WHERE node_id = 'off'",
+        );
+        let before = bench.off();
+        count_down(&bench.core, &due, Duration::ZERO, || at("2026-12-31T02:00")).unwrap();
+        assert!(!bench.powered_off(), "repoussée : la machine reste allumée");
+        assert_eq!(bench.off(), before, "le nœud n'est pas changé");
+    }
+
+    #[test]
+    fn an_unconfirmed_stop_keeps_the_machine_on() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let bench = Bench::new(timed("2026-12-31T02:00"), &[]);
+        // Le nœud « a » devient une vérification dont la sortie ne vient pas : l'arrêt n'est pas
+        // confirmé.
+        bench.sql("UPDATE graph_nodes SET spec = json_set(spec, '$.kind', 'check') WHERE node_id = 'a'");
+        let key = crate::tasks::verify::node_gate_key(&bench.root, bench.id, "a");
+        let running = crate::tasks::verify::Registration::with(&key, crate::process::Cancel::new());
+        bench.scan("2026-12-31T01:00");
+        let due = bench.scan("2026-12-31T02:00").unwrap();
+        count_down(&bench.core, &due, Duration::ZERO, || at("2026-12-31T02:00")).unwrap();
+        drop(running);
+        assert!(!bench.powered_off(), "arrêt non confirmé : pas d'extinction");
+        let (state, message) = bench.off();
+        assert_eq!(state, NodeState::Blocked);
+        assert!(message.unwrap().contains("n'est pas confirmé"));
     }
 }
