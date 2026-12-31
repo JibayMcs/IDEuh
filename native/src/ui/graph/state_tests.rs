@@ -925,3 +925,137 @@ fn a_link_is_drawn_backwards_from_the_entry() {
     assert_eq!(board.release(to), Ok(Some(Change::Structure)));
     assert!(waits_for(&board, "d").is_empty());
 }
+
+/// a -> b -> c, d seul, et une extinction après la fusion.
+fn with_shutdown() -> Board {
+    let mut board = board();
+    board.set_editing(true);
+    board.add(NodeKind::Shutdown, "Extinction", "").unwrap();
+    board.fit();
+    board
+}
+
+fn after_merge(board: &Board) -> bool {
+    board.node("n1").unwrap().power_off.after_merge
+}
+
+fn drawn(board: &Board, from: &str, to: &str) -> bool {
+    board.links().iter().any(|l| l.from == from && l.to == to)
+}
+
+fn entry_of(board: &Board, id: &str) -> At {
+    let (x, y) = corner(board, id);
+    board.camera().unwrap().to_screen((x, y + NODE_H / 2.))
+}
+
+fn merge_handle(board: &Board) -> At {
+    let card = board.cards().iter().find(|c| c.id == MERGE).unwrap();
+    board.camera().unwrap().to_screen(board.handle_at(card))
+}
+
+#[test]
+fn a_shutdown_is_added_just_after_the_merge() {
+    let mut board = board();
+    board.set_editing(true);
+    assert!(!board.has_exit(MERGE));
+    let a = corner(&board, "a");
+    board.add(NodeKind::Shutdown, "Extinction", "").unwrap();
+    assert_eq!(board.selected(), ["n1"]);
+    assert!(after_merge(&board) && drawn(&board, MERGE, "n1"));
+    assert_eq!(corner(&board, "a"), a);
+    let merge = board.cards().iter().find(|c| c.id == MERGE).unwrap();
+    assert!(corner(&board, "n1").0 >= merge.x + merge.w);
+    assert!(board.has_exit(MERGE) && !board.has_exit("n1"));
+    // La suivante se range à côté.
+    board.add(NodeKind::Shutdown, "Extinction", "").unwrap();
+    assert!(corner(&board, "n2").1 >= corner(&board, "n1").1 + NODE_H);
+
+    // Graphe vertical : en dessous.
+    let mut board = self::board();
+    let vertical = Look {
+        vertical: true,
+        ..board.look()
+    };
+    board.set_look(vertical);
+    board.set_editing(true);
+    board.add(NodeKind::Shutdown, "Extinction", "").unwrap();
+    let merge = board.cards().iter().find(|c| c.id == MERGE).unwrap();
+    assert!(corner(&board, "n1").1 >= merge.y + merge.h);
+}
+
+#[test]
+fn the_merge_link_of_a_shutdown_is_removed_then_drawn_again() {
+    let mut board = with_shutdown();
+    let at = halfway(&board, MERGE, "n1");
+    let at = board.camera().unwrap().to_screen(at);
+    click(&mut board, at, false);
+    assert!(board.removable_link().is_some());
+    assert_eq!(board.unlink(), Ok(Some(Change::Structure)));
+    assert!(!after_merge(&board) && !drawn(&board, MERGE, "n1"));
+
+    board.fit();
+    let from = merge_handle(&board);
+    assert_eq!(board.hit(from), Hit::Handle(MERGE.into()));
+    let to = middle(&board, "n1");
+    assert_eq!(drag(&mut board, from, to), Ok(Some(Change::Structure)));
+    assert!(after_merge(&board) && drawn(&board, MERGE, "n1"));
+
+    // Vers un nœud ordinaire : refusé.
+    board.fit();
+    let (from, to) = (merge_handle(&board), middle(&board, "d"));
+    assert!(matches!(
+        drag(&mut board, from, to),
+        Err(Refusal::Link {
+            reason: LinkRefusal::AfterMerge,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn the_entry_of_a_shutdown_is_drawn_to_the_merge() {
+    let mut board = with_shutdown();
+    let (from, to) = (entry_of(&board, "n1"), middle(&board, "d"));
+    assert_eq!(drag(&mut board, from, to), Ok(Some(Change::Structure)));
+    assert_eq!(waits_for(&board, "n1"), ["d"]);
+    board.fit();
+    let card = board.cards().iter().find(|c| c.id == MERGE).unwrap();
+    let to = (card.x + card.w / 2., card.y + card.h / 2.);
+    let to = board.camera().unwrap().to_screen(to);
+    let from = entry_of(&board, "n1");
+    // Déjà après la fusion : la tirer jusqu'à elle ne laisse que ce lien.
+    assert_eq!(drag(&mut board, from, to), Ok(Some(Change::Structure)));
+    assert!(after_merge(&board) && waits_for(&board, "n1").is_empty());
+}
+
+#[test]
+fn insertion_ignores_shutdowns_and_the_links_of_the_merge() {
+    let mut board = with_shutdown();
+    // Une carte seule, tenue sur le lien de la fusion.
+    let at = halfway(&board, MERGE, "n1");
+    carry(&mut board, "d", at);
+    assert_eq!(board.insertion(), None);
+    board.abort();
+    // Une extinction tenue sur un lien ordinaire.
+    let at = halfway(&board, "a", "b");
+    carry(&mut board, "n1", at);
+    assert_eq!(board.insertion(), None);
+    board.abort();
+    // Ajouter avec le lien de la fusion sélectionné ne s'y intercale pas.
+    let at = halfway(&board, MERGE, "n1");
+    let at = board.camera().unwrap().to_screen(at);
+    click(&mut board, at, false);
+    assert!(board.selected_link().is_some());
+    board.add(NodeKind::Notify, "Prévenir", "").unwrap();
+    assert!(waits_for(&board, "n2").is_empty() && after_merge(&board));
+}
+
+#[test]
+fn progress_ignores_shutdowns() {
+    let base = tempfile::tempdir().unwrap();
+    let mut planned = planned(base.path());
+    planned.graph.nodes[3].task.kind = NodeKind::Shutdown;
+    planned.graph.nodes[3].state = NodeState::Merged;
+    let progress = Board::new(planned).progress();
+    assert_eq!((progress.merged, progress.total), (0, 3));
+}

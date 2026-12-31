@@ -614,9 +614,28 @@ impl Board {
     }
 
     /// Lien sélectionné qui peut se retirer : ceux de l'objectif et de la fusion suivent des autres.
+    /// Celui de la fusion vers une extinction, lui, se retire.
     pub fn removable_link(&self) -> Option<&(String, String)> {
         let link = self.selected_link.as_ref();
-        link.filter(|(from, to)| !is_end(from) && !is_end(to))
+        link.filter(|(from, to)| !is_end(to) && (from == MERGE || !is_end(from)))
+    }
+
+    fn is_shutdown(&self, id: &str) -> bool {
+        self.node(id).is_some_and(|n| n.kind == NodeKind::Shutdown)
+    }
+
+    /// Des liens peuvent partir de cette carte : rien ne suit une extinction, et seules les
+    /// extinctions suivent la fusion.
+    pub fn has_exit(&self, id: &str) -> bool {
+        match id {
+            OBJECTIVE => false,
+            MERGE => self
+                .graph
+                .nodes
+                .iter()
+                .any(|n| n.kind == NodeKind::Shutdown),
+            _ => !self.is_shutdown(id),
+        }
     }
 
     /// Lien où la carte tenue va s'intercaler.
@@ -662,16 +681,21 @@ impl Board {
     /// n'y changent rien.
     pub fn progress(&self) -> Progress {
         let count = |check: fn(NodeState) -> bool| {
-            let nodes = self.server.iter();
+            let nodes = self.steps();
             nodes.filter(|n| check(n.state)).count()
         };
         Progress {
             // La règle du cœur, comme dans la liste des graphes.
             merged: count(NodeState::counts_as_merged),
-            total: self.server.len(),
+            total: self.steps().count(),
             active: count(NodeState::is_active),
             blocked: count(waits),
         }
+    }
+
+    /// Nœuds du cœur qui comptent dans l'avancement : les extinctions n'en sont pas.
+    fn steps(&self) -> impl Iterator<Item = &GraphNode> {
+        self.server.iter().filter(|n| n.kind != NodeKind::Shutdown)
     }
 
     /// Runs du graphe encore à relire et à fusionner.
@@ -800,7 +824,8 @@ impl Board {
             let reach = (HANDLE_R + 3.).max(8. / camera.zoom);
             let near = |(hx, hy): At| (x - hx).hypot(y - hy) <= reach;
             let nodes = || cards.iter().rev().filter(|c| !is_end(&c.id));
-            if let Some(card) = nodes().find(|c| near(self.handle_at(c))) {
+            let mut exits = cards.iter().rev().filter(|c| self.has_exit(&c.id));
+            if let Some(card) = exits.find(|c| near(self.handle_at(c))) {
                 return Hit::Handle(card.id.clone());
             }
             // Un nœud démarré n'attend plus rien : il n'a pas d'entrée à changer.
@@ -1324,13 +1349,18 @@ impl Board {
             return None;
         };
         let nodes = edit::editable(&self.graph.nodes);
-        if !self.editing || !self.node_editable(id) || !edit::is_unlinked(&nodes, id) {
+        // Une extinction ne s'intercale pas, même « sans lien » pour le cœur.
+        let movable = self.node_editable(id) && !self.is_shutdown(id);
+        if !self.editing || !movable || !edit::is_unlinked(&nodes, id) {
             return None;
         }
         let card = self.cards.iter().find(|card| card.id == *id)?;
         let middle = (card.x + card.w / 2., card.y + card.h / 2.);
         let free = |link: &&Link| {
-            link.from != *id && link.to != *id && (link.to == MERGE || self.node_editable(&link.to))
+            link.from != *id
+                && link.to != *id
+                && link.from != MERGE
+                && (link.to == MERGE || self.node_editable(&link.to))
         };
         let links = self.links.iter().filter(free);
         let near = links.map(|link| (link.distance(middle), link));
@@ -1405,8 +1435,16 @@ impl Board {
             },
             Some(Gesture::Entry { node, .. }) => match self.hit(at).card() {
                 // Jusqu'à l'objectif : le nœud n'attend plus rien.
-                Some(from) if from == OBJECTIVE => {
+                // Pas une extinction : sans rien à attendre, elle éteindrait dès le lancement.
+                Some(from) if from == OBJECTIVE && !self.is_shutdown(&node) => {
                     self.update_node(&node, |n| n.task.depends.clear())
+                }
+                // Jusqu'à la fusion : l'extinction la suit, et elle seule.
+                Some(from) if from == MERGE && self.is_shutdown(&node) => {
+                    self.update_node(&node, |n| {
+                        n.task.depends.clear();
+                        n.task.power_off.after_merge = true;
+                    })
                 }
                 Some(from) if !is_end(&from) && from != node => self.link(&from, &node).map(Some),
                 _ => Ok(None),
@@ -1470,14 +1508,17 @@ impl Board {
         Change::Structure
     }
 
-    /// Nouveau nœud au milieu de la vue, ou intercalé dans le lien sélectionné ; il devient la
-    /// sélection. `None` hors de l'édition.
+    /// Nouveau nœud au milieu de la vue, ou intercalé dans le lien sélectionné ; une extinction va
+    /// après la fusion. Il devient la sélection. `None` hors de l'édition.
     pub fn add(&mut self, kind: NodeKind, title: &str, repo: &str) -> Option<Change> {
         if !self.editing {
             return None;
         }
         let camera = self.camera?;
-        let editable = |(_, to): &(String, String)| to == MERGE || self.node_editable(to);
+        let shutdown = kind == NodeKind::Shutdown;
+        let editable = |(from, to): &(String, String)| {
+            !shutdown && from != MERGE && (to == MERGE || self.node_editable(to))
+        };
         let between = self.selected_link.clone().filter(editable);
         let middle = between.as_ref().and_then(|(from, to)| {
             let mut links = self.links.iter();
@@ -1512,8 +1553,44 @@ impl Board {
                 None => nodes,
             }
         });
-        self.select(vec![id]);
+        if shutdown {
+            self.place_after_merge(&id);
+            self.walk_to(&id);
+        } else {
+            self.select(vec![id]);
+        }
         Some(change)
+    }
+
+    /// Pose une carte juste après la fusion, à côté de celles qui y sont déjà. La fusion n'a sa
+    /// place qu'une fois les autres cartes fixées : à appeler après la modification.
+    fn place_after_merge(&mut self, id: &str) {
+        const GAP: f64 = 6. * GRID;
+        let Some(merge) = self.layout.nodes.get(MERGE) else {
+            return;
+        };
+        let down = self.look.dir() == Dir::Tb;
+        let snap = |v: f64| (v / GRID).ceil() * GRID;
+        let (w, h) = (self.body(id).0, self.height(id));
+        let (mut x, mut y) = if down {
+            (merge.x, snap(merge.y + self.height(MERGE) + GAP))
+        } else {
+            (snap(merge.x + self.body(MERGE).0 + GAP), merge.y)
+        };
+        let over = |c: &&CardBox, x: f64, y: f64| {
+            c.id != id && x < c.x + c.w && c.x < x + w && y < c.y + c.h && c.y < y + h
+        };
+        while let Some(card) = self.cards.iter().find(|c| over(c, x, y)) {
+            if down {
+                x = snap(card.x + card.w + 2. * GRID);
+            } else {
+                y = snap(card.y + card.h + 2. * GRID);
+            }
+        }
+        if let Some(node) = self.graph.nodes.iter_mut().find(|n| n.id == id) {
+            (node.x, node.y) = (Some(x), Some(y));
+        }
+        self.relayout();
     }
 
     /// Copie les nœuds sélectionnés ; les copies deviennent la sélection.
@@ -1592,7 +1669,10 @@ impl Board {
 
     /// Fait dépendre `to` de `from`.
     fn link(&mut self, from: &str, to: &str) -> Result<Change, Refusal> {
-        self.editable(&[to.to_string()])?;
+        // Depuis la fusion vers un autre nœud qu'une extinction, c'est ce refus qui s'explique.
+        if from != MERGE || self.is_shutdown(to) {
+            self.editable(&[to.to_string()])?;
+        }
         if let Some(reason) = edit::link_refusal(&edit::editable(&self.graph.nodes), from, to) {
             return Err(Refusal::Link {
                 reason,
