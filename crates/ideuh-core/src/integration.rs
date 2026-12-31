@@ -1855,7 +1855,8 @@ mod tests {
             root.join(".ideuh/gates.toml"),
             format!(
                 "[[gate]]\nname = \"compte\"\ncommand = \"echo x >> '{}'\"\n",
-                runs.display()
+                // Pas de `\` de Windows : TOML y lirait un échappement.
+                runs.slash()
             ),
         )
         .unwrap();
