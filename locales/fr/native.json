@@ -395,7 +395,9 @@
     "title": "Extinction programmée",
     "message": "Le graphe « {graph} » éteint la machine à {at}.",
     "cancel": "Annuler l'extinction",
-    "conversation": "Une conversation travaille encore, elle sera interrompue."
+    "conversation": "Une conversation travaille encore, elle sera interrompue.",
+    "planning": "Une planification est en cours, elle sera perdue.",
+    "verification": "La vérification d'une tâche est en cours, elle sera interrompue."
   },
   "node": {
     "dock": "Ancrer à droite du graphe",
