@@ -58,6 +58,7 @@ use ideuh_core::graph_model::layout::{MERGE, OBJECTIVE};
 use ideuh_core::integration::MergeStep;
 use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, read_only_dirs};
 use ideuh_core::platform::Slash;
+use ideuh_core::power::format_at;
 
 pub(super) use self::header::{AUTONOMIES, autonomy_key};
 pub(super) use self::models::model_menu;
@@ -72,7 +73,7 @@ use self::stats::Stats;
 use self::sync::Sync;
 pub(super) use self::sync::flatten;
 pub(super) use self::waiting::translate_wait;
-use super::i18n::{t, t_with};
+use super::i18n::{lang, t, t_with};
 use super::media::lightbox::{self, Lightbox};
 use super::node::actions::NodeActionId;
 use super::node::form::to_lines;
@@ -586,6 +587,7 @@ impl GraphView {
         let message = text(&node.message);
         let detail = message
             .map(|message| translate_wait(&message.into()).to_string())
+            .or_else(|| shutdown_when(node))
             .or_else(|| text(&node.command))
             .unwrap_or_else(|| node.goal.clone());
         let mut foot = model;
@@ -602,6 +604,7 @@ impl GraphView {
             title: one_line(&node.title),
             detail: excerpt(&detail, 2000),
             foot: one_line(&foot),
+            when: shutdown_when(node).map(SharedString::from),
         }
     }
 
@@ -713,6 +716,11 @@ impl GraphView {
     pub(in crate::ui) fn duplicate(&mut self, cx: &mut Context<Self>) {
         let suffix = t("orchestrator.form.copySuffix");
         self.change(|board| Ok(board.duplicate(&suffix)), cx);
+    }
+
+    /// Ctrl+Z : la dernière intercalation.
+    pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
+        self.change(Board::undo, cx);
     }
 
     /// Suppr : le lien sélectionné tout de suite, les nœuds après confirmation.
@@ -847,6 +855,35 @@ fn excerpt(text: &str, length: usize) -> SharedString {
         .into()
 }
 
+/// Quand éteindra une extinction encore en attente ; `None` pour les autres nœuds.
+pub(in crate::ui) fn shutdown_when(node: &GraphNode) -> Option<String> {
+    if node.kind != NodeKind::Shutdown || !node.state.is_editable() {
+        return None;
+    }
+    let key = |name: &str| format!("orchestrator.card.shutdown.{name}");
+    let waited = [
+        (node.power_off.after_merge, "afterMerge"),
+        (!node.depends.is_empty(), "afterLinks"),
+    ];
+    let after: Vec<String> = waited
+        .into_iter()
+        .filter(|(wanted, _)| *wanted)
+        .map(|(_, name)| t(&key(name)).to_string())
+        .collect();
+    let and = t(&key("and")).to_string();
+    let mut when = after.join(and.as_str());
+    if let Some(at) = node.power_off.at {
+        let at = format_at(at, lang());
+        if when.is_empty() {
+            when = t_with(&key("at"), &[("at", &at)]).to_string();
+        } else {
+            let not_before = t_with(&key("notBefore"), &[("at", &at)]);
+            when = format!("{when}, {not_before}");
+        }
+    }
+    (!when.is_empty()).then(|| t_with(&key("when"), &[("when", &when)]).to_string())
+}
+
 /// Nom d'un type de nœud dans les clés de traduction.
 pub(super) fn kind_key(kind: NodeKind) -> &'static str {
     match kind {
@@ -867,6 +904,11 @@ fn refusal_text(refusal: &Refusal) -> SharedString {
     match refusal {
         Refusal::Locked(id) => t_with("orchestrator.form.lockedNode", &[("id", id)]),
         Refusal::Link { reason, from, to } => {
+            // La fusion n'est pas un nœud : son nom, pas son identifiant.
+            let from = match paint::end_label(from) {
+                Some(key) => t(key).to_string(),
+                None => from.clone(),
+            };
             let values = [("from", from.as_str()), ("to", to.as_str())];
             match reason {
                 LinkRefusal::SelfLink => t("orchestrator.form.refusal.self"),

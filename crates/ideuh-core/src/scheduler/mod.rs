@@ -278,12 +278,41 @@ pub(crate) fn active_roots() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Projets dont un nœud travaille dans cette instance : un graphe qui n'attend que l'utilisateur
-/// n'en est pas.
-pub(crate) fn working_roots() -> Vec<PathBuf> {
-    let runners = RUNNERS.lock().unwrap();
-    let working = runners.iter().filter(|(_, run)| !run.active.lock().unwrap().is_empty());
-    working.map(|((root, _), _)| root.clone()).collect()
+/// Le graphe avance-t-il sans l'utilisateur dans cette instance ? Un de ses nœuds travaille, ou une
+/// pause de quota retient un nœud prêt : elle se lève seule. Un graphe en pause manuelle, ou qui
+/// n'attend que l'utilisateur, n'avance pas ; une pause de quota sans rien à lancer non plus, car
+/// [`check_quota`] ne la lèverait jamais.
+pub(crate) fn advances_alone(root: &Path, id: i64) -> bool {
+    let Some(run) = existing_runner(root, id) else {
+        return false;
+    };
+    if !run.active.lock().unwrap().is_empty() {
+        return true;
+    }
+    if !run.scheduling.load(Ordering::SeqCst) || !run.quota_paused.load(Ordering::SeqCst) {
+        return false;
+    }
+    let to_launch =
+        |n: &GraphNode| n.state == NodeState::Ready && !matches!(n.kind, NodeKind::Human | NodeKind::Shutdown);
+    // Base occupée : le graphe compte, il est relu au passage suivant.
+    open_db(root).and_then(|db| load_graph(&db, id)).map_or(true, |graph| {
+        graph.config.pause_at > 0 && graph.nodes.iter().any(to_launch)
+    })
+}
+
+/// Test : le graphe est en pause de quota, sa boucle en vie, tant que le garde vit.
+#[cfg(test)]
+pub(crate) fn test_quota_pause(root: &Path, id: i64) -> impl Drop + use<> {
+    let run = runner(root, id);
+    run.scheduling.store(true, Ordering::SeqCst);
+    run.quota_paused.store(true, Ordering::SeqCst);
+    struct Quota(PathBuf, i64);
+    impl Drop for Quota {
+        fn drop(&mut self) {
+            RUNNERS.lock().unwrap().remove(&(self.0.clone(), self.1));
+        }
+    }
+    Quota(root.to_path_buf(), id)
 }
 
 /// Test : un nœud « travaille » dans ce projet tant que le garde vit.
@@ -816,6 +845,29 @@ fn worst_quota(core: &Core, settings: &Settings, graph: &Graph) -> Option<(Strin
 
 /// Lance (ou reprend) l'exécution d'un graphe valide.
 pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<()> {
+    start_after(core, root, id, settings, None)
+}
+
+/// Reprend un graphe arrêté par [`pause_for_power_off`], seulement si `pause` est toujours sa
+/// dernière décision : repris, remis en pause ou annulé entre-temps, il est laissé tel quel.
+pub(crate) fn resume_after_power_off(core: &Core, root: &Path, id: i64, pause: i64) -> Result<()> {
+    start_after(core, root, id, &core.settings.get(), Some(pause))
+}
+
+/// La pause notée par l'événement `pause` tient toujours : aucune autre décision depuis.
+fn still_paused_by(db: &Connection, graph: &Graph, pause: i64) -> Result<bool> {
+    let last: Option<i64> = db
+        .query_row(
+            "SELECT MAX(id) FROM graph_events WHERE graph_id = ?1 AND node_id IS NULL AND kind = ?2",
+            params![graph.id, GraphStatus::Paused.as_str()],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    Ok(graph.status == GraphStatus::Paused && last == Some(pause))
+}
+
+/// [`start`] ; avec `pause`, rien n'est fait si cette pause ne tient plus ([`still_paused_by`]).
+fn start_after(core: &Core, root: &Path, id: i64, settings: &Settings, pause: Option<i64>) -> Result<()> {
     let _lease = crate::lease::ensure(root)?;
     // Anciens dossiers d'IDEuh (`.agent-worktrees/`, `.conversations/`) déplacés dans `.ideuh/`
     // avant que des agents n'y travaillent.
@@ -827,6 +879,11 @@ pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<(
     report.done.iter().for_each(|n| eprintln!("[ideuh] migration : {n}"));
     let db = open_db(root)?;
     let graph = load_graph(&db, id)?;
+    if let Some(pause) = pause
+        && !still_paused_by(&db, &graph, pause)?
+    {
+        return Ok(());
+    }
     if let Some(warning) = report.warning() {
         log_event(&db, id, None, "warning", &warning)?;
         crate::alerts::alert(
@@ -893,8 +950,13 @@ pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<(
     }
     // Le plan a pu changer depuis le contrôle : revérifié au moment où le graphe devient « en
     // cours », après quoi toute modification est validée avant d'être enregistrée.
-    with_plan(root, id, || -> Result<()> {
+    let started = with_plan(root, id, || -> Result<bool> {
         let graph = load_graph(&db, id)?;
+        if let Some(pause) = pause
+            && !still_paused_by(&db, &graph, pause)?
+        {
+            return Ok(false);
+        }
         let plan = crate::orchestrator::store::plan_of(&graph);
         let errors = validate(&plan, root, &crate::repos::ids(root));
         if !errors.is_empty() {
@@ -909,8 +971,11 @@ pub fn start(core: &Core, root: &Path, id: i64, settings: &Settings) -> Result<(
             runner.quota_paused.store(false, Ordering::SeqCst);
         }
         crate::power::arm(root, &graph);
-        Ok(())
+        Ok(true)
     })?;
+    if !started {
+        return Ok(());
+    }
     let runner = runner(root, id);
     // Une pause éventuelle doit être finie (nœuds remis en état, boucle sortie, arrêts en cours
     // aboutis) avant de repartir : une boucle encore en train de sortir laisserait le graphe « en
@@ -1629,35 +1694,112 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<bool> {
     pause_waiting(root, id, VERIFY_STOP_WAIT)
 }
 
+/// [`pause`] avant une extinction. Un graphe annulé, terminé ou déjà en pause est laissé tel quel,
+/// sauf si une pause de quota y laisse finir des agents : ils sont arrêtés.
+///
+/// Renvoie si l'arrêt est confirmé et, si le graphe était en cours ou en pause de quota, l'événement
+/// de cette pause, à donner à [`resume_after_power_off`] si la machine reste allumée.
+pub(crate) fn pause_for_power_off(root: &Path, id: i64) -> Result<(bool, Option<i64>)> {
+    pause_if(root, id, VERIFY_STOP_WAIT, holds_power_off)
+}
+
+/// Le graphe est à arrêter avant une extinction (voir [`pause_for_power_off`]).
+fn holds_power_off(status: GraphStatus, runner: Option<&Runner>) -> bool {
+    match status {
+        GraphStatus::Running => true,
+        GraphStatus::Paused => {
+            runner.is_some_and(|r| !r.closing.load(Ordering::SeqCst) && !r.active.lock().unwrap().is_empty())
+        }
+        _ => false,
+    }
+}
+
+/// Le graphe tourne-t-il encore, ou de nouveau, après [`pause_for_power_off`] ? Illisible, il compte
+/// comme tel.
+pub(crate) fn runs_before_power_off(root: &Path, id: i64) -> bool {
+    let status = open_db(root).and_then(|db| {
+        db.query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
+            .map_err(sql)
+    });
+    status.map_or(true, |status| {
+        holds_power_off(status, existing_runner(root, id).as_deref())
+    })
+}
+
+/// Attend, jusqu'à `deadline`, que les vérifications d'un graphe dont la pause n'a pas été
+/// confirmée sortent. `true` si plus aucune ne tourne ; `false` si elles tournent encore ou si le
+/// graphe ne se lit pas (rien ne peut alors être confirmé).
+pub(crate) fn wait_stopped(root: &Path, id: i64, deadline: Instant) -> bool {
+    let Ok(db) = open_db(root) else { return false };
+    let Ok(graph) = load_graph(&db, id) else { return false };
+    let keys = verification_keys(root, id, &graph, false);
+    loop {
+        if !crate::tasks::verify::is_running(&keys) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// [`pause`] avec un délai d'attente de l'arrêt explicite (les tests le fixent).
 fn pause_waiting(root: &Path, id: i64, wait: Duration) -> Result<bool> {
+    pause_if(root, id, wait, |_, _| true).map(|(stopped, _)| stopped)
+}
+
+/// Met le graphe en pause si `wanted` le veut, d'après son état lu sous le plan. Renvoie si l'arrêt
+/// est confirmé (`false` si rien n'a été fait) et, si le graphe était en cours ou devait reprendre
+/// seul (pause de quota, que cet arrêt lève), l'événement de la pause.
+fn pause_if(
+    root: &Path,
+    id: i64,
+    wait: Duration,
+    wanted: impl FnOnce(GraphStatus, Option<&Runner>) -> bool,
+) -> Result<(bool, Option<i64>)> {
     let _lease = crate::lease::ensure(root)?;
     let db = open_db(root)?;
     let paused = paused_message(root, id).to_string();
     // Sous le plan : un passage de lancement en cours (il relit le statut puis insère ses fils)
     // finit d'abord. Le suivant voit la pause et ne démarre rien. L'arrêt des fils, lui, se fait
     // hors du plan, car il attend ; une reprise l'attend à son tour.
-    let stopping = with_plan(root, id, || -> Result<Option<Stopping>> {
+    let done = with_plan(root, id, || -> Result<Option<(Option<i64>, Option<Stopping>)>> {
+        let status: GraphStatus = db
+            .query_row("SELECT status FROM graphs WHERE id = ?1", [id], |r| r.get(0))
+            .map_err(sql)?;
+        let runner = existing_runner(root, id);
+        if !wanted(status, runner.as_deref()) {
+            return Ok(None);
+        }
         set_status(&db, id, GraphStatus::Paused, Some(&paused))?;
-        Ok(existing_runner(root, id).map(|runner| {
+        let quota = runner.as_ref().is_some_and(|r| r.quota_paused.load(Ordering::SeqCst));
+        let event = (status == GraphStatus::Running || quota).then(|| db.last_insert_rowid());
+        let stopping = runner.map(|runner| {
             runner.halt();
             Stopping::enter(root, id, runner)
-        }))
+        });
+        Ok(Some((event, stopping)))
     })?;
+    let Some((event, stopping)) = done else {
+        return Ok((false, None));
+    };
     let stopped = match stopping {
         Some(stopping) => stop_halted(&db, stopping, wait),
         None => stop_verifications(root, &db, id, false, wait),
     };
     if !stopped {
         let unconfirmed = with_integration_note(root, id, PAUSED_UNCONFIRMED);
-        db.execute(
+        // La pause est posée : un message non écrit ne la fait pas passer pour un échec.
+        if let Err(e) = db.execute(
             "UPDATE graphs SET message = ?1 WHERE id = ?2 AND status = 'paused'",
             params![unconfirmed, id],
-        )
-        .map_err(sql)?;
+        ) {
+            eprintln!("[ideuh] message de pause du graphe {id} : {e}");
+        }
         settle_stop(root, id, GraphStatus::Paused, false, unconfirmed, paused);
     }
-    Ok(stopped)
+    Ok((stopped, event))
 }
 
 /// Délai accordé en arrière-plan à un arrêt non confirmé pour aboutir.
@@ -2163,6 +2305,10 @@ fn node_action_held(
             NodeState::Ready
         }
     };
+    if n.kind == NodeKind::Shutdown && state == NodeState::Ready {
+        // Avant l'écriture : la surveillance ne voit jamais le nœud prêt sans qu'il compte.
+        crate::power::arm_node(root, id, node);
+    }
     db.execute(
         "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
         params![state, message, id, node],
@@ -4521,6 +4667,102 @@ mod tests {
         );
         drop(db);
         crate::test_util::remove_dir(root);
+    }
+
+    /// L'attente d'un arrêt distingue une vérification en cours, sa sortie, et une base illisible
+    /// (rien n'est alors confirmé, même si plus rien ne tourne).
+    #[test]
+    fn wait_stopped_confirms_the_exit_but_never_an_unreadable_base() {
+        let (root, id, key) = graph_with_test_node("wait-stopped");
+        let soon = || Instant::now() + Duration::from_millis(100);
+        let reg = crate::tasks::verify::Registration::with(&key, crate::process::Cancel::new());
+        assert!(!wait_stopped(&root, id, soon()), "la vérification tourne encore");
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| wait_stopped(&root, id, Instant::now() + Duration::from_secs(30)));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!waiting.is_finished(), "elle est attendue");
+            drop(reg);
+            assert!(waiting.join().unwrap(), "elle est sortie");
+        });
+        let dir = root.join(crate::tasks::STATE_DIR);
+        for journal in ["ideuh.db-wal", "ideuh.db-shm"] {
+            let _ = std::fs::remove_file(dir.join(journal));
+        }
+        std::fs::write(dir.join("ideuh.db"), "pas une base ".repeat(100)).unwrap();
+        assert!(!wait_stopped(&root, id, soon()), "base illisible");
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Avant une extinction, un graphe en pause de quota sans agent garde son message et sa reprise
+    /// automatique ; un graphe annulé dont un nœud sort encore reste annulé.
+    #[test]
+    fn a_power_off_pause_only_touches_a_running_graph() {
+        let (root, id, _) = graph_with_test_node("power-pause");
+        let db = open_db(&root).unwrap();
+        let run = runner(&root, id);
+        run.quota_paused.store(true, Ordering::SeqCst);
+        set_status(&db, id, GraphStatus::Paused, Some("Quota")).unwrap();
+        assert_eq!(pause_for_power_off(&root, id).unwrap(), (false, None));
+        assert_eq!(graph_message(&root, id), "Quota");
+        assert!(run.quota_paused.load(Ordering::SeqCst));
+
+        run.active.lock().unwrap().insert("n".into());
+        set_status(&db, id, GraphStatus::Cancelled, Some("annulé")).unwrap();
+        assert_eq!(pause_for_power_off(&root, id).unwrap(), (false, None));
+        assert_eq!(load_graph(&db, id).unwrap().status, GraphStatus::Cancelled);
+        run.active.lock().unwrap().clear();
+
+        set_status(&db, id, GraphStatus::Running, None).unwrap();
+        let (stopped, event) = pause_for_power_off(&root, id).unwrap();
+        assert!(stopped);
+        let graph = load_graph(&db, id).unwrap();
+        assert!(still_paused_by(&db, &graph, event.unwrap()).unwrap());
+        pause(&root, id).unwrap();
+        assert!(
+            !still_paused_by(&db, &graph, event.unwrap()).unwrap(),
+            "pause de l'utilisateur"
+        );
+        assert!(wait_until(|| existing_runner(&root, id).is_none()));
+        drop(db);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Pause de quota avec un agent qui finit : l'extinction l'arrête, puis le graphe repart si la
+    /// machine reste allumée. Une pause de l'utilisateur n'est pas reprise.
+    #[test]
+    fn a_quota_pause_stopped_for_a_power_off_resumes() {
+        let nodes = [small_node("a", NodeKind::Human, None, &[])];
+        let (root, id, core, _recorder) = project_with_core("power-quota", &nodes);
+        let db = open_db(&root).unwrap();
+        start(&core, &root, id, &Settings::default()).unwrap();
+        assert!(wait_until(|| awaits_decision(&root, id, "a")));
+        assert!(wait_until(|| active_nodes(&root, id).is_empty()));
+        let run = existing_runner(&root, id).unwrap();
+        with_plan(&root, id, || {
+            run.quota_paused.store(true, Ordering::SeqCst);
+            run.active.lock().unwrap().insert("agent".into());
+            set_status(&db, id, GraphStatus::Paused, Some("Quota")).unwrap();
+        });
+        assert!(runs_before_power_off(&root, id));
+        let (stopped, event) = pause_for_power_off(&root, id).unwrap();
+        assert!(stopped);
+        assert!(!runs_before_power_off(&root, id));
+        run.ended("agent");
+        resume_after_power_off(&core, &root, id, event.expect("à reprendre")).unwrap();
+        assert_eq!(load_graph(&db, id).unwrap().status, GraphStatus::Running);
+        let run = existing_runner(&root, id).unwrap();
+        assert!(run.scheduling.load(Ordering::SeqCst), "sa boucle tourne");
+
+        // En pause par l'utilisateur, avec un nœud réservé par une décision en cours.
+        pause(&root, id).unwrap();
+        assert!(wait_until(|| existing_runner(&root, id).is_none()));
+        let run = runner(&root, id);
+        run.active.lock().unwrap().insert("a".into());
+        assert_eq!(pause_for_power_off(&root, id).unwrap(), (true, None));
+        run.ended("a");
+        assert!(wait_until(|| existing_runner(&root, id).is_none()));
+        drop((db, run));
+        crate::test_util::remove_dir(root.parent().unwrap());
     }
 
     /// Gates de l'intégration d'une tâche du graphe : la pause ne les arrête pas et le dit ;

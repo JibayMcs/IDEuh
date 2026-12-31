@@ -13,6 +13,7 @@ use gpui_component::notification::Notification;
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt, h_flex, v_flex,
 };
+use ideuh_core::graph_model::layout::MERGE;
 use ideuh_core::orchestrator::{LockMode, NodeKind, NodeState};
 use ideuh_core::reviewer::Severity;
 
@@ -20,8 +21,10 @@ use super::actions::{
     ActionNode, Arranged, NodeActionId, TalkMode, arrange, has_report, talk_mode,
 };
 use super::fix::{FindingChoice, FixMode, fix_mode};
+use super::form::depends_on;
 use super::work_diff::Work;
 use super::{NodeData, NodePanel};
+use crate::ui::graph::shutdown_when;
 use crate::ui::i18n::{t, t_count, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::state_style;
@@ -102,6 +105,8 @@ impl NodePanel {
     pub(super) fn detail(&mut self, data: &NodeData, cx: &mut Context<Self>) -> AnyElement {
         let node = &data.node;
         let waiting = ActionNode::of(node).waiting();
+        let when = shutdown_when(node)
+            .map(|when| section(t("orchestrator.detail.shutdown"), cx).child(when));
         let goal = self.goal(data, cx);
         self.decision_at = usize::from(goal.is_some());
         let changes = data.work().map(|_| {
@@ -211,6 +216,7 @@ impl NodePanel {
             .p(SPACE_LG)
             // Ce qu'il faut savoir et faire d'abord ; le reste défile dessous.
             .children(goal)
+            .children(when)
             .children(block)
             .children(self.review(data, cx))
             .children(findings)
@@ -343,9 +349,18 @@ impl NodePanel {
     }
 
     fn depends(&self, data: &NodeData, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if data.depends.is_empty() {
+        // La fusion n'est pas un nœud : son nom, sans état ni saut.
+        let merge = depends_on(&data.node.task).iter().any(|id| id == MERGE);
+        if data.depends.is_empty() && !merge {
             return None;
         }
+        let merge = merge.then(|| {
+            let muted = cx.theme().muted_foreground;
+            h_flex()
+                .gap(SPACE_XS)
+                .child(Icon::new(IconName::GitMerge).small().text_color(muted))
+                .child(t("orchestrator.merge"))
+        });
         let rows = data.depends.iter().enumerate().map(|(index, depend)| {
             let (label, icon) = match &depend.known {
                 Some((title, state)) if !title.trim().is_empty() => {
@@ -370,7 +385,8 @@ impl NodePanel {
         });
         // Dans une ligne : un bouton étiré centrerait son texte.
         let rows: Vec<_> = rows.map(|button| h_flex().child(button)).collect();
-        Some(section(t("orchestrator.detail.depends"), cx).children(rows))
+        let title = t("orchestrator.detail.depends");
+        Some(section(title, cx).children(merge).children(rows))
     }
 
     /// Points de la relecture : corriger, écarter (avec une raison) ou laisser.

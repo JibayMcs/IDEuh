@@ -57,6 +57,8 @@ pub struct CardText {
     /// Message, commande ou consigne : sur une carte agrandie, et sous le nom d'un repère.
     pub detail: SharedString,
     pub foot: SharedString,
+    /// Quand éteindra une extinction en attente : sur la carte repliée, à la place de l'état.
+    pub when: Option<SharedString>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -829,9 +831,8 @@ impl Scene<'_> {
         out.push(self.state_icon(state, (x, top + 1.), ICON, tone));
         // Le chevron et le point de pause prennent le bout de cette ligne.
         let paused = node.pause_after;
-        let mut room = end - after - FOLD_SIDE - 6.;
+        let room = state_room(card.w, paused);
         if paused {
-            room -= ICON + 5.;
             let (fold_x, fold_y) = self.board.fold_at(card);
             out.push(Item::Icon {
                 icon: IconName::Pause,
@@ -840,7 +841,8 @@ impl Scene<'_> {
                 color: colors.wait,
             });
         }
-        let told = self.state_text(&card.id, text);
+        let when = text.when.as_ref().filter(|_| !large);
+        let told = when.map_or_else(|| self.state_text(&card.id, text), Clone::clone);
         out.push(Item::Text(Text::new(
             &told,
             (after, top),
@@ -889,10 +891,15 @@ impl Scene<'_> {
             return;
         };
         let body = self.board.body(id);
-        // De près, seulement si la carte coupe son titre.
+        // De près, seulement si la carte coupe son titre, ou quand elle éteint.
         let room = body.0 - 2. * PAD;
-        let whole = is_end(id) || body.1 >= NODE_H + TITLE.1;
-        if self.zoom >= OVERVIEW_ZOOM && (whole || measure(&text.title, TITLE.0, true) <= room) {
+        let large = body.1 >= NODE_H + TITLE.1;
+        let paused = self.board.node(id).is_some_and(|node| node.pause_after);
+        let when = text.when.as_ref();
+        let cut = !large
+            && when.is_some_and(|when| measure(when, LABEL, false) > state_room(body.0, paused));
+        let titled = is_end(id) || large || measure(&text.title, TITLE.0, true) <= room;
+        if self.zoom >= OVERVIEW_ZOOM && titled && !cut {
             return;
         }
         let colors = self.colors;
@@ -904,15 +911,26 @@ impl Scene<'_> {
         let widths = lines.iter().map(|line| measure(line, TITLE.0, true));
         let widest = widths.fold(0., f64::max);
         let (state, tone) = self.state(id);
-        let below = match state {
-            Some(_) => SharedString::from(format!("{} · {}", self.state_text(id, text), text.id)),
-            None => text.detail.clone(),
+        let below = match (state, when) {
+            (Some(_), Some(when)) => when.clone(),
+            (Some(_), None) => {
+                SharedString::from(format!("{} · {}", self.state_text(id, text), text.id))
+            }
+            (None, _) => text.detail.clone(),
         };
         let indent = if state.is_some() { ICON + 6. } else { 0. };
         let second = indent + measure(&below, LABEL, false);
         let width = widest.max(second).min(room) + 1.;
+        // La phrase d'une extinction se lit en entier ; le reste tient sur une ligne.
+        let below = match when {
+            Some(_) => wrap(&below, width - indent, TITLE_LINES, (LABEL, false), measure),
+            None => vec![below],
+        };
         let high = lines_high(lines.len(), TITLE.1);
-        let (w, h) = ((width + 2. * pad) * unit, (high + 2. * pad + 19.) * unit);
+        let (w, h) = (
+            (width + 2. * pad) * unit,
+            (high + 2. * pad + 4. + lines_high(below.len(), DETAIL.1)) * unit,
+        );
         // Au-dessus de la carte, ou dessous s'il n'y a pas la place ; jamais hors du canevas.
         let last = (visible.x + visible.w - w - gap * unit).max(visible.x);
         let x = (card.x + (card.w - w) / 2.).clamp(visible.x.min(last), last);
@@ -944,8 +962,11 @@ impl Scene<'_> {
             out.push(self.state_icon(state, at(0., top + 1.), ICON * unit, tone));
         }
         let room = (width - indent) * unit;
-        let line = Text::new(&below, at(indent, top), room, LABEL * unit, colors.soft);
-        out.push(Item::Text(line));
+        for below in &below {
+            let line = Text::new(below, at(indent, top), room, LABEL * unit, colors.soft);
+            out.push(Item::Text(line));
+            top += DETAIL.1;
+        }
     }
 
     /// Bande des vignettes : les médias les plus récents, et le nombre des autres.
@@ -1024,11 +1045,12 @@ impl Scene<'_> {
                 dash: None,
             });
         }
-        if self.board.editing() && !end {
+        if self.board.editing() {
             // L'entrée est plus petite : la sortie reste le geste principal.
             let entry = (self.board.entry_at(card), HANDLE_R - 1.5);
-            let entry = self.board.node_editable(&card.id).then_some(entry);
-            let exit = Some((self.board.handle_at(card), HANDLE_R));
+            let entry = (!end && self.board.node_editable(&card.id)).then_some(entry);
+            let exit = (self.board.handle_at(card), HANDLE_R);
+            let exit = self.board.has_exit(&card.id).then_some(exit);
             for ((x, y), side) in entry.into_iter().chain(exit) {
                 out.push(Item::Rect {
                     area: Area::new(x, y, 0., 0.).grown(side),
@@ -1052,6 +1074,12 @@ fn end_icon(id: &str) -> IconName {
     } else {
         IconName::GitMerge
     }
+}
+
+/// Place du mot d'état sur une carte large de `w` : le chevron et la pause prennent le bout.
+fn state_room(w: f64, paused: bool) -> f64 {
+    let pause = if paused { ICON + 5. } else { 0. };
+    w - PAD - AFTER_ICON - FOLD_SIDE - 6. - pause
 }
 
 fn mono_width(text: &str, size: f64) -> f64 {
@@ -1134,6 +1162,19 @@ mod tests {
         hovered: Option<&str>,
         motion: Option<f64>,
     ) -> Vec<Item> {
+        drawn_with(cx, change, visible, zoom, hovered, motion, None)
+    }
+
+    /// Comme `drawn_at`, une carte disant quand elle éteint.
+    fn drawn_with(
+        cx: &mut TestAppContext,
+        change: impl FnOnce(&mut Board),
+        visible: Option<Area>,
+        zoom: f64,
+        hovered: Option<&str>,
+        motion: Option<f64>,
+        when: Option<(&str, &'static str)>,
+    ) -> Vec<Item> {
         let base = tempfile::tempdir().unwrap();
         let mut graph = super::super::state_tests::planned(base.path());
         graph.graph.nodes[0].state = NodeState::Merged;
@@ -1150,6 +1191,9 @@ mod tests {
                 id: card.id.clone().into(),
                 title: format!("Titre {}", card.id).into(),
                 state: "État".into(),
+                when: when
+                    .filter(|(id, _)| *id == card.id)
+                    .map(|(_, when)| when.into()),
                 ..Default::default()
             };
             (card.id.clone(), text)
@@ -1207,6 +1251,32 @@ mod tests {
         assert!(has_text(&selected, "Titre b"));
         // L'image exportée garde tout.
         assert!(has_text(&drawn(cx, |_| {}, None, 0.3, None), "Titre a"));
+    }
+
+    #[gpui::test]
+    fn a_folded_shutdown_says_when_in_place_of_its_state(cx: &mut TestAppContext) {
+        let when = "Éteindra après la fusion, pas avant le 31/12/2026 23:30";
+        let scene = |cx: &mut TestAppContext, open: bool, hovered| {
+            let change = |board: &mut Board| {
+                if open {
+                    board.toggle_fold("a");
+                }
+            };
+            let told = Some(("a", when));
+            drawn_with(cx, change, Some(EVERYTHING), 1., hovered, None, told)
+        };
+        let count = |items: &[Item], wanted: &str| {
+            let is = |item: &&Item| matches!(item, Item::Text(t) if t.content.as_ref() == wanted);
+            items.iter().filter(is).count()
+        };
+        let folded = scene(cx, false, None);
+        assert_eq!(count(&folded, when), 1);
+        assert_eq!(count(&folded, "État"), 3, "les trois autres cartes");
+        // Trop longue pour la carte : au survol, la bulle la donne en entier.
+        let hovered = scene(cx, false, Some("a"));
+        assert!(hovered.len() > folded.len());
+        // Dépliée, la carte dit son état.
+        assert_eq!(count(&scene(cx, true, None), "État"), 4);
     }
 
     #[gpui::test]

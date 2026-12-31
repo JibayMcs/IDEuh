@@ -30,7 +30,7 @@ use crate::ui::state_style::{self, Tone};
 use crate::ui::style::{SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 
 /// Types de nœuds, dans l'ordre de la barre d'ajout.
-const KINDS: [NodeKind; 9] = [
+const KINDS: [NodeKind; 10] = [
     NodeKind::Agent,
     NodeKind::Explore,
     NodeKind::Shell,
@@ -40,6 +40,7 @@ const KINDS: [NodeKind; 9] = [
     NodeKind::Approval,
     NodeKind::Human,
     NodeKind::Notify,
+    NodeKind::Shutdown,
 ];
 pub(in crate::ui) const AUTONOMIES: [Autonomy; 3] =
     [Autonomy::Auto, Autonomy::Edits, Autonomy::Bypass];

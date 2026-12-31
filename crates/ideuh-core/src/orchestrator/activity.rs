@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use crate::core::Core;
 use crate::error::{Result, blocking};
 use crate::graph_model::tab_status::{GraphTabState, graph_tab_state};
-use crate::orchestrator::{GraphStatus, planner};
+use crate::orchestrator::{GraphStatus, NodeState, planner};
 use crate::tasks::{open_db, sql};
 use crate::{guard, integration, scheduler};
 
@@ -46,6 +46,22 @@ impl ProjectActivity {
 
 /// Tâches du projet dont une vérification tourne.
 fn verifications(root: &Path) -> Vec<String> {
+    verifying(root, "")
+}
+
+/// La vérification d'une tâche tourne sans qu'un nœud de graphe la mène : aucun graphe ne la
+/// reprendra si elle est coupée.
+pub(crate) fn verifies_outside_graphs(root: &Path) -> bool {
+    let active = NodeState::ACTIVE
+        .map(|state| format!("'{}'", state.as_str()))
+        .join(", ");
+    let outside =
+        format!("WHERE id NOT IN (SELECT task_id FROM graph_nodes WHERE task_id IS NOT NULL AND state IN ({active}))");
+    !verifying(root, &outside).is_empty()
+}
+
+/// Titres des tâches retenues par `filter` (SQL) dont une vérification tourne.
+fn verifying(root: &Path, filter: &str) -> Vec<String> {
     // Sans base, rien à vérifier : n'en crée pas une dans un projet qui n'en a pas.
     if !root.join(crate::tasks::STATE_DIR).join("ideuh.db").exists() {
         return vec![];
@@ -53,7 +69,7 @@ fn verifications(root: &Path) -> Vec<String> {
     let tasks = || -> Result<Vec<(String, String)>> {
         let db = open_db(root)?;
         let mut query = db
-            .prepare("SELECT id, title FROM tasks ORDER BY created_at")
+            .prepare(&format!("SELECT id, title FROM tasks {filter} ORDER BY created_at"))
             .map_err(sql)?;
         let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
@@ -141,6 +157,18 @@ pub fn running(core: &Core) -> Vec<ProjectActivity> {
         .map(|root| of_project(root))
         .filter(|project| !project.is_idle())
         .collect()
+}
+
+/// [`running`] sans les graphes qui n'attendent que l'utilisateur : ce qui finira ou avancera sans
+/// lui, une pause de quota comprise.
+pub(crate) fn working(core: &Core) -> Vec<ProjectActivity> {
+    let mut projects = running(core);
+    for project in &mut projects {
+        let root = &project.root;
+        project.graphs.retain(|graph| scheduler::advances_alone(root, graph.id));
+    }
+    projects.retain(|project| !project.is_idle());
+    projects
 }
 
 /// Met en pause les graphes de `projects` qui ne sont pas encore dans `asked`. La pause est

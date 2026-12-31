@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
+use chrono::Local;
 use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
@@ -16,8 +17,9 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use ideuh_core::assistants::AssistantId;
 use ideuh_core::graph_model::edit::{self, EditNode};
+use ideuh_core::graph_model::layout::MERGE;
 use ideuh_core::i18n::Lang;
-use ideuh_core::orchestrator::{NodeKind, Plan, Risk, validate};
+use ideuh_core::orchestrator::{NodeKind, Plan, PlannedTask, Risk, validate};
 use ideuh_core::settings::Rung;
 
 use super::super::graph::{GraphView, kind_key};
@@ -27,7 +29,9 @@ use super::window::place_buttons;
 use crate::ui::icons::IconName;
 use crate::ui::settings::assistant_name;
 
-const KINDS: [NodeKind; 9] = [
+mod shutdown;
+
+const KINDS: [NodeKind; 10] = [
     NodeKind::Agent,
     NodeKind::Explore,
     NodeKind::Shell,
@@ -37,6 +41,7 @@ const KINDS: [NodeKind; 9] = [
     NodeKind::Approval,
     NodeKind::Human,
     NodeKind::Notify,
+    NodeKind::Shutdown,
 ];
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const RISKS: [(Risk, &str); 3] = [
@@ -58,6 +63,8 @@ pub enum Field {
     Paths,
     ReadOnly,
     Locks,
+    /// Heure d'une extinction.
+    At,
 }
 
 /// Valeur prise dans une liste.
@@ -73,6 +80,7 @@ pub enum Pick {
     OtherEffort,
     Tier(Option<u32>),
     Risk(Risk),
+    AfterMerge(bool),
 }
 
 /// Une valeur par ligne, lignes vides ignorées.
@@ -102,6 +110,7 @@ pub fn text_of(field: Field, node: &EditNode, shared: &str) -> String {
         Field::Paths => task.paths.join("\n"),
         Field::ReadOnly => task.read_only_paths.join("\n"),
         Field::Locks => edit::format_locks(&task.locks, shared),
+        Field::At => shutdown::at_text(node),
     }
 }
 
@@ -121,6 +130,7 @@ pub fn write(field: Field, node: &mut EditNode, text: &str, shared: &str) {
         Field::Paths => task.paths = to_lines(text),
         Field::ReadOnly => task.read_only_paths = to_lines(text),
         Field::Locks => task.locks = edit::parse_locks(text, shared),
+        Field::At => shutdown::write_at(node, text, Local::now().naive_local()),
     }
 }
 
@@ -136,9 +146,13 @@ fn says(field: Field, node: &EditNode, text: &str, shared: &str) -> bool {
 pub fn apply_pick(pick: &Pick, node: &mut EditNode) {
     match pick.clone() {
         Pick::Kind(kind) => {
+            let before = node.task.kind;
             node.task.kind = kind;
             if kind == NodeKind::Shell {
                 node.task.command.get_or_insert_default();
+            }
+            if kind != before {
+                shutdown::kind_changed(node);
             }
         }
         Pick::Repo(repo) => node.task.repo = repo,
@@ -147,8 +161,16 @@ pub fn apply_pick(pick: &Pick, node: &mut EditNode) {
         Pick::Effort(effort) => node.task.effort = effort,
         Pick::Tier(tier) => node.task.tier = tier,
         Pick::Risk(risk) => node.task.risk = risk,
+        Pick::AfterMerge(after) => node.task.power_off.after_merge = after,
         Pick::OtherModel | Pick::OtherEffort => {}
     }
+}
+
+/// Ce dont le nœud dépend : la fusion pour une extinction qui l'attend, puis ses nœuds.
+pub fn depends_on(task: &PlannedTask) -> Vec<String> {
+    let merge = task.kind == NodeKind::Shutdown && task.power_off.after_merge;
+    let merge = merge.then(|| MERGE.to_string());
+    merge.into_iter().chain(task.depends.clone()).collect()
 }
 
 /// Problèmes que le cœur relèverait sur ce nœud (mêmes règles qu'à l'enregistrement).
@@ -238,6 +260,8 @@ pub struct NodeForm {
     /// « Autre… » choisi : saisie libre du modèle, de l'effort.
     other_model: bool,
     other_effort: bool,
+    /// Aide longue d'une extinction dépliée.
+    help_open: bool,
     /// `None` : à relire.
     derived: Option<Rc<Derived>>,
     _subscriptions: Vec<Subscription>,
@@ -257,6 +281,7 @@ impl NodeForm {
             (Field::Command, "npm install".into()),
             (Field::Model, t("orchestrator.form.inherited")),
             (Field::Effort, t("orchestrator.form.inherited")),
+            (Field::At, t("orchestrator.form.shutdown.placeholder")),
         ] {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
             subscriptions.push(cx.subscribe(&input, move |this, input, event, cx| {
@@ -297,6 +322,7 @@ impl NodeForm {
             areas,
             other_model: false,
             other_effort: false,
+            help_open: false,
             derived: None,
             _subscriptions: subscriptions,
         }
@@ -313,6 +339,8 @@ impl NodeForm {
         self.update(|node| write(field, node, text, &shared), cx);
         // Même refusée, la saisie est à comparer au nœud.
         self.derived = None;
+        // Le message sous l'heure suit la saisie.
+        cx.notify();
     }
 
     /// Ce que montre le graphe, et les champs remis d'accord avec lui s'il a changé.
@@ -341,7 +369,13 @@ impl NodeForm {
     }
 
     fn unlink(&mut self, from: &str, cx: &mut Context<Self>) {
-        self.update(|node| node.task.depends.retain(|d| d != from), cx);
+        self.update(
+            |node| match from {
+                MERGE => node.task.power_off.after_merge = false,
+                _ => node.task.depends.retain(|d| d != from),
+            },
+            cx,
+        );
     }
 
     /// Recopie dans les champs ce qui a changé sans eux (relecture, « Abandonner »).
@@ -514,12 +548,23 @@ impl Render for NodeForm {
             add(labelled(t("repos.label"), menu, None, cx));
         }
 
+        // La note d'une extinction tient en quelques lignes.
+        let height = if kind == NodeKind::Shutdown {
+            66.
+        } else {
+            130.
+        };
         add(labelled(
             goal_label,
-            div().children(self.area(Field::Goal, 130.)),
+            div().children(self.area(Field::Goal, height)),
             None,
             cx,
         ));
+        if kind == NodeKind::Shutdown {
+            for field in self.shutdown_fields(node, cx) {
+                add(field);
+            }
+        }
         if has(&[NodeKind::Shell]) {
             add(labelled(
                 t("orchestrator.detail.command"),
@@ -635,36 +680,40 @@ impl Render for NodeForm {
                 cx,
             ));
         }
-        let shared = t("orchestrator.lock.shared");
-        add(labelled(
-            t("orchestrator.detail.locks"),
-            div().children(self.area(Field::Locks, 66.)),
-            Some(t_with(
-                "orchestrator.form.locksHint",
-                &[("shared", &shared)],
-            )),
-            cx,
-        ));
-        let risk_label = |key: &str| t(&format!("orchestrator.risk.{key}"));
-        let shown = RISKS.iter().find(|(risk, _)| *risk == node.task.risk);
-        let shown = shown.map(|(_, key)| risk_label(key)).unwrap_or_default();
-        let options = RISKS.map(|(risk, key)| (risk_label(key), Pick::Risk(risk)));
-        let menu = Self::menu("form-risque", shown, None, options.into(), cx);
-        add(labelled(t("orchestrator.form.risk"), menu, None, cx));
+        // Une extinction n'a ni verrous ni risque.
+        if kind != NodeKind::Shutdown {
+            let shared = t("orchestrator.lock.shared");
+            add(labelled(
+                t("orchestrator.detail.locks"),
+                div().children(self.area(Field::Locks, 66.)),
+                Some(t_with(
+                    "orchestrator.form.locksHint",
+                    &[("shared", &shared)],
+                )),
+                cx,
+            ));
+            let risk_label = |key: &str| t(&format!("orchestrator.risk.{key}"));
+            let shown = RISKS.iter().find(|(risk, _)| *risk == node.task.risk);
+            let shown = shown.map(|(_, key)| risk_label(key)).unwrap_or_default();
+            let options = RISKS.map(|(risk, key)| (risk_label(key), Pick::Risk(risk)));
+            let menu = Self::menu("form-risque", shown, None, options.into(), cx);
+            add(labelled(t("orchestrator.form.risk"), menu, None, cx));
+        }
 
-        let depends = node.task.depends.iter().enumerate().map(|(rank, from)| {
-            let from = from.clone();
-            h_flex()
-                .gap_1()
-                .child(SharedString::from(from.clone()))
-                .child(
-                    Button::new(("delier", rank))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::X)
-                        .tooltip(t("orchestrator.form.unlink"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.unlink(&from, cx))),
-                )
+        let depends = depends_on(&node.task).into_iter().enumerate();
+        let depends = depends.map(|(rank, from)| {
+            let name = match from.as_str() {
+                MERGE => t("orchestrator.merge"),
+                _ => SharedString::from(from.clone()),
+            };
+            h_flex().gap_1().child(name).child(
+                Button::new(("delier", rank))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::X)
+                    .tooltip(t("orchestrator.form.unlink"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.unlink(&from, cx))),
+            )
         });
         let depends: Vec<_> = depends.collect();
         let none = depends.is_empty();
@@ -782,6 +831,16 @@ mod tests {
         assert!(says(Field::Command, &node, "", shared));
         apply_pick(&Pick::Kind(NodeKind::Shell), &mut node);
         assert_eq!(node.task.command.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_shutdown_waiting_for_the_merge_depends_on_it() {
+        let mut node = blank_node(NodeKind::Shutdown, "n1", "Nuit", None, "");
+        assert_eq!(depends_on(&node.task), [MERGE]);
+        node.task.depends = vec!["a".into()];
+        assert_eq!(depends_on(&node.task), [MERGE, "a"]);
+        node.task.power_off.after_merge = false;
+        assert_eq!(depends_on(&node.task), ["a"]);
     }
 
     #[test]

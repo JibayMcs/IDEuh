@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use ideuh_core::graph_model::edit::{self, EditNode, LinkRefusal, Positions};
 use ideuh_core::graph_model::layout::{
     Dir, EdgeEnds, EdgePorts, Endpoint, Endpoints, Layout, LayoutInput, LayoutOptions, MERGE,
-    NODE_H, NODE_W, OBJECTIVE, Placed, edge_ends, edge_shape, layout_graph,
+    NODE_H, NODE_W, OBJECTIVE, Placed, Spacing, edge_ends, edge_shape, layout_graph,
 };
 use ideuh_core::graph_model::selection::{
     CardBox, Rect, moved_group, nodes_in_rect, rect_between, snap_to, snapped_offset, toggle_id,
@@ -195,6 +195,33 @@ pub struct Progress {
     pub blocked: usize,
 }
 
+/// La dernière intercalation, que Ctrl+Z reprend tant que rien d'autre n'a changé.
+struct Undo {
+    before: Vec<EditNode>,
+    after: Vec<EditNode>,
+    /// Place choisie pour la fusion, avant.
+    merge: (Option<f64>, Option<f64>),
+}
+
+/// Même nœud, à l'arrondi et à l'ordre des dépendances près : un enregistrement peut les changer.
+fn same(a: &EditNode, b: &EditNode) -> bool {
+    let near = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() < 0.01,
+        (a, b) => a == b,
+    };
+    let content = |n: &EditNode| {
+        let mut n = n.clone();
+        (n.x, n.y) = (None, None);
+        n.task.depends.sort();
+        n
+    };
+    near(a.x, b.x) && near(a.y, b.y) && content(a) == content(b)
+}
+
+fn overlaps(a: &CardBox, b: &CardBox) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
 /// Descend un nœud posé jusqu'à ce qu'il ne recouvre plus aucune carte, puis l'y compte.
 fn clear_of(node: &mut EditNode, taken: &mut Vec<CardBox>) {
     let (Some(x), Some(mut y)) = (node.x, node.y) else {
@@ -287,6 +314,7 @@ pub struct Board {
     gesture: Option<Gesture>,
     /// Lien où la carte tenue s'intercale si elle est lâchée là.
     target: Option<(String, String)>,
+    undo: Option<Undo>,
     editing: bool,
     /// Projet piloté par une autre instance : on regarde, sans rien changer.
     read_only: bool,
@@ -324,6 +352,7 @@ impl Board {
             selected_link: None,
             gesture: None,
             target: None,
+            undo: None,
             editing: false,
             read_only: false,
         };
@@ -614,9 +643,28 @@ impl Board {
     }
 
     /// Lien sélectionné qui peut se retirer : ceux de l'objectif et de la fusion suivent des autres.
+    /// Celui de la fusion vers une extinction, lui, se retire.
     pub fn removable_link(&self) -> Option<&(String, String)> {
         let link = self.selected_link.as_ref();
-        link.filter(|(from, to)| !is_end(from) && !is_end(to))
+        link.filter(|(from, to)| !is_end(to) && (from == MERGE || !is_end(from)))
+    }
+
+    fn is_shutdown(&self, id: &str) -> bool {
+        self.node(id).is_some_and(|n| n.kind == NodeKind::Shutdown)
+    }
+
+    /// Des liens peuvent partir de cette carte : rien ne suit une extinction, et seules les
+    /// extinctions suivent la fusion.
+    pub fn has_exit(&self, id: &str) -> bool {
+        match id {
+            OBJECTIVE => false,
+            MERGE => self
+                .graph
+                .nodes
+                .iter()
+                .any(|n| n.kind == NodeKind::Shutdown),
+            _ => !self.is_shutdown(id),
+        }
     }
 
     /// Lien où la carte tenue va s'intercaler.
@@ -662,16 +710,21 @@ impl Board {
     /// n'y changent rien.
     pub fn progress(&self) -> Progress {
         let count = |check: fn(NodeState) -> bool| {
-            let nodes = self.server.iter();
+            let nodes = self.steps();
             nodes.filter(|n| check(n.state)).count()
         };
         Progress {
             // La règle du cœur, comme dans la liste des graphes.
             merged: count(NodeState::counts_as_merged),
-            total: self.server.len(),
+            total: self.steps().count(),
             active: count(NodeState::is_active),
             blocked: count(waits),
         }
+    }
+
+    /// Nœuds du cœur qui comptent dans l'avancement : les extinctions n'en sont pas.
+    fn steps(&self) -> impl Iterator<Item = &GraphNode> {
+        self.server.iter().filter(|n| n.kind != NodeKind::Shutdown)
     }
 
     /// Runs du graphe encore à relire et à fusionner.
@@ -800,7 +853,8 @@ impl Board {
             let reach = (HANDLE_R + 3.).max(8. / camera.zoom);
             let near = |(hx, hy): At| (x - hx).hypot(y - hy) <= reach;
             let nodes = || cards.iter().rev().filter(|c| !is_end(&c.id));
-            if let Some(card) = nodes().find(|c| near(self.handle_at(c))) {
+            let mut exits = cards.iter().rev().filter(|c| self.has_exit(&c.id));
+            if let Some(card) = exits.find(|c| near(self.handle_at(c))) {
                 return Hit::Handle(card.id.clone());
             }
             // Un nœud démarré n'attend plus rien : il n'a pas d'entrée à changer.
@@ -1314,23 +1368,30 @@ impl Board {
         true
     }
 
-    /// Lien sous le milieu de la carte tenue, si elle peut s'y intercaler : un nœud seul et sans
-    /// lien, pour que ranger des cartes ne change jamais le plan.
+    /// Lien sous le milieu de la carte tenue, si elle peut s'y intercaler : des nœuds sans lien,
+    /// pour que ranger des cartes liées ne change jamais le plan. Seule la carte tenue s'intercale,
+    /// les autres la suivent.
     fn aimed_link(&self) -> Option<(String, String)> {
         let Some(Gesture::Cards { starts, .. }) = &self.gesture else {
             return None;
         };
-        let [(id, ..)] = &starts[..] else {
-            return None;
-        };
+        let (id, ..) = starts.first()?;
         let nodes = edit::editable(&self.graph.nodes);
-        if !self.editing || !self.node_editable(id) || !edit::is_unlinked(&nodes, id) {
+        // Une extinction ne s'intercale pas, même « sans lien » pour le cœur.
+        let loose = |(id, ..): &(String, f64, f64)| {
+            self.node_editable(id) && !self.is_shutdown(id) && edit::is_unlinked(&nodes, id)
+        };
+        if !self.editing || !starts.iter().all(loose) {
             return None;
         }
+        let held = |other: &String| starts.iter().any(|(id, ..)| id == other);
         let card = self.cards.iter().find(|card| card.id == *id)?;
         let middle = (card.x + card.w / 2., card.y + card.h / 2.);
         let free = |link: &&Link| {
-            link.from != *id && link.to != *id && (link.to == MERGE || self.node_editable(&link.to))
+            !held(&link.from)
+                && !held(&link.to)
+                && link.from != MERGE
+                && (link.to == MERGE || self.node_editable(&link.to))
         };
         let links = self.links.iter().filter(free);
         let near = links.map(|link| (link.distance(middle), link));
@@ -1373,11 +1434,17 @@ impl Board {
             Some(Gesture::Cards {
                 grabbed, starts, ..
             }) => {
+                let before = self.before();
                 let moved = self.drop_cards(&starts);
                 Ok(match target {
                     // Le graphe entier s'enregistre, places comprises.
                     Some((from, to)) => {
-                        Some(self.edit(|nodes| edit::insert_between(&nodes, &grabbed, &from, &to)))
+                        let change =
+                            self.edit(|nodes| edit::insert_between(&nodes, &grabbed, &from, &to));
+                        let group: Vec<String> = starts.into_iter().map(|(id, ..)| id).collect();
+                        self.make_room(&group, &grabbed, &from, &to);
+                        self.remember(before);
+                        Some(change)
                     }
                     None => moved,
                 })
@@ -1405,8 +1472,16 @@ impl Board {
             },
             Some(Gesture::Entry { node, .. }) => match self.hit(at).card() {
                 // Jusqu'à l'objectif : le nœud n'attend plus rien.
-                Some(from) if from == OBJECTIVE => {
+                // Pas une extinction : sans rien à attendre, elle éteindrait dès le lancement.
+                Some(from) if from == OBJECTIVE && !self.is_shutdown(&node) => {
                     self.update_node(&node, |n| n.task.depends.clear())
+                }
+                // Jusqu'à la fusion : l'extinction la suit, et elle seule.
+                Some(from) if from == MERGE && self.is_shutdown(&node) => {
+                    self.update_node(&node, |n| {
+                        n.task.depends.clear();
+                        n.task.power_off.after_merge = true;
+                    })
                 }
                 Some(from) if !is_end(&from) && from != node => self.link(&from, &node).map(Some),
                 _ => Ok(None),
@@ -1470,14 +1545,17 @@ impl Board {
         Change::Structure
     }
 
-    /// Nouveau nœud au milieu de la vue, ou intercalé dans le lien sélectionné ; il devient la
-    /// sélection. `None` hors de l'édition.
+    /// Nouveau nœud au milieu de la vue, ou intercalé dans le lien sélectionné ; une extinction va
+    /// après la fusion. Il devient la sélection. `None` hors de l'édition.
     pub fn add(&mut self, kind: NodeKind, title: &str, repo: &str) -> Option<Change> {
         if !self.editing {
             return None;
         }
         let camera = self.camera?;
-        let editable = |(_, to): &(String, String)| to == MERGE || self.node_editable(to);
+        let shutdown = kind == NodeKind::Shutdown;
+        let editable = |(from, to): &(String, String)| {
+            !shutdown && from != MERGE && (to == MERGE || self.node_editable(to))
+        };
         let between = self.selected_link.clone().filter(editable);
         let middle = between.as_ref().and_then(|(from, to)| {
             let mut links = self.links.iter();
@@ -1500,11 +1578,8 @@ impl Board {
             at = (at.0 + 3. * GRID, at.1 + 3. * GRID);
         }
         let id = edit::new_node_id(self.graph.nodes.iter().map(|n| n.id.as_str()));
-        let mut node = edit::blank_node(kind, &id, title, Some(at), repo);
-        if between.is_some() {
-            // Deux cartes liées sont trop proches pour une troisième : elle se pose dessous.
-            clear_of(&mut node, &mut self.cards.clone());
-        }
+        let node = edit::blank_node(kind, &id, title, Some(at), repo);
+        let before = self.before();
         let change = self.edit(|mut nodes| {
             nodes.push(node);
             match &between {
@@ -1512,8 +1587,274 @@ impl Board {
                 None => nodes,
             }
         });
-        self.select(vec![id]);
+        if let Some((from, to)) = &between {
+            self.make_room(std::slice::from_ref(&id), &id, from, to);
+            self.remember(before);
+        }
+        if shutdown {
+            self.place_after_merge(&id);
+            self.walk_to(&id);
+        } else {
+            self.select(vec![id]);
+        }
         Some(change)
+    }
+
+    /// Les nœuds tels qu'ils sont, pour y revenir.
+    fn before(&self) -> (Vec<EditNode>, (Option<f64>, Option<f64>)) {
+        let nodes = self.graph.nodes.iter().map(EditNode::of).collect();
+        let merge = self.views.get(MERGE).map_or((None, None), |v| (v.x, v.y));
+        (nodes, merge)
+    }
+
+    fn remember(&mut self, (before, merge): (Vec<EditNode>, (Option<f64>, Option<f64>))) {
+        let after = self.graph.nodes.iter().map(EditNode::of).collect();
+        self.undo = Some(Undo {
+            before,
+            after,
+            merge,
+        });
+    }
+
+    /// Ctrl+Z : reprend la dernière intercalation, liens et places, en une étape. Sans effet si
+    /// autre chose a changé depuis.
+    pub fn undo(&mut self) -> Result<Option<Change>, Refusal> {
+        if !self.editing {
+            return Ok(None);
+        }
+        let Some(undo) = self.undo.take() else {
+            return Ok(None);
+        };
+        let now: Vec<EditNode> = self.graph.nodes.iter().map(EditNode::of).collect();
+        let untouched =
+            now.len() == undo.after.len() && now.iter().zip(&undo.after).all(|(a, b)| same(a, b));
+        if !untouched {
+            return Ok(None);
+        }
+        // Un nœud démarré depuis ne peut plus reculer.
+        let changed: Vec<String> = now
+            .iter()
+            .filter(|n| !undo.before.iter().any(|old| same(old, n)))
+            .map(|n| n.task.id.clone())
+            .collect();
+        self.editable(&changed)?;
+        if let Some(view) = self.views.get_mut(MERGE)
+            && (view.x, view.y) != undo.merge
+        {
+            (view.x, view.y) = undo.merge;
+            self.view_revision += 1;
+        }
+        Ok(Some(self.edit(|_| undo.before)))
+    }
+
+    /// Fait sa place à la carte `id`, intercalée entre `from` et `to` : elle se pose après `from`,
+    /// avec l'écart du graphe et à sa hauteur, puis `to` et sa suite reculent de ce qui manque.
+    /// `group` : les cartes tenues avec elle, qui gardent leur disposition autour.
+    fn make_room(&mut self, group: &[String], id: &str, from: &str, to: &str) {
+        let linked = |node: &str, on: &str| {
+            self.node(node)
+                .is_some_and(|n| n.depends.iter().any(|d| d == on))
+        };
+        if !linked(id, from) && !linked(to, id) {
+            return;
+        }
+        let down = self.look.dir() == Dir::Tb;
+        let wide = if self.look.spacing() == Spacing::Wide {
+            1.8
+        } else {
+            1.
+        };
+        // Les écarts de la disposition automatique : entre couches, puis entre cartes d'une couche.
+        let gap = if down { 56. } else { 72. } * wide;
+        let side = if down { 28. } else { 22. } * wide;
+        // Le long des liens, et en travers.
+        let main = |c: &CardBox| if down { c.y } else { c.x };
+        let cross = |c: &CardBox| if down { c.x } else { c.y };
+        let len = |c: &CardBox| if down { c.h } else { c.w };
+        let breadth = |c: &CardBox| if down { c.w } else { c.h };
+        let shift_main = |c: &mut CardBox, by: f64| {
+            *(if down { &mut c.y } else { &mut c.x }) += by;
+        };
+        let shift_cross = |c: &mut CardBox, by: f64| {
+            *(if down { &mut c.x } else { &mut c.y }) += by;
+        };
+
+        let mut cards = self.cards_unordered();
+        // Toujours dans le même ordre.
+        cards.sort_by(|a, b| a.id.cmp(&b.id));
+        let (ends, cards): (Vec<CardBox>, Vec<CardBox>) =
+            cards.into_iter().partition(|c| is_end(&c.id));
+        let (mut placed, mut others): (Vec<CardBox>, Vec<CardBox>) =
+            cards.into_iter().partition(|c| group.contains(&c.id));
+        let Some(grabbed) = placed.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let first = placed.iter().map(main).fold(f64::INFINITY, f64::min);
+        let last = placed.iter().map(|c| main(c) + len(c));
+        let span = last.fold(f64::NEG_INFINITY, f64::max) - first;
+        // Placé à la main, l'objectif ne suit pas les cartes : il faut le contourner.
+        let chosen = self.views.get(OBJECTIVE).is_some_and(|v| v.x.is_some());
+        let objective = ends.iter().find(|c| c.id == OBJECTIVE && chosen);
+        let tasks = |c: &&CardBox| !self.is_shutdown(&c.id);
+        let end_of = |list: &[CardBox]| {
+            let ends = list.iter().filter(tasks).map(|c| main(c) + len(c));
+            ends.fold(f64::NEG_INFINITY, f64::max)
+        };
+        let end = end_of(&others);
+        let next = others.iter().find(|c| c.id == to);
+
+        let (at, level) = match (others.iter().find(|c| c.id == from), next) {
+            (Some(from), _) => (main(from) + len(from) + gap, cross(from)),
+            // Depuis l'objectif : juste avant `to`, sans passer devant le début du graphe.
+            (None, Some(next)) => {
+                let start = match objective {
+                    Some(goal) => main(goal) + len(goal) + gap,
+                    None => {
+                        let starts = others.iter().filter(tasks).map(main);
+                        starts.fold(main(next), f64::min)
+                    }
+                };
+                (start.max(main(next) - gap - span), cross(next))
+            }
+            (None, None) => return,
+        };
+        let missing = next.map_or(0., |next| (at + span + gap - main(next)).max(0.));
+        let (along, across) = (at - first, level - cross(grabbed));
+        for card in &mut placed {
+            shift_main(card, along);
+            shift_cross(card, across);
+        }
+
+        // `to` et tout ce qui en dépend.
+        let mut after: HashSet<&str> = next.iter().map(|_| to).collect();
+        loop {
+            let found = self.graph.nodes.iter().filter(|n| {
+                !after.contains(n.id.as_str())
+                    && n.depends.iter().any(|d| after.contains(d.as_str()))
+            });
+            let found: Vec<&str> = found.map(|n| n.id.as_str()).collect();
+            if found.is_empty() {
+                break;
+            }
+            after.extend(found);
+        }
+        let mut moved: HashSet<String> = HashSet::new();
+        if missing > 0. {
+            for card in &mut others {
+                if after.contains(card.id.as_str()) {
+                    shift_main(card, missing);
+                    moved.insert(card.id.clone());
+                }
+            }
+        }
+        // Les extinctions d'après la fusion reculent avec elle.
+        let grown = (end_of(&others).max(end_of(&placed)) - end).max(0.);
+        let trails = |id: &str| {
+            self.node(id)
+                .is_some_and(|n| n.kind == NodeKind::Shutdown && n.power_off.after_merge)
+        };
+        for card in &mut others {
+            if grown > 0. && trails(&card.id) && !moved.contains(&card.id) {
+                shift_main(card, grown);
+                moved.insert(card.id.clone());
+            }
+        }
+
+        // Ce qu'une carte posée recouvre s'écarte en travers : d'abord la suite, puis le reste
+        // (branches parallèles) à mesure qu'il gêne.
+        let mut settled = placed;
+        settled.extend(objective.cloned());
+        others.sort_by(|a, b| {
+            let still = |c: &CardBox| !moved.contains(&c.id);
+            still(a)
+                .cmp(&still(b))
+                .then(cross(a).total_cmp(&cross(b)))
+                .then(main(a).total_cmp(&main(b)))
+        });
+        loop {
+            let found = others
+                .iter()
+                .position(|c| moved.contains(&c.id) || settled.iter().any(|s| overlaps(s, c)));
+            let Some(rank) = found else { break };
+            let mut card = others.remove(rank);
+            while let Some(over) = settled.iter().find(|s| overlaps(s, &card)) {
+                let by = cross(over) + breadth(over) + side - cross(&card);
+                shift_cross(&mut card, by);
+            }
+            settled.push(card);
+        }
+
+        let spots: HashMap<&str, At> = settled
+            .iter()
+            .chain(&others)
+            .map(|c| (c.id.as_str(), (c.x, c.y)))
+            .collect();
+        for node in &mut self.graph.nodes {
+            if let Some(&(x, y)) = spots.get(node.id.as_str()) {
+                (node.x, node.y) = (Some(x), Some(y));
+            }
+        }
+        self.relayout();
+        self.free_merge(group, to);
+    }
+
+    /// Une fusion placée à la main revient suivre les cartes si l'une la recouvre ou la dépasse.
+    fn free_merge(&mut self, group: &[String], to: &str) {
+        if self.views.get(MERGE).is_none_or(|v| v.x.is_none()) {
+            return;
+        }
+        let cards = self.cards_unordered();
+        let Some(merge) = cards.iter().find(|c| c.id == MERGE) else {
+            return;
+        };
+        let down = self.look.dir() == Dir::Tb;
+        let passed = |c: &CardBox| {
+            let beyond = if down {
+                c.y + c.h > merge.y
+            } else {
+                c.x + c.w > merge.x
+            };
+            to == MERGE && group.contains(&c.id) && beyond
+        };
+        let mut nodes = cards.iter().filter(|c| !is_end(&c.id));
+        if nodes.any(|c| overlaps(c, merge) || passed(c))
+            && let Some(view) = self.views.get_mut(MERGE)
+        {
+            (view.x, view.y) = (None, None);
+            self.view_revision += 1;
+            self.relayout();
+        }
+    }
+
+    /// Pose une carte juste après la fusion, à côté de celles qui y sont déjà. La fusion n'a sa
+    /// place qu'une fois les autres cartes fixées : à appeler après la modification.
+    fn place_after_merge(&mut self, id: &str) {
+        const GAP: f64 = 6. * GRID;
+        let Some(merge) = self.layout.nodes.get(MERGE) else {
+            return;
+        };
+        let down = self.look.dir() == Dir::Tb;
+        let snap = |v: f64| (v / GRID).ceil() * GRID;
+        let (w, h) = (self.body(id).0, self.height(id));
+        let (mut x, mut y) = if down {
+            (merge.x, snap(merge.y + self.height(MERGE) + GAP))
+        } else {
+            (snap(merge.x + self.body(MERGE).0 + GAP), merge.y)
+        };
+        let over = |c: &&CardBox, x: f64, y: f64| {
+            c.id != id && x < c.x + c.w && c.x < x + w && y < c.y + c.h && c.y < y + h
+        };
+        while let Some(card) = self.cards.iter().find(|c| over(c, x, y)) {
+            if down {
+                x = snap(card.x + card.w + 2. * GRID);
+            } else {
+                y = snap(card.y + card.h + 2. * GRID);
+            }
+        }
+        if let Some(node) = self.graph.nodes.iter_mut().find(|n| n.id == id) {
+            (node.x, node.y) = (Some(x), Some(y));
+        }
+        self.relayout();
     }
 
     /// Copie les nœuds sélectionnés ; les copies deviennent la sélection.
@@ -1592,7 +1933,10 @@ impl Board {
 
     /// Fait dépendre `to` de `from`.
     fn link(&mut self, from: &str, to: &str) -> Result<Change, Refusal> {
-        self.editable(&[to.to_string()])?;
+        // Depuis la fusion vers un autre nœud qu'une extinction, c'est ce refus qui s'explique.
+        if from != MERGE || self.is_shutdown(to) {
+            self.editable(&[to.to_string()])?;
+        }
         if let Some(reason) = edit::link_refusal(&edit::editable(&self.graph.nodes), from, to) {
             return Err(Refusal::Link {
                 reason,

@@ -925,3 +925,333 @@ fn a_link_is_drawn_backwards_from_the_entry() {
     assert_eq!(board.release(to), Ok(Some(Change::Structure)));
     assert!(waits_for(&board, "d").is_empty());
 }
+
+/// a -> b -> c, d seul, et une extinction après la fusion.
+fn with_shutdown() -> Board {
+    let mut board = board();
+    board.set_editing(true);
+    board.add(NodeKind::Shutdown, "Extinction", "").unwrap();
+    board.fit();
+    board
+}
+
+fn after_merge(board: &Board) -> bool {
+    board.node("n1").unwrap().power_off.after_merge
+}
+
+fn drawn(board: &Board, from: &str, to: &str) -> bool {
+    board.links().iter().any(|l| l.from == from && l.to == to)
+}
+
+fn entry_of(board: &Board, id: &str) -> At {
+    let (x, y) = corner(board, id);
+    board.camera().unwrap().to_screen((x, y + NODE_H / 2.))
+}
+
+fn merge_handle(board: &Board) -> At {
+    let card = board.cards().iter().find(|c| c.id == MERGE).unwrap();
+    board.camera().unwrap().to_screen(board.handle_at(card))
+}
+
+#[test]
+fn a_shutdown_is_added_just_after_the_merge() {
+    let mut board = board();
+    board.set_editing(true);
+    assert!(!board.has_exit(MERGE));
+    let a = corner(&board, "a");
+    board.add(NodeKind::Shutdown, "Extinction", "").unwrap();
+    assert_eq!(board.selected(), ["n1"]);
+    assert!(after_merge(&board) && drawn(&board, MERGE, "n1"));
+    assert_eq!(corner(&board, "a"), a);
+    let merge = board.cards().iter().find(|c| c.id == MERGE).unwrap();
+    assert!(corner(&board, "n1").0 >= merge.x + merge.w);
+    assert!(board.has_exit(MERGE) && !board.has_exit("n1"));
+    // La suivante se range à côté.
+    board.add(NodeKind::Shutdown, "Extinction", "").unwrap();
+    assert!(corner(&board, "n2").1 >= corner(&board, "n1").1 + NODE_H);
+
+    // Graphe vertical : en dessous.
+    let mut board = self::board();
+    let vertical = Look {
+        vertical: true,
+        ..board.look()
+    };
+    board.set_look(vertical);
+    board.set_editing(true);
+    board.add(NodeKind::Shutdown, "Extinction", "").unwrap();
+    let merge = board.cards().iter().find(|c| c.id == MERGE).unwrap();
+    assert!(corner(&board, "n1").1 >= merge.y + merge.h);
+}
+
+#[test]
+fn the_merge_link_of_a_shutdown_is_removed_then_drawn_again() {
+    let mut board = with_shutdown();
+    let at = halfway(&board, MERGE, "n1");
+    let at = board.camera().unwrap().to_screen(at);
+    click(&mut board, at, false);
+    assert!(board.removable_link().is_some());
+    assert_eq!(board.unlink(), Ok(Some(Change::Structure)));
+    assert!(!after_merge(&board) && !drawn(&board, MERGE, "n1"));
+
+    board.fit();
+    let from = merge_handle(&board);
+    assert_eq!(board.hit(from), Hit::Handle(MERGE.into()));
+    let to = middle(&board, "n1");
+    assert_eq!(drag(&mut board, from, to), Ok(Some(Change::Structure)));
+    assert!(after_merge(&board) && drawn(&board, MERGE, "n1"));
+
+    // Vers un nœud ordinaire : refusé.
+    board.fit();
+    let (from, to) = (merge_handle(&board), middle(&board, "d"));
+    assert!(matches!(
+        drag(&mut board, from, to),
+        Err(Refusal::Link {
+            reason: LinkRefusal::AfterMerge,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn the_entry_of_a_shutdown_is_drawn_to_the_merge() {
+    let mut board = with_shutdown();
+    let (from, to) = (entry_of(&board, "n1"), middle(&board, "d"));
+    assert_eq!(drag(&mut board, from, to), Ok(Some(Change::Structure)));
+    assert_eq!(waits_for(&board, "n1"), ["d"]);
+    board.fit();
+    let card = board.cards().iter().find(|c| c.id == MERGE).unwrap();
+    let to = (card.x + card.w / 2., card.y + card.h / 2.);
+    let to = board.camera().unwrap().to_screen(to);
+    let from = entry_of(&board, "n1");
+    // Déjà après la fusion : la tirer jusqu'à elle ne laisse que ce lien.
+    assert_eq!(drag(&mut board, from, to), Ok(Some(Change::Structure)));
+    assert!(after_merge(&board) && waits_for(&board, "n1").is_empty());
+}
+
+#[test]
+fn insertion_ignores_shutdowns_and_the_links_of_the_merge() {
+    let mut board = with_shutdown();
+    // Une carte seule, tenue sur le lien de la fusion.
+    let at = halfway(&board, MERGE, "n1");
+    carry(&mut board, "d", at);
+    assert_eq!(board.insertion(), None);
+    board.abort();
+    // Une extinction tenue sur un lien ordinaire.
+    let at = halfway(&board, "a", "b");
+    carry(&mut board, "n1", at);
+    assert_eq!(board.insertion(), None);
+    board.abort();
+    // Ajouter avec le lien de la fusion sélectionné ne s'y intercale pas.
+    let at = halfway(&board, MERGE, "n1");
+    let at = board.camera().unwrap().to_screen(at);
+    click(&mut board, at, false);
+    assert!(board.selected_link().is_some());
+    board.add(NodeKind::Notify, "Prévenir", "").unwrap();
+    assert!(waits_for(&board, "n2").is_empty() && after_merge(&board));
+}
+
+#[test]
+fn progress_ignores_shutdowns() {
+    let base = tempfile::tempdir().unwrap();
+    let mut planned = planned(base.path());
+    planned.graph.nodes[3].task.kind = NodeKind::Shutdown;
+    planned.graph.nodes[3].state = NodeState::Merged;
+    let progress = Board::new(planned).progress();
+    assert_eq!((progress.merged, progress.total), (0, 3));
+}
+
+/// Aucune carte n'en recouvre une autre.
+fn apart(board: &Board) {
+    let cards = board.cards();
+    for (i, a) in cards.iter().enumerate() {
+        for b in cards.iter().skip(i + 1) {
+            let apart =
+                a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+            assert!(apart, "{a:?} {b:?}");
+        }
+    }
+}
+
+/// Glisse « d » sur le lien et la lâche.
+fn drop_on(board: &mut Board, from: &str, to: &str) {
+    let at = halfway(board, from, to);
+    carry(board, "d", at);
+    assert_eq!(board.insertion(), Some(&(from.into(), to.into())));
+    let at = board.camera().unwrap().to_screen(at);
+    assert_eq!(board.release(at), Ok(Some(Change::Structure)));
+}
+
+/// `b` suit `a` sur la même ligne, avec l'écart du graphe.
+fn follows(board: &Board, a: &str, b: &str) {
+    let ((ax, ay), (bx, by)) = (corner(board, a), corner(board, b));
+    let w = board.body(a).0;
+    assert!(near((bx, by), (ax + w + 72., ay)), "{a} {b}");
+}
+
+/// `b` vient après `a`, à l'écart du graphe, sans changer de hauteur.
+fn ahead(board: &Board, a: &str, b: &str) {
+    let gap = corner(board, b).0 - corner(board, a).0 - board.body(a).0;
+    assert!((gap - 72.).abs() < 1e-6, "{a} {b} {gap}");
+}
+
+#[test]
+fn an_inserted_card_is_given_room() {
+    let mut board = board();
+    board.set_editing(true);
+    let a = corner(&board, "a");
+    let gap = corner(&board, "c").0 - corner(&board, "b").0;
+    drop_on(&mut board, "a", "b");
+    assert_eq!(corner(&board, "a"), a);
+    follows(&board, "a", "d");
+    ahead(&board, "d", "b");
+    let after = corner(&board, "c").0 - corner(&board, "b").0;
+    assert!((after - gap).abs() < 1e-6, "la suite recule d'autant");
+    apart(&board);
+}
+
+#[test]
+fn a_card_inserted_before_the_merge_shifts_nothing() {
+    let mut board = board();
+    board.set_editing(true);
+    let places = |board: &Board| ["a", "b", "c"].map(|id| corner(board, id));
+    let before = places(&board);
+    drop_on(&mut board, "c", MERGE);
+    assert_eq!(places(&board), before);
+    follows(&board, "c", "d");
+    assert!(corner(&board, MERGE).0 > corner(&board, "d").0 + NODE_W);
+    apart(&board);
+
+    // Une fusion placée à la main que la carte dépasserait la suit de nouveau.
+    let mut board = self::board();
+    board.set_editing(true);
+    let from = middle(&board, MERGE);
+    drag(&mut board, from, (from.0 + 30., from.1)).unwrap();
+    drop_on(&mut board, "c", MERGE);
+    assert!(corner(&board, MERGE).0 > corner(&board, "d").0 + NODE_W);
+    apart(&board);
+}
+
+#[test]
+fn a_card_inserted_after_the_objective_takes_the_start() {
+    let mut board = board();
+    board.set_editing(true);
+    let a = corner(&board, "a");
+    drop_on(&mut board, OBJECTIVE, "a");
+    assert_eq!(corner(&board, "d"), a);
+    follows(&board, "d", "a");
+    ahead(&board, "a", "b");
+    apart(&board);
+}
+
+#[test]
+fn room_is_made_downwards_in_a_vertical_graph() {
+    let mut board = board();
+    let vertical = Look {
+        vertical: true,
+        ..board.look()
+    };
+    board.set_look(vertical);
+    board.set_editing(true);
+    board.fit();
+    drop_on(&mut board, "a", "b");
+    let (a, d, b) = (
+        corner(&board, "a"),
+        corner(&board, "d"),
+        corner(&board, "b"),
+    );
+    assert!(near(d, (a.0, a.1 + NODE_H + 56.)), "{a:?} {d:?}");
+    assert!((b.1 - d.1 - NODE_H - 56.).abs() < 1e-6, "{d:?} {b:?}");
+    apart(&board);
+}
+
+/// a -> b -> c, d seul, et « e », branche parallèle de b, à la hauteur de a.
+fn forked() -> Board {
+    let base = tempfile::tempdir().unwrap();
+    let mut planned = planned(base.path());
+    let mut e = planned.graph.nodes[1].clone();
+    e.task.id = "e".into();
+    planned.graph.nodes.push(e);
+    let places = [(0., 0.), (308., 120.), (616., 120.), (0., 400.), (308., 0.)];
+    for (node, (x, y)) in planned.graph.nodes.iter_mut().zip(places) {
+        (node.x, node.y) = (Some(x), Some(y));
+    }
+    let mut board = Board::new(planned);
+    board.resize((1600., 900.));
+    board.fit();
+    board.set_editing(true);
+    board
+}
+
+#[test]
+fn a_parallel_branch_makes_way() {
+    let mut board = forked();
+    drop_on(&mut board, "a", "b");
+    follows(&board, "a", "d");
+    assert_eq!(corner(&board, "b"), (616., 120.), "à sa hauteur");
+    assert_eq!(corner(&board, "c"), (924., 120.));
+    assert!(corner(&board, "e").1 >= corner(&board, "d").1 + NODE_H);
+    apart(&board);
+}
+
+#[test]
+fn cards_dragged_together_keep_their_places() {
+    let mut board = board();
+    board.set_editing(true);
+    board.add(NodeKind::Test, "Tests", "").unwrap();
+    board.fit();
+    // « n1 » sous « d », loin des liens.
+    let (x, y) = corner(&board, "d");
+    carry(&mut board, "n1", (x + NODE_W / 2., y + 2.5 * NODE_H));
+    let at = board.camera().unwrap().to_screen((x, y));
+    board.release(at).unwrap();
+    board.fit();
+    let offset = |board: &Board| {
+        let (d, n) = (corner(board, "d"), corner(board, "n1"));
+        (n.0 - d.0, n.1 - d.1)
+    };
+    let before = offset(&board);
+    board.select(vec!["d".into(), "n1".into()]);
+    drop_on(&mut board, "a", "b");
+    assert!(near(offset(&board), before));
+    assert_eq!(waits_for(&board, "b"), ["d"]);
+    assert!(waits_for(&board, "n1").is_empty());
+    apart(&board);
+}
+
+#[test]
+fn a_node_added_in_a_link_is_given_room_too() {
+    let mut board = board();
+    board.set_editing(true);
+    let at = halfway(&board, "a", "b");
+    let at = board.camera().unwrap().to_screen(at);
+    click(&mut board, at, false);
+    board.add(NodeKind::Test, "Tests", "").unwrap();
+    follows(&board, "a", "n1");
+    ahead(&board, "n1", "b");
+    apart(&board);
+    assert_eq!(board.undo(), Ok(Some(Change::Structure)));
+    assert!(board.node("n1").is_none());
+    assert_eq!(waits_for(&board, "b"), ["a"]);
+}
+
+#[test]
+fn an_insertion_is_undone_in_one_step() {
+    let mut board = board();
+    board.set_editing(true);
+    let places = |board: &Board| ["a", "b", "c", "d", MERGE].map(|id| corner(board, id));
+    let before = places(&board);
+    drop_on(&mut board, "a", "b");
+    assert_eq!(board.undo(), Ok(Some(Change::Structure)));
+    assert_eq!(places(&board), before);
+    assert_eq!(waits_for(&board, "b"), ["a"]);
+    assert!(waits_for(&board, "d").is_empty());
+    assert_eq!(board.undo(), Ok(None), "une seule étape");
+
+    // Autre chose a changé depuis : rien n'est repris.
+    board.fit();
+    drop_on(&mut board, "a", "b");
+    let title = |n: &mut ideuh_core::graph_model::edit::EditNode| n.task.title = "Autre".into();
+    board.update_node("a", title).unwrap();
+    assert_eq!(board.undo(), Ok(None));
+    assert_eq!(waits_for(&board, "b"), ["d"]);
+}

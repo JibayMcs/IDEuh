@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{Context, SharedString};
+use gpui::{App, Context, SharedString};
 use ideuh_core::core::{Confirm, Core, WorkspaceId, executor};
 use ideuh_core::orchestrator::activity::{self, ProjectActivity};
 use ideuh_core::platform::Slash;
@@ -193,7 +193,7 @@ impl AppState {
     }
 
     /// Fichiers non enregistrés que la fermeture perdrait.
-    fn unsaved(&self, target: &CloseTarget, cx: &Context<Self>) -> Vec<PathBuf> {
+    pub fn unsaved(&self, target: &CloseTarget, cx: &App) -> Vec<PathBuf> {
         let concerned = self.workspaces().map(|workspace| workspace.read(cx));
         let concerned = concerned.filter(|workspace| match target {
             CloseTarget::Application | CloseTarget::Restart => true,

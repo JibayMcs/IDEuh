@@ -4,15 +4,18 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use chrono::{Local, TimeDelta};
 use gpui::{
     AnyView, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window, div,
 };
+use gpui_component::button::Button;
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme, WindowExt};
 use ideuh_core::core::{CoreEvent, WorkspaceId, executor};
 use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::orchestrator::activity;
+use ideuh_core::power::{self, Countdown, Interrupted};
 use ideuh_core::sysmon::NodeUsage;
 
 use super::activity_bar::activity_bar;
@@ -21,7 +24,7 @@ use super::close;
 use super::commands::{CheckUpdate, NextProject, PreviousProject, ZoomCenter};
 use super::debug;
 use super::home::HomeView;
-use super::i18n::t_with;
+use super::i18n::{t, t_with};
 use super::motion;
 use super::palette::tools::{self, Tools};
 use super::settings::SettingsView;
@@ -33,6 +36,37 @@ use super::titlebar::title_bar;
 use super::workspace::{View, WorkspaceView};
 use crate::app::{AppState, AutoAccepted, CommandFailed, Status, host};
 use crate::theme;
+
+/// Identifiant fixe : une seule extinction annoncée à la fois.
+struct PowerOffNotice;
+
+/// Extinction annoncée : l'avertissement reste affiché, avec son bouton d'annulation.
+fn power_off_notice(countdown: &Countdown) -> Notification {
+    let at = Local::now() + TimeDelta::from_std(countdown.delay).unwrap_or_default();
+    let at = at.format("%H:%M:%S").to_string();
+    let mut message = t_with(
+        "native.powerOff.message",
+        &[("graph", countdown.graph.as_str()), ("at", at.as_str())],
+    )
+    .to_string();
+    for what in &countdown.interrupts {
+        let what = match what {
+            Interrupted::Conversation => t("native.powerOff.conversation"),
+            Interrupted::Planning => t("native.powerOff.planning"),
+            Interrupted::Verification => t("native.powerOff.verification"),
+        };
+        message = format!("{message} {what}");
+    }
+    Notification::warning(message)
+        .title(t("native.powerOff.title"))
+        .id::<PowerOffNotice>()
+        .autohide(false)
+        .action(|_, _, _| {
+            Button::new("annuler-extinction")
+                .label(t("native.powerOff.cancel"))
+                .on_click(|_, _, _| power::cancel())
+        })
+}
 
 pub struct MainWindow {
     state: Entity<AppState>,
@@ -121,6 +155,13 @@ impl MainWindow {
                             Notification::info(t_with("native.gates.orphanReleased", &values))
                         };
                         window.push_notification(note, cx);
+                    }
+                    // Reste affichée jusqu'à l'annulation ou la fermeture par l'utilisateur.
+                    CoreEvent::PowerOff(Some(countdown)) => {
+                        window.push_notification(power_off_notice(countdown), cx);
+                    }
+                    CoreEvent::PowerOff(None) => {
+                        window.remove_notification::<PowerOffNotice>(cx);
                     }
                     _ => {}
                 },
