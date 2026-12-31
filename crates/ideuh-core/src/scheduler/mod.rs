@@ -1629,6 +1629,24 @@ pub(crate) fn pause(root: &Path, id: i64) -> Result<bool> {
     pause_waiting(root, id, VERIFY_STOP_WAIT)
 }
 
+/// Attend, jusqu'à `deadline`, que les vérifications d'un graphe dont la pause n'a pas été
+/// confirmée sortent. `true` si plus aucune ne tourne ; `false` si elles tournent encore ou si le
+/// graphe ne se lit pas (rien ne peut alors être confirmé).
+pub(crate) fn wait_stopped(root: &Path, id: i64, deadline: Instant) -> bool {
+    let Ok(db) = open_db(root) else { return false };
+    let Ok(graph) = load_graph(&db, id) else { return false };
+    let keys = verification_keys(root, id, &graph, false);
+    loop {
+        if !crate::tasks::verify::is_running(&keys) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// [`pause`] avec un délai d'attente de l'arrêt explicite (les tests le fixent).
 fn pause_waiting(root: &Path, id: i64, wait: Duration) -> Result<bool> {
     let _lease = crate::lease::ensure(root)?;
