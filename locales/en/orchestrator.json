@@ -98,6 +98,7 @@
     "shared": "shared"
   },
   "detail": {
+    "shutdown": "Shutdown",
     "goal": "Instructions",
     "copyGoal": "Copy instructions",
     "goalCopied": "Instructions copied",
@@ -257,7 +258,10 @@
       "merge": "When",
       "mergeWait": "Wait for the graph to merge",
       "mergeSkip": "Do not wait for the merge",
-      "help": "Without a time, the shutdown waits for the work in progress in IDEuh to finish (a graph that only waits for your decision does not hold it). A graph paused by a quota, which resumes on its own, holds it too. At the time set, the running graphs are paused and resume afterwards; if their stop is not confirmed, the computer stays on and the node says why. A conversation still working at the time set is interrupted (you can resume it); a planning run or the check of a task outside any graph is cut off, and the countdown says so. An integration or merge in progress is waited for first, 15 minutes at most. A 2-minute countdown is shown and can be cancelled. IDEuh must stay open."
+      "help": "Without a time, the shutdown waits for the work in progress in IDEuh, which must stay open. A 2-minute countdown, which can be cancelled, comes first.",
+      "helpMore": "Learn more",
+      "helpLess": "Show less",
+      "helpDetail": "A graph that only waits for your decision does not hold it; a graph paused by a quota, which resumes on its own, holds it. At the time set, the running graphs are paused and resume afterwards; if their stop is not confirmed, the computer stays on and the node says why. A conversation still working at the time set is interrupted (you can resume it); a planning run or the check of a task outside any graph is cut off, and the countdown says so. An integration or merge in progress is waited for first, 15 minutes at most."
     }
   },
   "empty": "Empty graph",

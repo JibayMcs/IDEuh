@@ -192,6 +192,12 @@ impl GraphView {
                 }
             }
             "delete" | "backspace" if plain => self.delete_selection(window, cx),
+            "z" if (key.modifiers.control || key.modifiers.platform)
+                && !key.modifiers.alt
+                && !key.modifiers.shift =>
+            {
+                self.undo(cx);
+            }
             _ => return,
         }
         cx.stop_propagation();
