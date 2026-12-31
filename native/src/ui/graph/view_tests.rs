@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext, Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, point, px,
+    VisualTestContext, point, px, size,
 };
 use gpui_component::Root;
 use ideuh_core::assistants::AssistantRegistry;
@@ -713,4 +713,160 @@ fn a_graph_keeps_its_look_and_is_exported(cx: &mut TestAppContext) {
             let _ = std::fs::remove_dir(dir);
         }
     }
+}
+
+#[gpui::test]
+fn the_bar_holds_the_settings_and_the_run_time(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("projet");
+    std::fs::create_dir(&root).unwrap();
+    let root = root.canonical().unwrap();
+    let id = planned(&root).graph.id;
+
+    let mut settings = Settings::default();
+    settings.analysis.index = false;
+    settings.terminal.shell = "/bin/sh".into();
+    let paths = AppPaths::under(base.path());
+    let (core, requests) = app::core(paths, SettingsState::new(settings));
+    let state = cx.update(|cx| {
+        gpui_component::init(cx);
+        let state = AppState::start(core.clone(), requests, cx);
+        state.update(cx, |state, _| {
+            state.set_settings_file(base.path().join("settings.toml"))
+        });
+        ui::init(&state, cx);
+        state
+    });
+    let slot = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view({
+        let slot = slot.clone();
+        move |window, cx| {
+            let view = cx.new(|cx| MainWindow::new(state, window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        }
+    });
+    let main: Entity<MainWindow> = slot.borrow_mut().take().unwrap();
+    let tab = tabs::open_folder(&core, Some(&root)).unwrap();
+    let project = wait(cx, "volets", |cx| {
+        main.read_with(cx, |main, _| main.project_view(&tab))
+    });
+    let center = project.read_with(cx, |p, _| p.center().clone());
+    let stored = || -> Planned {
+        let (core, root) = (core.clone(), root.slash());
+        executor::block_on(async move { graph_get(&core, &root, id).await }).unwrap()
+    };
+    cx.simulate_resize(size(px(1600.), px(800.)));
+    tabs::emit_project(&core, &root, ProjectEvent::GraphOpen { graph_id: id });
+    let graph: Entity<GraphView> = wait(cx, "graphe ouvert", |cx| {
+        let view = center.read_with(cx, |c, _| c.active().cloned())?;
+        view.read_with(cx, |v, _| v.board()?.camera())?;
+        Some(view)
+    });
+    let bounds =
+        |cx: &mut VisualTestContext, name: &'static str| wait(cx, name, |cx| cx.debug_bounds(name));
+    let frozen = |cx: &mut VisualTestContext| {
+        let settings = graph.update(cx, |view, cx| view.settings_for_test(cx));
+        let fixed = settings.iter().filter(|(_, reason)| reason.is_some());
+        fixed.map(|(id, _)| *id).collect::<Vec<_>>()
+    };
+
+    // Brouillon : tout se règle, pas de durée.
+    bounds(cx, "menu-graphe");
+    assert!(frozen(cx).is_empty());
+    assert!(cx.debug_bounds("duree-graphe").is_none());
+
+    // Une bascule d'un clic, un choix dans le menu au clavier.
+    let escalate = stored().graph.config.escalate;
+    let button = bounds(cx, "reglage-escalade");
+    cx.simulate_click(button.center(), Modifiers::default());
+    wait(cx, "escalade", |_| {
+        (stored().graph.config.escalate != escalate).then_some(())
+    });
+    let parallelism = stored().graph.config.parallelism;
+    let button = bounds(cx, "reglage-parallelisme");
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    // Le menu prend le focus pendant un dessin : les touches le trouvent au suivant.
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    // La valeur en cours est déjà choisie : « bas » passe à la suivante.
+    cx.simulate_keystrokes("down enter");
+    wait(cx, "parallélisme", |_| {
+        (stored().graph.config.parallelism == parallelism + 1).then_some(())
+    });
+
+    // Les explications du menu des vérifications passent à la ligne, sans être coupées.
+    let button = bounds(cx, "reglage-verification");
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    for name in ["explication-verification", "explication-securite"] {
+        let text = bounds(cx, name);
+        assert!(text.size.height > px(40.), "{name} : {text:?}");
+        assert!(text.right() <= px(1600.), "{name} : {text:?}");
+        assert!(text.size.width <= px(400.), "{name} : {text:?}");
+    }
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // La barre garde sa hauteur quand la largeur diminue, et ne déborde pas.
+    let height = bounds(cx, "barre-graphe").size.height;
+    for width in [1600., 1200., 1000., 850., 700.] {
+        cx.simulate_resize(size(px(width), px(800.)));
+        for _ in 0..3 {
+            cx.run_until_parked();
+        }
+        let bar = bounds(cx, "barre-graphe");
+        let menu = bounds(cx, "menu-graphe");
+        assert_eq!(bar.size.height, height, "{width}");
+        assert!(menu.right() <= bar.right(), "{width} : {menu:?} {bar:?}");
+        assert!(menu.bottom() <= bar.bottom(), "{width}");
+    }
+    // Très étroit : les réglages sont partis dans le menu « ... », qui s'ouvre.
+    cx.simulate_resize(size(px(500.), px(800.)));
+    wait(cx, "réglages repliés", |cx| {
+        cx.debug_bounds("reglage-escalade").is_none().then_some(())
+    });
+    assert_eq!(bounds(cx, "barre-graphe").size.height, height);
+    let button = bounds(cx, "menu-graphe");
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.simulate_resize(size(px(1600.), px(800.)));
+
+    for status in [GraphStatus::Running, GraphStatus::Paused, GraphStatus::Done] {
+        test_set_status(&root, id, status).unwrap();
+        tabs::emit_project(&core, &root, ProjectEvent::GraphChanged { graph_id: id });
+        wait(cx, "état relu", |cx| {
+            let now = graph.read_with(cx, |v, _| v.board().unwrap().graph().status);
+            (now == status).then_some(())
+        });
+        bounds(cx, "duree-graphe");
+        assert_eq!(
+            frozen(cx),
+            [
+                "reglage-executeur",
+                "reglage-modele",
+                "reglage-verification"
+            ],
+            "{status:?}"
+        );
+        assert_eq!(bounds(cx, "barre-graphe").size.height, height);
+    }
+
+    // Un clic sur la durée ouvre les statistiques.
+    let button = bounds(cx, "duree-graphe");
+    cx.simulate_click(button.center(), Modifiers::default());
+    bounds(cx, "statistiques");
 }

@@ -299,7 +299,7 @@ impl NodePanel {
     ) -> Self {
         let placeholder = match kind {
             NodeKind::Agent => "orchestrator.fix.agentPlaceholder",
-            NodeKind::Review => "orchestrator.fix.extraPlaceholder",
+            kind if kind.is_review() => "orchestrator.fix.extraPlaceholder",
             _ => "orchestrator.fix.instructionPlaceholder",
         };
         let instruction = cx.new(|cx| {
@@ -932,10 +932,7 @@ impl NodePanel {
     fn tabs(data: &NodeData) -> Vec<PanelTab> {
         let node = &data.node;
         let mut tabs = vec![PanelTab::Detail];
-        if matches!(
-            node.kind,
-            NodeKind::Agent | NodeKind::Explore | NodeKind::Review
-        ) {
+        if matches!(node.kind, NodeKind::Agent | NodeKind::Explore) || node.kind.is_review() {
             tabs.push(PanelTab::Journal);
         }
         if matches!(

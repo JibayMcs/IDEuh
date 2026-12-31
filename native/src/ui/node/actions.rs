@@ -66,7 +66,7 @@ impl ActionNode {
 /// Le nœud peut être corrigé par un nœud Correction.
 pub fn can_fix(n: ActionNode) -> bool {
     let blocked = n.state == NodeState::Blocked
-        && (n.report() || matches!(n.kind, NodeKind::Review | NodeKind::Approval));
+        && (n.report() || matches!(n.kind, NodeKind::Approval) || n.kind.is_review());
     blocked || (n.state == NodeState::Failed && n.kind != NodeKind::Agent)
 }
 

@@ -512,6 +512,8 @@ pub fn orphan_holds() -> Vec<OrphanHold> {
 /// pas confirmé jusqu'à la preuve de leur fin. `notify` reçoit un avis par scope gardé, puis
 /// chaque fin de garde (`None`).
 pub fn recover_orphans(notify: impl Fn(&OrphanHold, bool) + Send + Sync + 'static) {
+    // Clones de relecture de sécurité d'une instance disparue (voir `security::sweep_orphans`).
+    crate::security::sweep_orphans();
     let orphans = crate::platform::clean_orphan_scopes();
     for unit in &orphans.cleaned {
         eprintln!("[ideuh] scope orphelin {unit} arrêté");

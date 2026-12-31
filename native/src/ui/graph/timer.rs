@@ -14,7 +14,7 @@ pub fn now() -> i64 {
 }
 
 /// « 2:05 », « 1:02:05 ».
-fn clock(secs: i64) -> String {
+pub(super) fn clock(secs: i64) -> String {
     let (hours, minutes, secs) = (secs / 3600, secs / 60 % 60, secs % 60);
     match hours {
         0 => format!("{minutes}:{secs:02}"),

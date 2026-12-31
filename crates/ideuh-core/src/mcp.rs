@@ -26,7 +26,7 @@ use crate::assistants::AssistantId;
 use crate::error::{Error, Result, blocking};
 use crate::integration::RunInfo;
 use crate::orchestrator::{
-    GraphConfig, GraphNode, NodeEdit, NodeKind, NodeWarning, PlannedTask, load_graph, read_only_dirs,
+    GraphConfig, GraphNode, NodeEdit, NodeWarning, PlannedTask, VerifyMode, load_graph, read_only_dirs,
     read_only_warning, save_held, validate,
 };
 use crate::orchestrator::{GraphStatus, NodeState, store};
@@ -115,6 +115,17 @@ nettoyage (disk_cleanup), que l'utilisateur confirme dans IDEuh.
 
 Réponses allégées : graph_create, graph_update, graph_update_nodes et graph_get renvoient un résumé du graphe (réglages, état, message, problèmes du plan et, pour chaque nœud, id, titre, kind, état, message, dépendances, modèle, effort, palier) : ni consigne ni sortie. Pour la consigne ou la sortie d'un nœud, graph_get avec `nodeIds` (détail complet de ces nœuds) ; `detail: full` renvoie tout. graph_get garde les relectures en attente de décision, points numérotés. run_status ne montre la sortie que des vérifications en échec (60 dernières lignes) ; `full: true` montre toute la sortie.
 
+Déroulé d'un graphe (`config.verify`, `final` pour les nouveaux graphes) : chaque agent code et \
+lance ses propres tests ciblés (`checks` de son nœud), jamais la suite complète ; puis la relecture \
+et la relecture de sécurité, en parallèle ; puis une seule vérification finale avec toute la suite, \
+que IDEuh ajoute lui-même à la fin ; puis la fusion. Aucune vérification intermédiaire, quelle que \
+soit la taille du graphe : ne mets ni nœud `test` ni nœud `check`. Avec `each`, IDEuh vérifie chaque \
+nœud puis l'état intégré.
+
+Relecture de sécurité (`config.securityReview`) : quand le travail touche à des accès, des données \
+personnelles, du réseau, des fichiers reçus ou des commandes, propose-la à l'utilisateur ; ne \
+l'active jamais d'office.
+
 Règles de découpage (les mêmes que celles du Planner d'IDEuh) :
 {}
 
@@ -180,7 +191,7 @@ Claude les reçoivent en lecture seule ; Codex ne dispose pas de cette option, s
 Avant le lancement, IDEuh vérifie le bac à sable de l'autonomie auto et l'existence des commandes \
 des gates (y compris dans les worktrees) ; une gate qui ne peut pas tourner (code 126/127) \
 bloque le nœud au lieu d'envoyer l'agent en réparation.",
-        crate::orchestrator::planner::GRAPH_RULES
+        crate::orchestrator::planner::graph_rules(VerifyMode::Final)
     )
 }
 
@@ -201,7 +212,7 @@ fn node_schema() -> Value {
             "id": { "type": "string", "description": "Identifiant court et stable (t1, t2…)." },
             "title": { "type": "string" },
             "goal": { "type": "string", "description": "Consigne complète et autonome pour l'agent (ou la question d'un nœud explore, le message d'un notify, l'action d'un human)." },
-            "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "test", "review", "explore", "notify", "shutdown"], "description": "agent par défaut. shutdown éteint la machine de l'utilisateur : seulement s'il l'a demandé." },
+            "kind": { "type": "string", "enum": ["agent", "shell", "human", "approval", "check", "test", "review", "security", "explore", "notify", "shutdown"], "description": "agent par défaut. shutdown éteint la machine de l'utilisateur : seulement s'il l'a demandé." },
             "repo": { "type": "string", "description": "Dépôt où travaille le nœud, relatif à la racine du projet (api, apps/front…) ; vide : le dépôt racine. Obligatoire quand le projet contient plusieurs dépôts (voir project_config_get), sauf pour human, approval, notify et shutdown. paths et locks sont relatifs à ce dépôt." },
             "command": { "type": "string", "description": "Commande d'un nœud shell (ou d'un nœud test, à défaut de checks)." },
             "depends": { "type": "array", "items": { "type": "string" }, "description": "Identifiants des nœuds dont celui-ci a besoin." },
@@ -211,7 +222,7 @@ fn node_schema() -> Value {
                 "mode": { "type": "string", "enum": ["exclusive", "shared"] }
             }, "required": ["pattern", "mode"] } },
             "acceptance": { "type": "array", "items": { "type": "string" }, "description": "Critères d'acceptation vérifiables." },
-            "checks": { "type": "array", "items": { "type": "string" }, "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)." },
+            "checks": { "type": "array", "items": { "type": "string" }, "description": "Tests ciblés du nœud, lancés par l'agent lui-même avant de finir (graphe final) ; jamais la suite complète du projet, qui tourne une seule fois dans la vérification finale. Graphe each : vérifications du nœud, rapides." },
             "powerOff": { "type": "object", "description": "Nœud shutdown : quand éteindre, en plus de ses dépendances. Sans heure, l'extinction attend aussi la fin du travail en cours dans IDEuh ; à l'heure dite, les graphes en cours sont mis en pause. Aucun nœud ne peut dépendre d'un shutdown.", "properties": {
                 "at": { "type": "string", "description": "Heure locale, 2026-12-31T23:30." },
                 "afterMerge": { "type": "boolean", "description": "Une fois le run du graphe fusionné." }
@@ -239,6 +250,8 @@ fn config_schema() -> Value {
             "plannerModel": { "type": "string", "description": "Modèle du Planner (replanification) : alias (opus, sonnet, haiku) ou identifiant complet." },
             "plannerExecutor": { "type": "string", "enum": executors(), "description": "Assistant du Planner (replanification)." },
             "escalate": { "type": "boolean", "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier." },
+            "verify": { "type": "string", "enum": ["final", "each"], "description": "Vérifications : final (nouveaux graphes) : chaque agent code et lance ses tests ciblés, jamais la suite complète ; une seule vérification finale avec toute la suite, ajoutée par IDEuh à la fin, aucune vérification intermédiaire ; each : IDEuh vérifie chaque nœud puis l'état intégré." },
+            "securityReview": { "type": "boolean", "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, en parallèle de la relecture, avant la vérification finale. Faux par défaut : à proposer à l'utilisateur quand le travail touche à des accès, des données personnelles, du réseau, des fichiers reçus ou des commandes, sans l'activer d'office." },
             "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." },
             "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé." }
         }
@@ -445,7 +458,7 @@ fn tools() -> Value {
         ),
         tool(
             "run_status",
-            "Run d'intégration ouvert d'un dépôt (un par dépôt du projet) : branche, branche cible, tâches intégrées ou en file, résultats des vérifications (nom, réussite, code, durée). La sortie n'est donnée que pour les vérifications en échec, sur leurs 60 dernières lignes ; `full: true` donne toute la sortie de toutes.",
+            "Run d'intégration ouvert d'un dépôt (un par dépôt du projet) : branche, branche cible, tâches intégrées ou en file, résultats des vérifications (nom, réussite, code, durée), raison qui retient la fusion (`mergeBlocker`) et dernière vérification demandée par run_verify (`verification`). La sortie n'est donnée que pour les vérifications en échec, sur leurs 60 dernières lignes ; `full: true` donne toute la sortie de toutes.",
             json!({
                 "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." },
                 "full": { "type": "boolean", "description": "Toute la sortie de toutes les vérifications (false par défaut)." },
@@ -453,8 +466,16 @@ fn tools() -> Value {
             &[],
         ),
         tool(
+            "run_verify",
+            "Lance toutes les vérifications activées sur l'état actuel du run ouvert d'un dépôt, sans les relancer si cet état exact les a déjà passées. Rend la main tout de suite : le résultat se lit avec run_status (champ `verification`). À utiliser quand run_merge refuse un run pas entièrement vérifié (nœud final ignoré, run partagé par plusieurs graphes, tâche intégrée sans vérification).",
+            json!({
+                "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." }
+            }),
+            &[],
+        ),
+        tool(
             "run_merge",
-            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh, sauf bypass des permissions actif : la fusion part alors sans confirmation, n'appelle donc cet outil qu'après l'accord de l'utilisateur dans la conversation (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base).",
+            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh, sauf bypass des permissions actif : la fusion part alors sans confirmation, n'appelle donc cet outil qu'après l'accord de l'utilisateur dans la conversation (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base). Refusée aussi tant que toutes les vérifications activées n'ont pas réussi sur l'état exact du run : lancer run_verify, puis recommencer.",
             json!({
                 "cleanup": { "type": "boolean", "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut." },
                 "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." }
@@ -799,7 +820,7 @@ pub fn answer(core: &Core, call: Call, mut stream: UnixStream) {
 
 /// Outils qui pilotent l'orchestrateur ou écrivent sa configuration (gates, worktrees) : refusés
 /// quand une autre instance tient le bail.
-const ORCHESTRATION_TOOLS: [&str; 15] = [
+const ORCHESTRATION_TOOLS: [&str; 16] = [
     "project_config_set",
     "graph_create",
     "graph_update",
@@ -813,6 +834,7 @@ const ORCHESTRATION_TOOLS: [&str; 15] = [
     "node_action",
     "node_pause_after",
     "run_abandon",
+    "run_verify",
     "run_merge",
     "disk_cleanup",
 ];
@@ -915,7 +937,7 @@ fn call_tool(core: &Core, call: &Call) -> Result<Value> {
             changed(core, root, id);
             let head = match created {
                 Some(n) => format!("Nœud de correction « {n} » créé ; le nœud se relancera après lui."),
-                None if target.kind == NodeKind::Review && target.review.is_some() => {
+                None if target.kind.is_review() && target.review.is_some() => {
                     let titles: Vec<&str> = request
                         .dismiss
                         .iter()
@@ -1005,9 +1027,21 @@ fn call_tool(core: &Core, call: &Call) -> Result<Value> {
             project_view(core, root)
         }
         "run_status" => match crate::integration::run_info(root, a["repo"].as_str().unwrap_or_default())? {
-            Some(run) => run_view(run, a["full"].as_bool().unwrap_or(false)),
+            Some(run) => {
+                let repo = run.repo.clone();
+                let mut view = run_view(run, a["full"].as_bool().unwrap_or(false))?;
+                view["mergeBlocker"] = json!(crate::integration::merge_blocker(root, &repo)?);
+                view["verification"] = json!(crate::integration::run_verification(root, &repo));
+                Ok(view)
+            }
             None => Ok(json!("Aucun run ouvert : rien n'a encore été intégré.")),
         },
+        "run_verify" => {
+            crate::integration::spawn_verify(core, root, a["repo"].as_str().unwrap_or_default())?;
+            Ok(json!(
+                "Vérification du run lancée : son résultat est dans run_status, champ `verification`."
+            ))
+        }
         "run_merge" => merge(
             core,
             root,
@@ -1461,7 +1495,9 @@ fn merged_config(root: &Path, current: &GraphConfig, patch: &Value) -> Result<Gr
                 "plannerModel",
                 "plannerExecutor",
                 "escalate",
+                "verify",
                 "readOnlyPaths",
+                "securityReview",
             ]
             .contains(&k.as_str())
             {
@@ -1982,7 +2018,7 @@ mod tests {
     fn tools_are_well_formed() {
         let tools = tools();
         let tools = tools.as_array().unwrap();
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 24);
         for t in tools {
             assert!(t["name"].as_str().is_some_and(|n| !n.is_empty()));
             assert_eq!(t["inputSchema"]["type"], "object");

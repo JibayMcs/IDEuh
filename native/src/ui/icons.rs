@@ -65,6 +65,7 @@ gpui_kit_assets::icon_assets!(
         FlaskConical,
         Focus,
         FolderOpen,
+        Gauge,
         GitBranch,
         GitCommitHorizontal,
         GitFork,
@@ -116,6 +117,7 @@ gpui_kit_assets::icon_assets!(
         Telescope,
         Terminal,
         Trash,
+        TrendingUp,
         TriangleAlert,
         Unlink,
         UserPen,
@@ -314,6 +316,8 @@ mod tests {
             IconName::PanelRightClose,
             IconName::CircleDollarSign,
             IconName::Ellipsis,
+            IconName::Gauge,
+            IconName::TrendingUp,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

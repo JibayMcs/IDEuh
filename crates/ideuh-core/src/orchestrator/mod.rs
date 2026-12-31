@@ -44,6 +44,9 @@ pub enum NodeKind {
     /// Relecture de tout le travail intégré par un Claude en lecture seule (`goal` : ce qu'il
     /// doit regarder en priorité).
     Review,
+    /// Relecture de sécurité du travail intégré : `/security-review` de Claude Code, en lecture
+    /// seule (`goal` : ce qu'il doit regarder en priorité). Voir `security.rs`.
+    Security,
     /// Exploration en lecture seule (`goal` : la question) : le rapport est transmis aux
     /// nœuds qui en dépendent.
     Explore,
@@ -55,6 +58,11 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
+    /// Le nœud rend une relecture : des points à corriger, écarter ou valider.
+    pub fn is_review(self) -> bool {
+        matches!(self, NodeKind::Review | NodeKind::Security)
+    }
+
     /// Le nœud travaille dans un dépôt (worktree d'une tâche ou du run) ; les autres (décision,
     /// validation, alerte) n'en ont pas besoin.
     pub fn uses_repo(self) -> bool {
@@ -462,6 +470,17 @@ fn find_cycle(tasks: &[PlannedTask]) -> Option<Vec<String>> {
 // Graphes
 // ---------------------------------------------------------------------------
 
+/// Qui vérifie le travail des agents.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum VerifyMode {
+    /// Chaque agent vérifie ce qu'il touche pendant son tour ; IDEuh ne relance rien derrière lui
+    /// ni à l'intégration : la suite complète tourne dans un nœud final.
+    Final,
+    /// IDEuh vérifie chaque nœud, puis l'état intégré. Mode des graphes enregistrés sans ce champ.
+    Each,
+}
+
 /// Réglages d'exécution, choisis sur l'écran d'approbation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -482,9 +501,12 @@ pub struct GraphConfig {
     pub planner_executor: AssistantId,
     /// Escalade des agents (échelle de modèles des préférences).
     pub escalate: bool,
+    pub verify: VerifyMode,
     /// Dossiers en lecture seule pour tous les agents du graphe (absolus, ou `~/…`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_only_paths: Vec<String>,
+    /// Relecture de sécurité ajoutée au lancement s'il n'y en a pas (nœud `security`).
+    pub security_review: bool,
 }
 
 impl GraphConfig {
@@ -507,10 +529,14 @@ impl GraphConfig {
                 executor: s.assistants.agents,
                 planner_executor: s.assistants.planner,
                 escalate: s.assistants.escalation,
+                verify: VerifyMode::Final,
                 ..d
             };
         }
-        Self::default()
+        Self {
+            verify: VerifyMode::Final,
+            ..Self::default()
+        }
     }
 }
 
@@ -525,7 +551,10 @@ impl Default for GraphConfig {
             executor: AssistantId::default(),
             planner_executor: AssistantId::default(),
             escalate: false,
+            // Sert aux champs absents d'un graphe enregistré : comportement d'avant.
+            verify: VerifyMode::Each,
             read_only_paths: vec![],
+            security_review: false,
         }
     }
 }
@@ -568,6 +597,12 @@ impl NodeState {
 
     pub fn is_active(self) -> bool {
         Self::ACTIVE.contains(&self)
+    }
+
+    /// Occupe une place de parallélisme d'agent, pour un nœud dont le fil tourne : pas quand le
+    /// travail rendu attend les gates ou la file d'intégration.
+    pub fn holds_slot(self) -> bool {
+        !matches!(self, NodeState::Verifying | NodeState::Queued | NodeState::Integrating)
     }
 
     /// Libère les dépendants.
@@ -748,6 +783,19 @@ pub struct GraphSummary {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn saved_graphs_verify_each_node_and_new_ones_at_the_end() {
+        let saved: GraphConfig = serde_json::from_str(r#"{ "parallelism": 3 }"#).unwrap();
+        assert_eq!(saved.verify, VerifyMode::Each);
+        assert_eq!(GraphConfig::defaults().verify, VerifyMode::Final);
+        let json = serde_json::to_string(&GraphConfig::defaults()).unwrap();
+        assert!(json.contains(r#""verify":"final""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<GraphConfig>(&json).unwrap().verify,
+            VerifyMode::Final
+        );
+    }
 
     pub(super) fn task(id: &str, deps: &[&str]) -> PlannedTask {
         PlannedTask {

@@ -123,11 +123,6 @@ fn graft(
             |r| r.get(0),
         )
         .map_err(sql)?;
-    // Placé sous le nœud qui a buté quand celui-ci a une position choisie.
-    let (x, y) = match (node.x, node.y) {
-        (Some(x), Some(y)) => (Some(x), Some(y + 140.0)),
-        _ => (None, None),
-    };
     let (state, message) = if target.confirm {
         (
             NodeState::Blocked,
@@ -139,8 +134,8 @@ fn graft(
         (NodeState::Pending, None)
     };
     db.execute(
-        "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, message, task_id, executor, instruction, x, y)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, message, task_id, executor, instruction)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             graph.id,
             id,
@@ -150,9 +145,7 @@ fn graft(
             message,
             node.task_id,
             node.executor,
-            report,
-            x,
-            y
+            report
         ],
     )
     .map_err(sql)?;
@@ -467,6 +460,8 @@ mod tests {
         };
         let pass = || with_plan(&root, id, || advance(&ctx)).unwrap();
         let marked = |node: &str| node_of(&load_graph(&db, id).unwrap(), node).unwrap().pause_after;
+        // Graphe parti sans `start` : la vérification finale s'ajoute au premier passage.
+        assert!(matches!(pass(), Next::Again));
         // En attente d'accord : pas de pause, la marque reste sur le relais.
         assert!(matches!(pass(), Next::Go(_)));
         assert!(marked("a-p1") && !marked("a"));

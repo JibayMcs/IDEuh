@@ -288,7 +288,7 @@ pub fn ensure_state_dir(root: &Path) -> Result<PathBuf> {
 }
 
 /// Schéma de la base, par version (`PRAGMA user_version`) : chaque étape part de la précédente.
-const MIGRATIONS: [&str; 13] = [
+const MIGRATIONS: [&str; 15] = [
     "CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY,
              slug TEXT NOT NULL UNIQUE,
@@ -438,6 +438,18 @@ const MIGRATIONS: [&str; 13] = [
     // Point de pause à la fin d'un nœud : 0 aucun, 1 posé, 2 posé sur un nœud déjà arrêté
     // (scheduler/pause_point.rs).
     "ALTER TABLE graph_nodes ADD COLUMN pause_after INTEGER NOT NULL DEFAULT 0;",
+    // Arbres d'un run qui ont passé les gates activées (`gates`), exigés pour le fusionner
+    // (integration/verified.rs).
+    "CREATE TABLE run_verifications (
+         run_id INTEGER NOT NULL,
+         tree TEXT NOT NULL,
+         gates TEXT NOT NULL,
+         at INTEGER NOT NULL,
+         PRIMARY KEY (run_id, tree)
+     );",
+    // Tête du run juste avant la fusion de chaque tâche (integration.rs) : la reprise après une
+    // fermeture en pleine fusion y revient.
+    "ALTER TABLE run_items ADD COLUMN base TEXT;",
 ];
 
 /// Nombre de sauvegardes d'avant migration conservées à côté de la base.

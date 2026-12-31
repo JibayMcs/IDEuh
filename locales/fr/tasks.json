@@ -66,7 +66,8 @@
     "title": "Fusionner la tâche",
     "confirm": "Fusionner « {title} » ({branch}) dans {target} ?\n\nLe travail non commité de la tâche est d'abord commité sur sa branche.",
     "confirmWorking": "Claude travaille encore sur « {title} ». Fusionner quand même {branch} dans {target} ?\n\nLe travail non commité de la tâche est d'abord commité sur sa branche.",
-    "done": "Tâche fusionnée : {summary}"
+    "done": "Tâche fusionnée : {summary}",
+    "unverified": "Cette tâche n'a pas de vérification réussie et à jour : la fusion se fait sans que les gates du projet aient été passées sur ce travail."
   },
   "remove": {
     "title": "Supprimer la tâche",

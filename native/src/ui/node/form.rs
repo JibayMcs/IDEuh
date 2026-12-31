@@ -31,13 +31,14 @@ use crate::ui::settings::assistant_name;
 
 mod shutdown;
 
-const KINDS: [NodeKind; 10] = [
+const KINDS: [NodeKind; 11] = [
     NodeKind::Agent,
     NodeKind::Explore,
     NodeKind::Shell,
     NodeKind::Check,
     NodeKind::Test,
     NodeKind::Review,
+    NodeKind::Security,
     NodeKind::Approval,
     NodeKind::Human,
     NodeKind::Notify,
@@ -591,7 +592,7 @@ impl Render for NodeForm {
             let menu = Self::menu("form-executeur", shown, hint, options, cx);
             add(labelled(t("orchestrator.executor.label"), menu, None, cx));
         }
-        if has(&[NodeKind::Agent, NodeKind::Explore, NodeKind::Review]) {
+        if has(&[NodeKind::Agent, NodeKind::Explore]) || kind.is_review() {
             // Sans proposition, simple champ texte.
             let typed = self.other_model || models.is_empty();
             let menu = (!models.is_empty()).then(|| {
@@ -672,7 +673,7 @@ impl Render for NodeForm {
                 ));
             }
         }
-        if has(&[NodeKind::Agent, NodeKind::Explore, NodeKind::Review]) {
+        if has(&[NodeKind::Agent, NodeKind::Explore]) || kind.is_review() {
             add(labelled(
                 t("orchestrator.detail.readOnlyPaths"),
                 div().children(self.area(Field::ReadOnly, 52.)),

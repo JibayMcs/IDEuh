@@ -12,6 +12,7 @@ use gpui_component::diff::Diff;
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use ideuh_core::orchestrator::{NodeKind, VerifyMode};
 use ideuh_core::scheduler::ChatEntry;
 
 use super::live::{LiveGate, LivePhase};
@@ -345,6 +346,15 @@ impl NodePanel {
             })
             .collect();
         let empty = phases.is_empty();
+        // Vérification finale : l'agent ne lance que ses propres vérifications, la suite complète
+        // tourne dans le nœud final.
+        let final_check =
+            data.config.verify == VerifyMode::Final && data.node.kind == NodeKind::Agent;
+        let waiting_key = if final_check {
+            "orchestrator.checks.finalNode"
+        } else {
+            "orchestrator.checks.empty"
+        };
         v_flex()
             .id("verifications-noeud")
             .size_full()
@@ -353,11 +363,7 @@ impl NodePanel {
             .gap_3()
             .p_3()
             .when(empty, |list| {
-                list.child(
-                    div()
-                        .text_color(muted)
-                        .child(t("orchestrator.checks.empty")),
-                )
+                list.child(div().text_color(muted).child(t(waiting_key)))
             })
             .children(phases)
             .into_any_element()

@@ -56,6 +56,7 @@ pub mod reviewer;
 pub mod run;
 pub mod scheduler;
 pub mod search;
+mod security;
 pub mod settings;
 pub mod slash;
 pub mod sql_enum;

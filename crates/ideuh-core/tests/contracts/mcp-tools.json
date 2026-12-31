@@ -99,6 +99,7 @@
                     "check",
                     "test",
                     "review",
+                    "security",
                     "explore",
                     "notify",
                     "shutdown"
@@ -161,7 +162,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)."
+                  "description": "Tests ciblés du nœud, lancés par l'agent lui-même avant de finir (graphe final) ; jamais la suite complète du projet, qui tourne une seule fois dans la vérification finale. Graphe each : vérifications du nœud, rapides."
                 },
                 "powerOff": {
                   "type": "object",
@@ -270,6 +271,18 @@
                 "type": "boolean",
                 "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier."
               },
+              "verify": {
+                "type": "string",
+                "enum": [
+                  "final",
+                  "each"
+                ],
+                "description": "Vérifications : final (nouveaux graphes) : chaque agent code et lance ses tests ciblés, jamais la suite complète ; une seule vérification finale avec toute la suite, ajoutée par IDEuh à la fin, aucune vérification intermédiaire ; each : IDEuh vérifie chaque nœud puis l'état intégré."
+              },
+              "securityReview": {
+                "type": "boolean",
+                "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, en parallèle de la relecture, avant la vérification finale. Faux par défaut : à proposer à l'utilisateur quand le travail touche à des accès, des données personnelles, du réseau, des fichiers reçus ou des commandes, sans l'activer d'office."
+              },
               "pauseAt": {
                 "type": "integer",
                 "minimum": 0,
@@ -334,6 +347,7 @@
                     "check",
                     "test",
                     "review",
+                    "security",
                     "explore",
                     "notify",
                     "shutdown"
@@ -396,7 +410,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "Commandes de vérification propres au nœud (rapides pour un agent : les suites de tests lourdes vont dans un nœud test)."
+                  "description": "Tests ciblés du nœud, lancés par l'agent lui-même avant de finir (graphe final) ; jamais la suite complète du projet, qui tourne une seule fois dans la vérification finale. Graphe each : vérifications du nœud, rapides."
                 },
                 "powerOff": {
                   "type": "object",
@@ -537,6 +551,18 @@
               "escalate": {
                 "type": "boolean",
                 "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier."
+              },
+              "verify": {
+                "type": "string",
+                "enum": [
+                  "final",
+                  "each"
+                ],
+                "description": "Vérifications : final (nouveaux graphes) : chaque agent code et lance ses tests ciblés, jamais la suite complète ; une seule vérification finale avec toute la suite, ajoutée par IDEuh à la fin, aucune vérification intermédiaire ; each : IDEuh vérifie chaque nœud puis l'état intégré."
+              },
+              "securityReview": {
+                "type": "boolean",
+                "description": "Relecture de sécurité : au lancement, ajoute un nœud security (/security-review de Claude Code) après les derniers nœuds de code, en parallèle de la relecture, avant la vérification finale. Faux par défaut : à proposer à l'utilisateur quand le travail touche à des accès, des données personnelles, du réseau, des fichiers reçus ou des commandes, sans l'activer d'office."
               },
               "pauseAt": {
                 "type": "integer",
@@ -1022,7 +1048,7 @@
     },
     {
       "name": "run_status",
-      "description": "Run d'intégration ouvert d'un dépôt (un par dépôt du projet) : branche, branche cible, tâches intégrées ou en file, résultats des vérifications (nom, réussite, code, durée). La sortie n'est donnée que pour les vérifications en échec, sur leurs 60 dernières lignes ; `full: true` donne toute la sortie de toutes.",
+      "description": "Run d'intégration ouvert d'un dépôt (un par dépôt du projet) : branche, branche cible, tâches intégrées ou en file, résultats des vérifications (nom, réussite, code, durée), raison qui retient la fusion (`mergeBlocker`) et dernière vérification demandée par run_verify (`verification`). La sortie n'est donnée que pour les vérifications en échec, sur leurs 60 dernières lignes ; `full: true` donne toute la sortie de toutes.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1043,8 +1069,26 @@
       }
     },
     {
+      "name": "run_verify",
+      "description": "Lance toutes les vérifications activées sur l'état actuel du run ouvert d'un dépôt, sans les relancer si cet état exact les a déjà passées. Rend la main tout de suite : le résultat se lit avec run_status (champ `verification`). À utiliser quand run_merge refuse un run pas entièrement vérifié (nœud final ignoré, run partagé par plusieurs graphes, tâche intégrée sans vérification).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine."
+          },
+          "project": {
+            "type": "string",
+            "description": "Projet visé (chemin ou nom, voir project_list) ; par défaut celui de cette conversation ou du dossier courant."
+          }
+        },
+        "required": []
+      }
+    },
+    {
       "name": "run_merge",
-      "description": "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh, sauf bypass des permissions actif : la fusion part alors sans confirmation, n'appelle donc cet outil qu'après l'accord de l'utilisateur dans la conversation (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base).",
+      "description": "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh, sauf bypass des permissions actif : la fusion part alors sans confirmation, n'appelle donc cet outil qu'après l'accord de l'utilisateur dans la conversation (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base). Refusée aussi tant que toutes les vérifications activées n'ont pas réussi sur l'état exact du run : lancer run_verify, puis recommencer.",
       "inputSchema": {
         "type": "object",
         "properties": {

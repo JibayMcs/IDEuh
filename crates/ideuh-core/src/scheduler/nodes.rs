@@ -4,6 +4,7 @@
 use super::agent::run_agent;
 use super::*;
 use crate::gates::Gate;
+use crate::orchestrator::VerifyMode;
 use crate::reviewer::{Finding, Review, Severity};
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -48,16 +49,18 @@ pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
         // Jamais lancé : l'extinction est décidée hors du graphe (power.rs).
         NodeKind::Shutdown => Ok(()),
         NodeKind::Shell => run_shell(ctx, &node),
-        NodeKind::Check | NodeKind::Test => run_check(ctx, &node),
+        NodeKind::Check | NodeKind::Test => run_check(ctx, &graph, &node),
         NodeKind::Review => run_review(ctx, &graph, &node),
+        NodeKind::Security => run_security(ctx, &graph, &node),
         NodeKind::Explore => run_explore(ctx, &graph, &node),
         NodeKind::Agent => run_agent(ctx, &graph, &node),
     }
 }
 
 /// Jalon de vérification ou nœud de tests : commandes du nœud (sinon gates du projet) sur
-/// l'état intégré, dans la file des vérifications.
-fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
+/// l'état intégré, dans la file des vérifications. Graphe en vérification finale : un échec se
+/// corrige tout seul (final_check.rs) avant d'attendre l'utilisateur.
+fn run_check(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     // Inscrite avant tout lancement : une pause ou une annulation la voit, l'annule et attend
     // sa sortie (comme une vérification de tâche). Annulée pendant l'attente de la précédente
@@ -95,10 +98,20 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             .map(|(i, c)| Gate::new(&format!("{label} {}", i + 1), c, ""))
             .collect()
     };
+    let project = commands.is_empty();
+    let last = graph.config.verify == VerifyMode::Final;
+    // Même arbre, mêmes gates, déjà réussies : rien à relancer.
+    if last && project && gates.iter().any(|g| g.enabled) && crate::integration::is_verified(&ctx.root, &node.repo)? {
+        ctx.set_output(
+            &node.id,
+            "L'état intégré a déjà passé toutes les vérifications activées : rien à relancer.",
+        )?;
+        return ctx.set(&node.id, NodeState::Merged, None);
+    }
+    let fixable = final_check::may_correct(graph, node, &ctx.settings.assistants.correction_rungs);
     let mut waited = false;
-    let results = {
+    let (results, unproven, on_base) = {
         let lock = crate::integration::run_lock(&ctx.root);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let owner = crate::gates::Owner {
             task: None,
             graph: Some(ctx.graph),
@@ -106,25 +119,20 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             what: None,
             key: Some(key),
         };
-        // Annulée pendant l'attente d'une place : elle renonce sans prendre la file.
-        let Some(_slot) = crate::tasks::SLOTS.acquire_unless(
-            ctx.settings.tasks.test_slots(),
-            owner,
-            || {
-                crate::gates::stop_unowned_scopes();
-            },
-            |holders| {
-                crate::gates::live_mark(
-                    Some(&live),
-                    serde_json::json!({ "note": "waiting", "resource": holders }),
-                );
-                ctx.activity(&node.id, crate::gates::waiting_message(holders))
-            },
-            || cancel.requested(),
-        ) else {
+        let slots = ctx.settings.tasks.test_slots();
+        let Some((_slot, run)) = crate::integration::slot_then_run(&lock, slots, &owner, &cancel, |holders| {
+            crate::gates::live_mark(
+                Some(&live),
+                serde_json::json!({ "note": "waiting", "resource": holders }),
+            );
+            ctx.activity(&node.id, crate::gates::waiting_message(holders))
+        }) else {
             return Err(Error::Cancelled);
         };
-        crate::tasks::baseline::run_gates(
+        let before = project
+            .then(|| crate::integration::snapshot(&ctx.root, &node.repo))
+            .transpose()?;
+        let results = crate::tasks::baseline::run_gates(
             &ctx.root,
             &cwd,
             &gates,
@@ -134,7 +142,21 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             &base,
             Some(&live),
             |g| gate_progress(ctx, &node.id, NodeState::Verifying, g, &mut waited),
-        )?
+        )?;
+        let passed = results.iter().all(|r| r.passed);
+        let unproven = match &before {
+            Some(before) if passed => before.prove(&ctx.db()?, &gates, &results)?,
+            _ => None,
+        };
+        // La base se vérifie dans son propre worktree : le run est rendu.
+        drop(run);
+        let on_base = if fixable && !passed && !results.iter().any(|r| r.env_error) {
+            ctx.activity(&node.id, "comparaison avec la base du run".to_string());
+            final_check::failing_on_base(ctx, &cwd, &base, &gates, &results, &cancel)?
+        } else {
+            vec![]
+        };
+        (results, unproven, on_base)
     };
     // Gates sorties : l'annulation ne les attend plus.
     drop(registration);
@@ -142,23 +164,43 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     if results.iter().any(|r| r.env_error) {
         return ctx.block_env(&node.id, &results);
     }
-    if results.iter().all(|r| r.passed) {
-        ctx.set(&node.id, NodeState::Merged, None)
+    let what = if node.kind == NodeKind::Test {
+        "Tests"
     } else {
-        ctx.block(
-            &node.id,
-            AlertKind::Error,
-            &format!(
-                "{} en échec sur l'état intégré : {}",
-                if node.kind == NodeKind::Test {
-                    "Tests"
-                } else {
-                    "Vérifications"
-                },
-                crate::gates::failed_summary(&results)
-            ),
-        )
+        "Vérifications"
+    };
+    if results.iter().all(|r| r.passed) {
+        return match unproven.filter(|_| last) {
+            Some(why) => ctx.block(&node.id, AlertKind::Error, &format!("{what} sans valeur : {why}")),
+            None => ctx.set(&node.id, NodeState::Merged, None),
+        };
     }
+    let failed = crate::gates::failed_summary(&results);
+    if fixable {
+        // Rien de neuf : une correction n'y peut rien.
+        if results.iter().all(|r| r.passed || on_base.contains(&r.name)) {
+            return ctx.block(
+                &node.id,
+                AlertKind::Error,
+                &format!(
+                    "{what} en échec sur l'état intégré, mais aussi sur la base du run : {failed}. Pas de \
+                     correction automatique : corrigez la vérification ou la base, ou tolérez ses échecs déjà \
+                     présents (`baseline = true` dans .ideuh/gates.toml)."
+                ),
+            );
+        }
+        if final_check::correct(ctx, &node.id, &results, &on_base)? {
+            return Ok(());
+        }
+    }
+    let mut message = format!("{what} en échec sur l'état intégré : {failed}");
+    if last {
+        message += &format!(
+            " (après {} correction(s))",
+            super::interact::past_corrections(graph, node)
+        );
+    }
+    ctx.block(&node.id, AlertKind::Error, &message)
 }
 
 /// Progression d'une vérification sur la carte du nœud. Une attente de ressource devient aussi
@@ -195,6 +237,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Reviewing, None)?;
     ctx.clear_output(&node.id)?;
+    ctx.clear_review(&node.id)?;
     crate::integration::open_or_create(&ctx.root, &node.repo)?;
     let run = crate::integration::run_info(&ctx.root, &node.repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     let (diff, truncated) = crate::reviewer::task_diff(Path::new(&run.worktree), &run.base_sha)?;
@@ -242,18 +285,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         "",
         &crate::reviewer::project_rules(cwd),
     );
-    // Premier palier de l'escalade quand le graphe escalade : une relecture courante n'a pas
-    // besoin du modèle le plus cher.
-    let rung = node.rung_in(&graph.config, &ctx.settings.assistants).map(|(_, r)| r);
-    let model = node
-        .model
-        .clone()
-        .or_else(|| rung.as_ref().map(|r| r.model.clone()).filter(|m| !m.trim().is_empty()))
-        .unwrap_or_else(|| ctx.settings.tasks.review_model.clone());
-    let effort = rung
-        .map(|r| r.effort)
-        .or_else(|| node.effort.clone())
-        .unwrap_or_default();
+    let (model, effort) = review_tuning(ctx, graph, node);
     ctx.activity(&node.id, format!("relecture de {}", run.branch));
     let key = crate::tasks::verify::node_gate_key(&ctx.root, ctx.graph, &node.id);
     let turn = crate::turns::Turn::of_model(&model).graph(ctx.graph, Some(&node.id));
@@ -276,6 +308,148 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     if !review.approved() {
         review.verdict = "changes".into();
     }
+    finish_review(ctx, node, review)
+}
+
+/// Modèle et effort d'une relecture : ceux du nœud, sinon du premier palier quand le graphe
+/// escalade (une relecture courante n'a pas besoin du modèle le plus cher), sinon des préférences.
+fn review_tuning(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> (String, String) {
+    let rung = node.rung_in(&graph.config, &ctx.settings.assistants).map(|(_, r)| r);
+    let model = node
+        .model
+        .clone()
+        .or_else(|| rung.as_ref().map(|r| r.model.clone()).filter(|m| !m.trim().is_empty()))
+        .unwrap_or_else(|| ctx.settings.tasks.review_model.clone());
+    let effort = rung
+        .map(|r| r.effort)
+        .or_else(|| node.effort.clone())
+        .unwrap_or_default();
+    (model, effort)
+}
+
+/// Relecture de sécurité du travail intégré (`/security-review`), dans un clone jetable du run.
+/// Jamais réussie sans un rapport lu : un échec arrête le nœud.
+fn run_security(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
+    ctx.wait_running()?;
+    // Inscrite comme une vérification : pause et annulation du graphe l'arrêtent.
+    let key = crate::tasks::verify::node_gate_key(&ctx.root, ctx.graph, &node.id);
+    let registration = crate::tasks::verify::Registration::with(&key, cancel_with_graph(ctx));
+    if ctx.runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Error::Cancelled);
+    }
+    let cancel = registration.cancel.clone();
+    ctx.set(&node.id, NodeState::Reviewing, None)?;
+    ctx.clear_output(&node.id)?;
+    ctx.clear_review(&node.id)?;
+    let engine = node.executor_in(&graph.config);
+    if engine != crate::assistants::AssistantId::CLAUDE {
+        let message = format!(
+            "La relecture de sécurité demande Claude Code : « {} » ne sait pas lancer /security-review. \
+             Choisissez Claude Code comme assistant de ce nœud, ou ignorez-le.",
+            engine.assistant().name()
+        );
+        return ctx.block(&node.id, AlertKind::Error, &message);
+    }
+    let binary = &ctx.settings.claude.binary;
+    if let Err(e) = crate::assistants::claude::sessions::claude_program(binary) {
+        let message = format!("La relecture de sécurité demande Claude Code : {e}");
+        return ctx.block(&node.id, AlertKind::Error, &message);
+    }
+    crate::integration::open_or_create(&ctx.root, &node.repo)?;
+    let run = crate::integration::run_info(&ctx.root, &node.repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    let worktree = Path::new(&run.worktree);
+    let changed = crate::git_cli::git(
+        worktree,
+        &["diff", "--name-only", &run.base_sha, "HEAD"],
+        crate::git_cli::LOCAL_TIMEOUT,
+    )?;
+    if changed.trim().is_empty() {
+        ctx.set_output(&node.id, "Rien à relire : aucun changement intégré pour l'instant.")?;
+        return ctx.set(&node.id, NodeState::Merged, None);
+    }
+    let mut system = crate::security::FORMAT.to_string();
+    if !node.goal.trim().is_empty() {
+        system += &format!("\n\nLook first at: {}", node.goal.trim());
+    }
+    if !graph.dismissed.is_empty() {
+        system += "\n\nThe user dismissed these findings in a previous review, do not report them again:";
+        for d in &graph.dismissed {
+            system += &format!("\n- {} ({}): {}", d.title, d.file, d.reason);
+        }
+    }
+    let (model, effort) = review_tuning(ctx, graph, node);
+    ctx.activity(&node.id, format!("relecture de sécurité de {}", run.branch));
+    let started = crate::turns::now_ms();
+    let out = crate::security::clone_run(worktree, &run.branch, &run.base_sha).and_then(|clone| {
+        if cancel.requested() {
+            return Err(Error::Cancelled);
+        }
+        // Même sous-dossier du projet que dans le worktree du run.
+        let sub = Path::new(&run.cwd).strip_prefix(worktree).unwrap_or(Path::new(""));
+        let call = crate::security::Call {
+            binary,
+            model: &model,
+            effort: &effort,
+            system: &system,
+            cancel: &cancel,
+        };
+        crate::security::run(&call, &clone.dir.join(sub))
+    });
+    let cancelled = cancel.requested() || matches!(&out, Err(e) if e.is_cancelled());
+    drop(registration);
+    let report = match &out {
+        Ok(stdout) => crate::security::reply(stdout),
+        Err(e) => Err(Error::msg(e.to_string())),
+    };
+    let turn = crate::turns::Turn {
+        executor: engine.as_str().into(),
+        model: Some(model.clone()).filter(|m| !m.trim().is_empty()),
+        ..Default::default()
+    }
+    .graph(ctx.graph, Some(&node.id));
+    let outcome = match &report {
+        _ if cancelled => crate::turns::Outcome::Cancelled,
+        Ok(_) => crate::turns::Outcome::Done,
+        Err(_) => crate::turns::Outcome::Error,
+    };
+    let usage = out
+        .as_deref()
+        .map(crate::turns::Usage::from_reply_text)
+        .unwrap_or_default();
+    crate::turns::record(
+        &ctx.root,
+        crate::turns::TurnKind::Review,
+        &turn,
+        started,
+        outcome,
+        &usage,
+    );
+    if cancelled {
+        return Err(Error::Cancelled);
+    }
+    let report = match report {
+        Ok(report) => report,
+        Err(e) => {
+            let message = format!("Relecture de sécurité en échec : {e}");
+            return ctx.block(&node.id, AlertKind::Error, &message);
+        }
+    };
+    let mut review = crate::security::review(&report);
+    // Un point écarté qui revient ne bloque plus ; il reste cité dans le résumé.
+    let mut ignored = Vec::new();
+    review.findings.retain(|f| {
+        let dismissed = f.title != crate::security::UNREADABLE
+            && graph.dismissed.iter().any(|d| d.title == f.title && d.file == f.file);
+        if dismissed {
+            let at = f.line.map_or(f.file.clone(), |l| format!("{}:{l}", f.file));
+            ignored.push(format!("{} ({at})", f.title));
+        }
+        !dismissed
+    });
+    if !ignored.is_empty() {
+        review.summary += &format!(" Déjà écarté(s), non repris : {}.", ignored.join(", "));
+    }
+    review.verdict = if review.approved() { "approve" } else { "changes" }.into();
     finish_review(ctx, node, review)
 }
 
@@ -398,11 +572,16 @@ fn finish_review(ctx: &Ctx, node: &GraphNode, review: Review) -> Result<()> {
             .iter()
             .filter(|f| matches!(f.severity, Severity::Blocker | Severity::Major))
             .count();
+        let what = if node.kind == NodeKind::Security {
+            "Relecture de sécurité"
+        } else {
+            "Relecture"
+        };
         ctx.block(
             &node.id,
             AlertKind::Action,
             &format!(
-                "Relecture : {n} point(s) bloquant(s) ou majeur(s). Cochez ceux à corriger (un nœud de \
+                "{what} : {n} point(s) bloquant(s) ou majeur(s). Cochez ceux à corriger (un nœud de \
                  correction part, puis la relecture se relance), écartez les autres, ou validez tel quel."
             ),
         )

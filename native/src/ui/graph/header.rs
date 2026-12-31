@@ -1,10 +1,11 @@
 //! En-tête d'un graphe : titre, état, avancement, décisions en attente et action principale ; les
-//! alertes au-dessus du canevas, et la barre d'édition. Les réglages sont dans [`super::settings`].
+//! alertes au-dessus du canevas, et la barre d'édition. Les réglages de la barre sont dans
+//! [`super::settings`], la durée et ses statistiques dans [`super::stats`].
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px, relative,
+    StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::input::{Input, Textarea};
@@ -17,7 +18,7 @@ use ideuh_core::orchestrator::{Graph, GraphNode, GraphStatus, Landing, NodeKind}
 use ideuh_core::tasks::Autonomy;
 
 use super::paint::kind_icon;
-use super::settings::Shown;
+use super::settings::{Width, Widths, layout};
 use super::state::Board;
 use super::sync::Action;
 use super::{GraphView, kind_key};
@@ -30,13 +31,14 @@ use crate::ui::state_style::{self, Tone};
 use crate::ui::style::{SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 
 /// Types de nœuds, dans l'ordre de la barre d'ajout.
-const KINDS: [NodeKind; 10] = [
+const KINDS: [NodeKind; 11] = [
     NodeKind::Agent,
     NodeKind::Explore,
     NodeKind::Shell,
     NodeKind::Check,
     NodeKind::Test,
     NodeKind::Review,
+    NodeKind::Security,
     NodeKind::Approval,
     NodeKind::Human,
     NodeKind::Notify,
@@ -82,7 +84,7 @@ fn banner(graph: &Graph) -> Vec<Banner<'_>> {
 enum Main {
     Run,
     Resume,
-    /// Suspend : l'exécution se reprend. L'arrêt définitif est à part, dans les réglages.
+    /// Suspend : l'exécution se reprend. L'arrêt définitif est à part, dans le menu « ... ».
     Pause,
     /// Relire puis fusionner le run de ce dépôt.
     Review {
@@ -136,11 +138,12 @@ pub(super) fn count_of(count: usize) -> i64 {
 }
 
 impl GraphView {
-    /// Titre, état et action principale, puis avancement et résumé des réglages.
-    pub(super) fn header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Titre, état et action principale, puis avancement, durée et réglages.
+    pub(super) fn header(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let board = self.board.as_ref()?;
         Some(
             v_flex()
+                .debug_selector(|| "barre-graphe".into())
                 .flex_none()
                 .gap(SPACE_SM)
                 .px(SPACE_LG)
@@ -148,7 +151,7 @@ impl GraphView {
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(self.title_row(board, cx))
-                .child(self.progress_row(board, cx))
+                .child(self.progress_row(board, window, cx))
                 .children(self.revision_rows(board, cx))
                 .when(board.editing(), |header| {
                     header
@@ -193,7 +196,12 @@ impl GraphView {
                 .into_any_element()
         } else {
             let title = SharedString::from(graph.title.clone());
-            let whole = title.clone();
+            let objective = !graph.objective.trim().is_empty();
+            let whole: SharedString = if objective {
+                format!("{title}\n{}", t("native.graph.objectiveHint")).into()
+            } else {
+                title.clone()
+            };
             div()
                 .id("titre-graphe")
                 .min_w_0()
@@ -203,6 +211,13 @@ impl GraphView {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(title)
                 .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+                .when(objective, |title| {
+                    title
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_objective(window, cx);
+                        }))
+                })
                 .into_any_element()
         };
         let state = state_style::graph(graph.status);
@@ -218,6 +233,8 @@ impl GraphView {
             .child(state.mark(gpui_component::Size::XSmall, cx))
             .child(state.label());
         h_flex()
+            // La hauteur d'un bouton, même sans aucune action.
+            .min_h_8()
             .gap(SPACE_MD)
             .child(
                 h_flex()
@@ -235,7 +252,6 @@ impl GraphView {
         let (read_only, acting) = (board.read_only(), self.sync.acting());
         let invalid = !board.errors().is_empty();
         let editing = board.editing();
-        let settings = self.aside.shows(Shown::Settings);
         h_flex()
             .flex_none()
             .gap(SPACE_SM)
@@ -244,16 +260,6 @@ impl GraphView {
                 let place = div().debug_selector(|| "decision-graphe".into());
                 place.child(button)
             }))
-            .child(
-                Button::new("reglages-graphe")
-                    .outline()
-                    .icon(IconName::Settings2)
-                    .tooltip(t("native.graph.settingsHint"))
-                    .selected(settings)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_aside(Shown::Settings, window, cx);
-                    })),
-            )
             .when(board.can_edit(), |bar| {
                 bar.child(
                     Button::new("modifier")
@@ -328,8 +334,13 @@ impl GraphView {
             }))
     }
 
-    /// Avancement à gauche ; à droite, qui travaille et combien de front.
-    fn progress_row(&self, board: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Avancement et durée à gauche, réglages à droite : une seule ligne, à toute largeur.
+    fn progress_row(
+        &self,
+        board: &Board,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let progress = board.progress();
         let (merged, total) = (progress.merged.to_string(), progress.total.to_string());
         let merged = t_with(
@@ -340,60 +351,94 @@ impl GraphView {
             0 => t("native.graph.noActive"),
             count => t_count("native.graph.active", count_of(count), &[]),
         };
+
+        // Largeurs estimées, comme dans la barre d'état : caractère moyen, marges d'un bouton.
+        let rem = window.rem_size().as_f32();
+        #[allow(clippy::cast_precision_loss)]
+        let text = |text: &str| text.chars().count() as f32 * rem * 0.875 * 0.55;
+        let square = rem * 1.5;
+        let labelled = |label: &str| rem * 2.2 + text(label);
+        let gap = SPACE_SM.as_f32();
+        let separated = 2. * gap + 1.;
+        let time = self.duration_texts(board, cx);
+        let mut left = text(&merged) + text(&active) + separated;
+        if let Some((time, _)) = &time {
+            left += labelled(time) + separated;
+        }
+        let spent = time.as_ref().and_then(|(_, cost)| cost.as_deref());
+        let controls = self.controls(board, cx);
+        let widths: Vec<Width> = controls
+            .iter()
+            .map(|control| Width {
+                full: labelled(&control.label()),
+                icon: square,
+                keep: control.keep,
+            })
+            .collect();
+        // Celle du canevas au dernier dessin ; avant le premier, celle de la fenêtre.
+        let width = match self.area.size.width {
+            width if width > px(0.) => width,
+            _ => window.viewport_size().width,
+        };
+        let fit = layout(
+            &Widths {
+                room: width.as_f32() - 2. * SPACE_LG.as_f32(),
+                left: left + SPACE_MD.as_f32(),
+                bar: 88. + gap,
+                cost: spent.map_or(0., |cost| text(cost) + text(" · ")),
+                menu: square,
+            },
+            &widths,
+        );
+
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         let separator = || div().flex_none().w(px(1.)).h(px(14.)).bg(border);
-        let bar = div()
-            .flex_none()
-            .w(px(88.))
-            .h(px(5.))
-            .rounded_full()
-            .overflow_hidden()
-            .bg(border)
-            .child(
-                div()
-                    .h_full()
-                    .w(relative(ratio(progress.merged, progress.total)))
-                    .bg(Tone::Ok.color(cx)),
-            );
-        let config = &board.graph().config;
-        let parallel = config.parallelism.to_string();
-        let parallel = t_with("native.graph.parallel", &[("count", &parallel)]);
+        let bar = fit.bar.then(|| {
+            div()
+                .flex_none()
+                .w(px(88.))
+                .h(px(5.))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(border)
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(ratio(progress.merged, progress.total)))
+                        .bg(Tone::Ok.color(cx)),
+                )
+        });
+        let room = window.viewport_size().height - px(160.);
+        let duration = time.map(|(time, cost)| {
+            let text = match cost.filter(|_| fit.cost) {
+                Some(cost) => format!("{time} · {cost}"),
+                None => time,
+            };
+            self.duration_button(board, text, room, cx)
+        });
         h_flex()
-            .flex_wrap()
+            // La hauteur d'un petit bouton, qu'il y en ait ou non.
+            .h_6()
             .justify_between()
-            .gap_x(SPACE_MD)
-            .gap_y(SPACE_XS)
+            .gap(SPACE_MD)
             .text_sm()
             .text_color(muted)
             .child(
                 h_flex()
+                    .min_w_0()
+                    .overflow_hidden()
                     .gap(SPACE_SM)
-                    .child(merged)
-                    .child(bar)
+                    .child(div().flex_none().child(merged))
+                    .children(bar)
                     .child(separator())
-                    .child(active),
+                    .child(div().min_w_0().truncate().child(active))
+                    .when_some(duration, |row, duration| {
+                        row.child(separator())
+                            .child(div().flex_none().child(duration))
+                    }),
             )
-            .child(
-                Button::new("resume-reglages")
-                    .ghost()
-                    .small()
-                    .tooltip(t("native.graph.settingsHint"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_aside(Shown::Settings, window, cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .gap(SPACE_SM)
-                            .text_color(muted)
-                            .child(Icon::new(IconName::Bot).small())
-                            .child(self.executor_summary(config))
-                            .child(separator())
-                            .child(Icon::new(IconName::GitFork).small())
-                            .child(parallel)
-                            .child(Icon::new(IconName::ChevronDown).xsmall()),
-                    ),
-            )
+            .child(self.settings_bar(board, controls, &fit.shapes, cx))
     }
 
     /// Décisions en attente : la seule mène à son nœud, plusieurs ouvrent leur liste.
@@ -419,10 +464,10 @@ impl GraphView {
                 } else {
                     "native.graph.decisionHint"
                 }))
-                .selected(self.aside.shows(Shown::Decisions))
+                .selected(self.aside.is_open())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if several {
-                        this.toggle_aside(Shown::Decisions, window, cx);
+                        this.toggle_aside(window, cx);
                     } else {
                         this.reveal(&first, cx);
                     }
@@ -734,6 +779,11 @@ mod tests {
         assert_eq!(ids(GraphStatus::Paused), ["b", "d"]);
         // Graphe annulé : rien à décider.
         assert!(ids(GraphStatus::Cancelled).is_empty());
+    }
+
+    #[test]
+    fn the_add_bar_offers_the_security_review() {
+        assert!(KINDS.contains(&NodeKind::Security));
     }
 
     #[test]

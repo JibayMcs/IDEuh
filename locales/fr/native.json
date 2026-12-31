@@ -188,7 +188,6 @@
     "noActive": "Aucune tâche active",
     "active_one": "{count} active",
     "active_other": "{count} actives",
-    "parallel": "{count} en parallèle",
     "pause": "Pause",
     "decision_one": "{count} décision",
     "decision_other": "{count} décisions",
@@ -197,12 +196,16 @@
     "decisions": "Décisions en attente",
     "decisionsFilter": "Filtrer par titre, type ou message",
     "decisionsNone": "Aucune décision ne correspond.",
-    "settings": "Réglages du graphe",
-    "settingsHint": "Réglages d'exécution, statistiques et outils du graphe",
     "settingsFixed": "L'exécuteur et le modèle sont fixés au lancement.",
     "settingsReadOnly": "Lecture seule : ces réglages ne se changent pas ici.",
-    "tools": "Affichage et outils",
-    "changed": "Le graphe n'est plus en cours : rien n'a été annulé."
+    "changed": "Le graphe n'est plus en cours : rien n'a été annulé.",
+    "setting": "{name} : {value}",
+    "modelDefault": "Par défaut",
+    "on": "activée",
+    "off": "désactivée",
+    "more": "Autres actions du graphe",
+    "durationHint": "Durée d'exécution : cliquer pour les statistiques",
+    "objectiveHint": "Cliquer pour lire l'objectif"
   },
   "graphView": {
     "canvas": "Graphe « {title} »",
@@ -438,7 +441,12 @@
   "run": {
     "gatesFailed": "Vérifications en échec : {gates}",
     "processing": "La file d'intégration est en cours : la fusion sera possible quand elle aura fini.",
-    "readOnly": "Projet ouvert en lecture seule (piloté par une autre instance) : la fusion se fait depuis celle-ci."
+    "readOnly": "Projet ouvert en lecture seule (piloté par une autre instance) : la fusion se fait depuis celle-ci.",
+    "verify": "Lancer la vérification du run",
+    "verifyHint": "Lance les vérifications activées sur l'état actuel du run ; la fusion se relance ensuite depuis Relire.",
+    "verifying": "Vérification du run lancée…",
+    "verified": "Vérification réussie : la fusion peut se faire.",
+    "verifyFailed": "Vérification en échec : {message}"
   },
   "symbols": {
     "outlinePlaceholder": "Aller à un symbole du fichier…",

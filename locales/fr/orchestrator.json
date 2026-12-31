@@ -84,6 +84,7 @@
     "check": "vérification",
     "test": "tests",
     "review": "relecture",
+    "security": "sécurité",
     "explore": "exploration",
     "notify": "notification",
     "shutdown": "extinction"
@@ -122,7 +123,17 @@
     "escalate": "Escalade",
     "readOnlyPaths": "Dossiers en lecture seule",
     "readOnlyPathsHint": "Pour tous les agents du graphe, en plus de ceux de chaque nœud. Un dossier par ligne, absolu ou ~/… : lu, jamais modifié.",
-    "escalateHint": "Un agent qui bute passe le relais à un nœud greffé, sur le palier suivant (Préférences > Assistants)."
+    "escalateHint": "Un agent qui bute passe le relais à un nœud greffé, sur le palier suivant (Préférences > Assistants).",
+    "verify": "Vérifications",
+    "verifyFinal": "Une fois, à la fin (conseillé)",
+    "verifyEach": "À chaque nœud",
+    "verifyFinalShort": "À la fin",
+    "verifyEachShort": "À chaque nœud",
+    "verifyFinalHint": "Chaque agent vérifie ce qu'il touche pendant son tour ; la suite complète tourne une seule fois, dans un nœud de vérification final. Plus rapide et moins coûteux.",
+    "verifyEachHint": "IDEuh vérifie chaque nœud puis l'état intégré : une erreur se voit tout de suite, mais la suite tourne bien plus souvent (plus long, plus coûteux).",
+    "verifyWithSecurity": "{verify} + sécurité",
+    "security": "Relecture de sécurité avant la fusion",
+    "securityHint": "À activer quand le travail touche à l'authentification, aux données personnelles ou aux entrées externes. Ajoute un nœud qui consomme du quota, comme un agent."
   },
   "autonomy": {
     "auto": "Les agents enchaînent seuls, commandes dans le bac à sable de Claude Code",
@@ -185,6 +196,7 @@
     "check": "Jalon de vérification sur l'état intégré : ses commandes, sinon les gates du projet.",
     "test": "Suite de tests lourde sur l'état intégré (dotnet test, cargo test…) : ses commandes, sinon les gates du projet. Les tests passent un par un, jamais en même temps.",
     "review": "Un Claude en lecture seule relit tout le travail intégré.",
+    "security": "Claude Code cherche les failles du travail intégré (/security-review), en lecture seule.",
     "approval": "Vous validez (ou refusez) les changements intégrés avant la suite.",
     "human": "Une action que vous seul pouvez faire ; le graphe attend votre « C'est fait ».",
     "notify": "Une alerte de bureau à cette étape, puis le graphe continue.",
@@ -197,6 +209,7 @@
     "check": "Description",
     "test": "Description",
     "review": "Points à regarder en priorité",
+    "security": "Points à regarder en priorité",
     "approval": "Ce qu'il faut valider",
     "human": "Ce que vous devez faire",
     "notify": "Message",
@@ -209,6 +222,7 @@
     "check": "Vérification",
     "test": "Tests",
     "review": "Relecture",
+    "security": "Relecture de sécurité",
     "approval": "Validation",
     "human": "Action humaine",
     "notify": "Notification",
@@ -463,6 +477,7 @@
   },
   "checks": {
     "empty": "Aucune vérification pour l’instant : elles démarrent quand l’agent a fini son travail.",
+    "finalNode": "Pas de vérification propre à ce nœud : la suite complète tourne dans le nœud de vérification final, une fois tout le travail intégré.",
     "interrupted": "interrompue",
     "scope": "PID {pid}, scope {scope}",
     "group": "PID {pid}, groupe de processus",
