@@ -9,6 +9,9 @@
 //! - un compte à rebours ([`DELAY`]) s'affiche d'abord, et s'annule ;
 //! - des fichiers non enregistrés l'empêchent.
 //!
+//! Une extinction annulée ou refusée l'est d'abord en mémoire ([`SETTLED`]) ; la base ne fait que la
+//! garder. Une écriture qui échoue est refaite au passage suivant et ne mène jamais à une extinction.
+//!
 //! Tout cela est revérifié juste avant l'ordre ([`last_check`]), quel que soit le chemin suivi. Une
 //! veille pendant le compte à rebours ou les attentes qui le suivent ([`Clock`]) fait ignorer une
 //! extinction à heure dite ; sans heure, le compte à rebours est annoncé de nouveau, en entier.
@@ -192,6 +195,9 @@ type Key = (PathBuf, i64, String);
 
 /// Extinctions vues en attente par cette instance.
 static ARMED: LazyLock<Mutex<HashSet<Key>>> = LazyLock::new(Default::default);
+/// Extinctions qui n'auront plus lieu, et l'état à écrire dans leur nœud : gardées ici jusqu'à ce que
+/// la base l'ait enregistré. Seul l'utilisateur, en relançant le nœud, revient dessus.
+static SETTLED: LazyLock<Mutex<HashMap<Key, (NodeState, String)>>> = LazyLock::new(Default::default);
 /// L'utilisateur annule le compte à rebours en cours.
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
@@ -199,9 +205,17 @@ fn armed() -> MutexGuard<'static, HashSet<Key>> {
     ARMED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn settled() -> MutexGuard<'static, HashMap<Key, (NodeState, String)>> {
+    SETTLED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Annule l'extinction annoncée.
 pub fn cancel() {
     CANCEL.store(true, Ordering::SeqCst);
+}
+
+fn canceled() -> bool {
+    CANCEL.load(Ordering::SeqCst)
 }
 
 fn waits(node: &GraphNode) -> bool {
@@ -232,7 +246,9 @@ pub(crate) fn arm(root: &Path, graph: &Graph) {
 /// Extinction relancée par l'utilisateur : elle compte, même si IDEuh a redémarré depuis son échec ou
 /// si son heure est passée.
 pub(crate) fn arm_node(root: &Path, graph: i64, node: &str) {
-    armed().insert((root.to_path_buf(), graph, node.to_string()));
+    let key: Key = (root.to_path_buf(), graph, node.to_string());
+    settled().remove(&key);
+    armed().insert(key);
 }
 
 /// Extinction à faire.
@@ -360,27 +376,56 @@ fn set(core: &Core, key: &Key, state: NodeState, message: &str) -> Result<()> {
     Ok(())
 }
 
-/// Change le message d'une extinction, sans toucher à son état.
-fn set_message(core: &Core, key: &Key, message: &str) -> Result<()> {
+/// Écrit `message` et l'état que rend `state` pour le nœud relu sous le plan ; `None` : rien n'est
+/// écrit.
+fn update(core: &Core, key: &Key, message: &str, state: impl FnOnce(&GraphNode) -> Option<NodeState>) -> Result<()> {
     let (root, graph, node) = key;
     crate::scheduler::with_plan(root, *graph, || {
         let db = open_db(root)?;
         let current = load_graph(&db, *graph)?;
-        match current.nodes.iter().find(|n| n.id == *node) {
-            Some(n) => crate::scheduler::set_state(&db, *graph, node, n.state, Some(message)),
-            None => Ok(()),
-        }
+        let state = current.nodes.iter().find(|n| n.id == *node).and_then(state);
+        state.map_or(Ok(()), |state| {
+            crate::scheduler::set_state(&db, *graph, node, state, Some(message))
+        })
     })?;
     crate::scheduler::emit_changed(core, root, *graph);
     Ok(())
 }
 
-/// Dit pourquoi une extinction due attend encore.
+/// Change le message d'une extinction, sans toucher à son état.
+fn set_message(core: &Core, key: &Key, message: &str) -> Result<()> {
+    update(core, key, message, |n| Some(n.state))
+}
+
+/// L'extinction n'aura plus lieu : c'est acquis en mémoire tout de suite, puis écrit dans le nœud.
+fn settle(core: &Core, key: &Key, state: NodeState, message: String) -> Result<()> {
+    settled().insert(key.clone(), (state, message));
+    armed().remove(key);
+    write_settled(core, key)
+}
+
+/// Écrit l'issue retenue dans [`SETTLED`], qui l'oublie une fois enregistrée. Un nœud que
+/// l'utilisateur a ignoré ou relancé entre-temps est laissé tel quel ; « fusionné » a pu être écrit
+/// par [`turn_off`] juste avant que la machine reste allumée.
+fn write_settled(core: &Core, key: &Key) -> Result<()> {
+    let Some((state, message)) = settled().get(key).cloned() else {
+        return Ok(());
+    };
+    update(core, key, &message, |n| {
+        let ours = waits(n) || n.state == NodeState::Merged;
+        (ours && settled().contains_key(key)).then_some(state)
+    })?;
+    settled().remove(key);
+    Ok(())
+}
+
+/// Dit pourquoi une extinction due attend encore, sauf si l'utilisateur l'a ignorée depuis la lecture
+/// de `node`.
 fn note(core: &Core, key: &Key, node: &GraphNode, message: &str) -> Result<()> {
     if node.message.as_deref() == Some(message) {
         return Ok(());
     }
-    set(core, key, node.state, message)
+    update(core, key, message, |n| waits(n).then_some(n.state))
 }
 
 /// Lit les graphes des projets ouverts. `since` : lecture précédente.
@@ -391,6 +436,13 @@ fn scan(core: &Core, since: NaiveDateTime, now: NaiveDateTime) -> Option<Due> {
         let Some(_lease) = crate::lease::pin(&root) else {
             continue;
         };
+        // Issues que la base n'a pas pu enregistrer.
+        let unwritten: Vec<Key> = settled().keys().filter(|key| key.0 == root).cloned().collect();
+        for key in unwritten {
+            if let Err(e) = write_settled(core, &key) {
+                eprintln!("[ideuh] extinction, état non enregistré : {e}");
+            }
+        }
         // Base occupée ou illisible : relue au passage suivant.
         let Ok(graphs) = graphs(&root) else { continue };
         for graph in &graphs {
@@ -414,6 +466,9 @@ fn examine(
     now: NaiveDateTime,
 ) -> Result<Option<Due>> {
     let key: Key = (root.to_path_buf(), graph.id, node.id.clone());
+    if settled().contains_key(&key) {
+        return Ok(None);
+    }
     if !is_due(graph, node, now) {
         armed().insert(key);
         return Ok(None);
@@ -489,7 +544,7 @@ impl<'a> Clock<'a> {
 /// Pourquoi l'extinction annoncée n'a plus lieu d'être, `None` si elle tient toujours : annulée, plus
 /// due, du travail a repris (sans heure), ou la machine a dormi.
 fn given_up(core: &Core, due: &Due, clock: &mut Clock) -> Option<Outcome> {
-    if CANCEL.load(Ordering::SeqCst) {
+    if canceled() {
         return Some(Outcome::Skipped(CANCELED));
     }
     let (now, slept) = clock.tick();
@@ -502,7 +557,6 @@ fn given_up(core: &Core, due: &Due, clock: &mut Clock) -> Option<Outcome> {
     if !due.timed {
         return Some(Outcome::Dropped(SLEPT));
     }
-    armed().remove(&due.key);
     Some(Outcome::Skipped(MISSED))
 }
 
@@ -535,8 +589,8 @@ fn count_down(core: &Core, due: &Due, tick: Duration, clock: &mut Clock) -> Resu
         // heure) : rien n'est écrit dans le nœud, et elle sera annoncée de nouveau si elle est due.
         if let Some(outcome) = given_up(core, due, clock) {
             announce(None);
-            return match outcome {
-                Outcome::Skipped(why) => set(core, &due.key, NodeState::Skipped, why),
+            return match outcome.unless_canceled() {
+                Outcome::Skipped(why) => settle(core, &due.key, NodeState::Skipped, why.into()),
                 _ => Ok(()),
             };
         }
@@ -553,14 +607,18 @@ fn count_down(core: &Core, due: &Due, tick: Duration, clock: &mut Clock) -> Resu
         alert(core, AlertKind::Error, "IDEuh : graphe resté en pause", &left);
     }
     let with_left = |message: &str| format!("{message} {left}").trim_end().to_string();
+    let outcome = match outcome {
+        Err(_) if canceled() => Ok(Outcome::Skipped(CANCELED)),
+        outcome => outcome.map(Outcome::unless_canceled),
+    };
     match outcome {
         Ok(Outcome::Off) => Ok(()),
-        Ok(Outcome::Skipped(why)) => set(core, &due.key, NodeState::Skipped, &with_left(why)),
+        Ok(Outcome::Skipped(why)) => settle(core, &due.key, NodeState::Skipped, with_left(why)),
         Ok(Outcome::Dropped(why)) => set_message(core, &due.key, &with_left(why)),
         Err(e) => {
             let why = e.to_string();
             alert(core, AlertKind::Error, "IDEuh : extinction impossible", &why);
-            set(core, &due.key, NodeState::Blocked, &with_left(&why))
+            settle(core, &due.key, NodeState::Blocked, with_left(&why))
         }
     }
 }
@@ -573,6 +631,16 @@ enum Outcome {
     /// Plus due, du travail a repris, ou veille sans heure dite : abandonnée. Encore due, elle sera
     /// annoncée de nouveau.
     Dropped(&'static str),
+}
+
+impl Outcome {
+    /// Une annulation arrivée pendant les contrôles prime sur l'abandon, qui serait annoncé de nouveau.
+    fn unless_canceled(self) -> Self {
+        match self {
+            Self::Dropped(_) if canceled() => Self::Skipped(CANCELED),
+            outcome => outcome,
+        }
+    }
 }
 
 /// Graphes mis en pause par cette extinction : titre et événement de la pause.
@@ -615,6 +683,10 @@ fn turn_off(core: &Core, due: &Due, clock: &mut Clock, paused: &mut Paused) -> R
     // pas l'extinction au prochain démarrage.
     let at = Local::now().format("%H:%M");
     set(core, &due.key, NodeState::Merged, &format!("Machine éteinte à {at}."))?;
+    // Les derniers contrôles et cette écriture ont pu durer : l'annulation est relue juste avant l'ordre.
+    if canceled() {
+        return Ok(Outcome::Skipped(CANCELED));
+    }
     core.host.power_off()?;
     Ok(Outcome::Off)
 }
@@ -765,6 +837,9 @@ fn pass(core: &Core, tick: Duration, clock: &mut Clock) {
 /// Surveille les extinctions des projets ouverts, tant que l'application tourne.
 pub fn watch(core: Core) {
     let run = move || {
+        // Fil de fond : une base occupée se laisse attendre, pour écrire l'issue d'une extinction et
+        // reprendre les graphes qu'elle a mis en pause.
+        let _patient = crate::tasks::patient();
         let mut clock = Clock::new(|| Local::now().naive_local());
         loop {
             std::thread::sleep(EVERY);
@@ -1540,5 +1615,116 @@ mod tests {
                 assert!(bench.powered_off(), "annoncée normalement");
             }
         }
+    }
+
+    /// La base refuse tout nouvel état `state` d'un nœud, jusqu'à [`accept`].
+    fn refuse(bench: &Bench, state: &str) {
+        bench.sql(&format!(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON graph_nodes WHEN NEW.state = '{state}'
+             BEGIN SELECT RAISE(ABORT, 'base occupée'); END"
+        ));
+    }
+
+    fn accept(bench: &Bench) {
+        bench.sql("DROP TRIGGER refuse");
+    }
+
+    #[test]
+    fn a_cancel_the_database_refuses_still_holds() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        // Pendant le compte à rebours, puis au dernier contrôle, après les pauses.
+        for read in [TICKS - 10, TICKS] {
+            let bench = Bench::new(PowerOff::default(), &["a"]);
+            bench.scan("2026-12-31T02:00");
+            bench.finish_a();
+            let due = bench.scan("2026-12-31T02:00").unwrap();
+            refuse(&bench, "skipped");
+            let mut canceling = clock(|n| {
+                if n == read {
+                    cancel();
+                }
+                at("2026-12-31T02:00")
+            });
+            count_down(&bench.core, &due, Duration::ZERO, &mut canceling).unwrap_err();
+            assert!(bench.off().0.is_editable(), "rien n'a pu être écrit");
+
+            // Ni un nouveau passage, ni la reprise du graphe ne la font revenir.
+            bench.host.take_events();
+            arm(&bench.root, &bench.graph());
+            pass(&bench.core, Duration::ZERO, &mut fixed("2026-12-31T02:01"));
+            let announced = |e: &CoreEvent| matches!(e, CoreEvent::PowerOff(Some(_)));
+            assert!(!bench.host.take_events().iter().any(announced), "lecture {read}");
+            assert!(!bench.powered_off(), "lecture {read}");
+
+            accept(&bench);
+            pass(&bench.core, Duration::ZERO, &mut fixed("2026-12-31T02:02"));
+            assert!(!bench.powered_off());
+            assert_eq!(bench.off(), (NodeState::Skipped, Some(CANCELED.into())));
+            assert!(!settled().contains_key(&due.key), "enregistrée");
+
+            // Relancée par l'utilisateur, elle compte de nouveau.
+            let retry = crate::scheduler::NodeAction::Retry;
+            crate::scheduler::node_action(&bench.root, bench.id, "off", retry).unwrap();
+            assert!(bench.scan("2026-12-31T02:03").is_some());
+        }
+    }
+
+    #[test]
+    fn a_refusal_the_database_refuses_still_holds() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let (bench, due) = due_at_two(false);
+        bench.host.set_unsaved(vec!["brouillon.md".into()]);
+        refuse(&bench, "blocked");
+        count_down(&bench.core, &due, Duration::ZERO, &mut fixed("2026-12-31T02:00")).unwrap_err();
+        // Enregistré depuis : l'extinction refusée n'a pas lieu pour autant.
+        bench.host.set_unsaved(vec![]);
+        pass(&bench.core, Duration::ZERO, &mut fixed("2026-12-31T02:01"));
+        assert!(!bench.powered_off());
+        accept(&bench);
+        pass(&bench.core, Duration::ZERO, &mut fixed("2026-12-31T02:01"));
+        assert!(!bench.powered_off());
+        assert_eq!(bench.off().0, NodeState::Blocked);
+    }
+
+    #[test]
+    fn a_cancel_during_the_last_check_is_followed() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        // L'heure est lue après l'annulation : ce clic échappe au dernier contrôle.
+        let (bench, due) = due_at_two(false);
+        let mut last = clock(|n| {
+            if n == TICKS + 1 {
+                cancel();
+            }
+            at("2026-12-31T02:00")
+        });
+        count_down(&bench.core, &due, Duration::ZERO, &mut last).unwrap();
+        assert!(!bench.powered_off());
+        assert_eq!(bench.off(), (NodeState::Skipped, Some(CANCELED.into())));
+
+        // De même quand ce contrôle abandonne l'extinction : elle n'est pas annoncée de nouveau.
+        let bench = Bench::new(PowerOff::default(), &["a"]);
+        bench.scan("2026-12-31T01:00");
+        bench.finish_a();
+        let due = bench.scan("2026-12-31T02:00").unwrap();
+        let mut asleep = clock(|n| {
+            if n < 5 {
+                return at("2026-12-31T02:00");
+            }
+            cancel();
+            at("2026-12-31T08:00")
+        });
+        count_down(&bench.core, &due, Duration::ZERO, &mut asleep).unwrap();
+        assert_eq!(bench.off(), (NodeState::Skipped, Some(CANCELED.into())));
+    }
+
+    #[test]
+    fn a_note_never_revives_a_power_off_the_user_skipped() {
+        let bench = Bench::new(PowerOff::default(), &["a"]);
+        let read = bench.graph();
+        let node = read.nodes.iter().find(|n| n.id == "off").unwrap();
+        bench.sql("UPDATE graph_nodes SET state = 'skipped' WHERE node_id = 'off'");
+        let key: Key = (bench.root.clone(), bench.id, "off".into());
+        note(&bench.core, &key, node, "Attend.").unwrap();
+        assert_eq!(bench.off(), (NodeState::Skipped, node.message.clone()));
     }
 }
