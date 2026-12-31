@@ -441,7 +441,12 @@
   "run": {
     "gatesFailed": "Vérifications en échec : {gates}",
     "processing": "La file d'intégration est en cours : la fusion sera possible quand elle aura fini.",
-    "readOnly": "Projet ouvert en lecture seule (piloté par une autre instance) : la fusion se fait depuis celle-ci."
+    "readOnly": "Projet ouvert en lecture seule (piloté par une autre instance) : la fusion se fait depuis celle-ci.",
+    "verify": "Lancer la vérification du run",
+    "verifyHint": "Lance les vérifications activées sur l'état actuel du run ; la fusion se relance ensuite depuis Relire.",
+    "verifying": "Vérification du run lancée…",
+    "verified": "Vérification réussie : la fusion peut se faire.",
+    "verifyFailed": "Vérification en échec : {message}"
   },
   "symbols": {
     "outlinePlaceholder": "Aller à un symbole du fichier…",

@@ -578,7 +578,7 @@ impl GraphView {
     fn card_text(&self, node: &GraphNode, board: &Board) -> CardText {
         let config = &board.graph().config;
         let model = match node.kind {
-            NodeKind::Agent | NodeKind::Review | NodeKind::Explore => {
+            kind if matches!(kind, NodeKind::Agent | NodeKind::Explore) || kind.is_review() => {
                 node.agent_model(config).unwrap_or_else(|| {
                     let executor = node.executor_in(config);
                     executor.assistant().name().to_string()
