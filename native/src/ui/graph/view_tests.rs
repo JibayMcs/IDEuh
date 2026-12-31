@@ -838,7 +838,11 @@ fn the_bar_holds_the_settings_and_the_run_time(cx: &mut TestAppContext) {
         bounds(cx, "duree-graphe");
         assert_eq!(
             frozen(cx),
-            ["reglage-executeur", "reglage-modele"],
+            [
+                "reglage-executeur",
+                "reglage-modele",
+                "reglage-verification"
+            ],
             "{status:?}"
         );
         assert_eq!(bounds(cx, "barre-graphe").size.height, height);

@@ -2590,7 +2590,9 @@ mod tests {
     use super::*;
     use crate::assistants::AssistantId;
     use crate::core::testing::core_in;
-    use crate::orchestrator::{Lock, PlannedTask, Risk, VerifyMode};
+    #[cfg(unix)]
+    use crate::orchestrator::VerifyMode;
+    use crate::orchestrator::{Lock, PlannedTask, Risk};
     use crate::platform::{Canonicalize, Slash};
 
     /// Graphe de nœuds agent tenus par un faux assistant (un script, sans modèle), dont la seule

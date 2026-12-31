@@ -40,6 +40,8 @@ pub(super) struct Mergeable {
     branch: String,
     worktree: String,
     session: String,
+    /// Une vérification réussie, à jour du worktree (sinon la question le dit).
+    verified: bool,
 }
 
 impl Mergeable {
@@ -50,6 +52,10 @@ impl Mergeable {
             branch: task.branch.clone(),
             worktree: task.worktree.clone(),
             session: task.session_id.clone(),
+            verified: task
+                .verification
+                .as_ref()
+                .is_some_and(|v| v.passed && v.current),
         }
     }
 }
@@ -72,6 +78,12 @@ pub(super) fn merge_question(
         ("target", target),
     ];
     let text = t_with(key, &values);
+    // Fusion directe possible sans vérification : la question le dit, l'action reste permise.
+    let text: SharedString = if task.verified {
+        text
+    } else {
+        format!("{text}\n\n{}", t("tasks.merge.unverified")).into()
+    };
     match unsaved {
         Some(warning) => format!("{text}\n\n{warning}").into(),
         None => text,
