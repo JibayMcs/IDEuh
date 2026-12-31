@@ -15,7 +15,7 @@ use crate::tasks::worktree::{WorkCommit, commit_work};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Instant;
 
 use git2::Repository;
@@ -878,9 +878,21 @@ pub fn run_info(root: &Path, repo: &str) -> Result<Option<RunInfo>> {
     let lease = crate::lease::pin(root);
     let owner = lease.is_some();
     // Fusionné à la main (git en ligne de commande, autre outil) : le run est clos comme tel.
-    if owner && !processing && merged_outside(&workdir, &run) {
-        close_run(root, &db, &workdir, &run, RunStatus::Merged)?;
-        return Ok(None);
+    // Pas pendant une fermeture en cours (fusion par IDEuh comprise) : elle s'en charge.
+    if owner && !processing {
+        let lock = close_lock(root);
+        if let Ok(_closing) = lock.try_lock() {
+            // Relu sous le verrou : le run a pu être fermé depuis la première lecture.
+            if open_run(&db, repo)?.is_none_or(|r| r.id != run.id) {
+                return Ok(None);
+            }
+            if merged_outside(&workdir, &run) {
+                if let Err(e) = close_run(root, &db, &workdir, &run, RunStatus::Merged) {
+                    eprintln!("[ideuh] fermeture de {} : {e}", run.branch);
+                }
+                return Ok(None);
+            }
+        }
     }
     let worktree = run_worktree(root, repo, run.number);
     // Traitement interrompu (IDEuh fermé en pleine fusion) : état intégré restauré.
@@ -1223,6 +1235,9 @@ pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Resu
     let _lease = crate::lease::ensure(root)?;
     let (workdir, _) = repo_paths(root, repo_id)?;
     let db = open_db(root)?;
+    // Tenu de la fusion au nettoyage : `run_info` ne clôt pas le run dans notre dos.
+    let lock = close_lock(root);
+    let _closing = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let run = open_run(&db, repo_id)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     if let Some(reason) = blocker_in(&db, repo_id)? {
         return Err(Error::msg(reason));
@@ -1266,37 +1281,60 @@ pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Resu
     if matches!(outcome, MergeOutcome::LocalChanges { .. }) {
         return Ok(outcome);
     }
+    // La fusion est faite : la suite n'est que du ménage, ses erreurs deviennent des notes.
     if let MergeOutcome::Merged { notes, .. } | MergeOutcome::Conflicts { notes, .. } = &mut outcome {
-        *notes = paused_notes(&db, repo_id)?;
-    }
-    close_run(root, &db, &workdir, &run, RunStatus::Merged)?;
-    if cleanup {
-        for (id, _) in &integrated {
-            // Une tâche qui a avancé depuis son intégration est gardée.
-            let _ = crate::tasks::remove(root, id, false);
+        match paused_notes(&db, repo_id) {
+            Ok(paused) => notes.extend(paused),
+            Err(e) => notes.push(format!("Graphes en pause non relus : {e}")),
+        }
+        if let Err(e) = close_run(root, &db, &workdir, &run, RunStatus::Merged) {
+            notes.push(format!("Ménage de {} incomplet : {e}", run.branch));
+        }
+        if cleanup {
+            for (id, title) in &integrated {
+                // Une tâche qui a avancé depuis son intégration est gardée.
+                if let Err(e) = crate::tasks::remove(root, id, false) {
+                    notes.push(format!("Tâche « {title} » gardée : {e}"));
+                }
+            }
         }
     }
     Ok(outcome)
 }
 
+/// Ferme le run, à appeler sous [`close_lock`]. Sans effet si le worktree ou la branche a déjà
+/// disparu. Un run fusionné est noté comme tel même si son worktree résiste (erreur rendue).
 fn close_run(root: &Path, db: &Connection, workdir: &Path, run: &RunRow, status: RunStatus) -> Result<()> {
-    let wt = run_worktree(root, &run.repo, run.number);
-    if wt.exists() {
-        crate::tasks::lifecycle::clear_targets(root, &wt);
-        git(
-            workdir,
-            &["worktree", "remove", "--force", &wt.to_string_lossy()],
-            LOCAL_TIMEOUT,
-        )?;
+    let removed = remove_run_worktree(root, workdir, &run_worktree(root, &run.repo, run.number));
+    if removed.is_err() && status != RunStatus::Merged {
+        return removed;
     }
     let _ = git(workdir, &["worktree", "prune"], LOCAL_TIMEOUT);
     let _ = git(workdir, &["branch", "-D", &run.branch], LOCAL_TIMEOUT);
     db.execute(
-        "UPDATE runs SET status = ?1, closed_at = ?2 WHERE id = ?3",
+        "UPDATE runs SET status = ?1, closed_at = ?2 WHERE id = ?3 AND status = 'open'",
         params![status, chrono::Utc::now().timestamp(), run.id],
     )
     .map_err(sql)?;
-    Ok(())
+    removed
+}
+
+fn remove_run_worktree(root: &Path, workdir: &Path, wt: &Path) -> Result<()> {
+    if !wt.exists() {
+        return Ok(());
+    }
+    crate::tasks::lifecycle::clear_targets(root, wt);
+    let removed = git(
+        workdir,
+        &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        LOCAL_TIMEOUT,
+    );
+    match removed {
+        Err(e) if wt.join(".git").exists() => Err(e),
+        // Restes d'un worktree que Git ne connaît plus.
+        Err(_) if wt.exists() => Ok(std::fs::remove_dir_all(wt)?),
+        _ => Ok(()),
+    }
 }
 
 /// Raison qui retient la fusion du run du dépôt `repo` (`null` : aucune). Sert à griser le
@@ -1430,6 +1468,8 @@ pub async fn run_mark_merged(core: &Core, root: &str, repo: Option<String>) -> R
         verified::refuse_verifying(&root, &repo)?;
         let (workdir, _) = repo_paths(&root, &repo)?;
         let db = open_db(&root)?;
+        let lock = close_lock(&root);
+        let _closing = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let run = open_run(&db, &repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
         close_run(&root, &db, &workdir, &run, RunStatus::Merged)
     })
@@ -1452,6 +1492,8 @@ pub fn abandon(root: &Path, repo: &str) -> Result<()> {
     verified::stop(root, repo)?;
     let (workdir, _) = repo_paths(root, repo)?;
     let db = open_db(root)?;
+    let lock = close_lock(root);
+    let _closing = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let run = open_run(&db, repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     close_run(root, &db, &workdir, &run, RunStatus::Abandoned)
 }
@@ -1564,6 +1606,19 @@ static RUN_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::
 
 pub fn run_lock(root: &Path) -> Arc<Mutex<()>> {
     RUN_LOCKS.lock().unwrap().entry(root.to_path_buf()).or_default().clone()
+}
+
+/// Une seule fermeture de run à la fois par projet. La fusion le prend d'office ; `run_info`
+/// ne fait que l'essayer.
+static CLOSE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
+
+fn close_lock(root: &Path) -> Arc<Mutex<()>> {
+    CLOSE_LOCKS
+        .lock()
+        .unwrap()
+        .entry(root.to_path_buf())
+        .or_default()
+        .clone()
 }
 
 #[cfg(test)]
@@ -2090,6 +2145,77 @@ mod tests {
             ),
             "{events:?}"
         );
+        crate::test_util::remove_dir(root);
+    }
+
+    /// L'interface relit l'état alors que le commit de fusion vient d'être créé : le hook retient
+    /// `git merge` le temps de la relecture.
+    #[cfg(unix)]
+    #[test]
+    fn reading_the_run_during_the_merge_does_not_close_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, _, core, _) = integrated_run(false);
+        let run_wt = run_worktree(&root, "", 1);
+        let hook = root.join(".git/hooks/post-merge");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let script = [
+            "#!/bin/sh",
+            "touch .git/merged",
+            "i=0",
+            "while [ ! -e .git/release ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
+            "",
+        ];
+        std::fs::write(&hook, script.join("\n")).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let merge = {
+            let (core, root) = (core.clone(), root.clone());
+            std::thread::spawn(move || merge_for_user(&core, &root, "", true, soon()))
+        };
+        let t0 = Instant::now();
+        while !root.join(".git/merged").exists() {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(30), "hook non lancé");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(run_info(&root, "").unwrap().is_some(), "la fusion ferme le run");
+        assert!(run_wt.exists());
+        std::fs::write(root.join(".git/release"), "").unwrap();
+        let message = merge.join().unwrap().unwrap().unwrap();
+        assert!(message.starts_with("Run fusionné : "), "{message}");
+        assert!(!message.contains("Ménage") && !message.contains("gardée"), "{message}");
+        assert!(run_info(&root, "").unwrap().is_none());
+        assert!(!run_wt.exists());
+        assert!(crate::tasks::list(&root).unwrap().is_empty());
+        crate::test_util::remove_dir(root);
+    }
+
+    #[test]
+    fn closing_a_run_twice_is_harmless() {
+        let (root, _, _core, _) = integrated_run(false);
+        let db = open_db(&root).unwrap();
+        let run = open_run(&db, "").unwrap().unwrap();
+        close_run(&root, &db, &root, &run, RunStatus::Merged).unwrap();
+        close_run(&root, &db, &root, &run, RunStatus::Abandoned).unwrap();
+        let status: RunStatus = db
+            .query_row("SELECT status FROM runs WHERE id = ?1", [run.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, RunStatus::Merged);
+        drop(db);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Worktree du run verrouillé : Git refuse de le supprimer, la fusion reste un succès.
+    #[test]
+    fn a_cleanup_error_after_the_merge_is_only_a_note() {
+        let (root, _, _core, _) = integrated_run(false);
+        let run_wt = run_worktree(&root, "", 1).to_string_lossy().into_owned();
+        git(&root, &["worktree", "lock", &run_wt], LOCAL_TIMEOUT).unwrap();
+        let MergeOutcome::Merged { notes, .. } = merge_run(&root, "", true, false).unwrap() else {
+            panic!("fusion attendue");
+        };
+        assert!(notes.iter().any(|n| n.contains("Ménage de ideuh/run-1")), "{notes:?}");
+        assert!(run_info(&root, "").unwrap().is_none());
+        assert!(crate::tasks::list(&root).unwrap().is_empty());
+        git(&root, &["worktree", "unlock", &run_wt], LOCAL_TIMEOUT).unwrap();
         crate::test_util::remove_dir(root);
     }
 
