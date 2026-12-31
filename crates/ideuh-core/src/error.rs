@@ -21,6 +21,9 @@ pub enum Error {
     Cancelled,
     #[error("{0}")]
     Msg(String),
+    /// Fichier changé ou disparu depuis sa lecture : rien n'a été écrit ([`Error::is_stale`]).
+    #[error("{0}")]
+    Stale(String),
     /// Base d'un projet au schéma plus récent que celui de cette version d'IDEuh.
     #[error("{}", newer_database(crate::i18n::ui_lang(), *.version, *.known))]
     NewerDatabase { version: usize, known: usize },
@@ -47,6 +50,11 @@ impl Error {
     /// Travail arrêté à la demande de l'utilisateur, et non un échec.
     pub fn is_cancelled(&self) -> bool {
         matches!(self, Self::Cancelled)
+    }
+
+    /// Écriture refusée parce que le fichier a changé ou disparu : à relire avant de réécrire.
+    pub fn is_stale(&self) -> bool {
+        matches!(self, Self::Stale(_))
     }
 
     /// Base occupée par une autre écriture (`SQLITE_BUSY`, `SQLITE_LOCKED`) : à refaire plus tard.

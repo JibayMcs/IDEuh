@@ -58,6 +58,7 @@ pub mod scheduler;
 pub mod search;
 mod security;
 pub mod settings;
+pub mod skills;
 pub mod slash;
 pub mod sql_enum;
 pub mod sysmon;

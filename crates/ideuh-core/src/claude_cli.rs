@@ -397,7 +397,7 @@ pub struct CustomCommand {
 
 /// Clés de premier niveau de l'en-tête YAML (`---`), sans dépendre d'un parseur YAML :
 /// valeurs sur une ligne (guillemets retirés) ou blocs `>` / `|`.
-fn frontmatter(text: &str) -> (HashMap<String, String>, &str) {
+pub(crate) fn frontmatter(text: &str) -> (HashMap<String, String>, &str) {
     let mut map = HashMap::new();
     let Some(rest) = text.strip_prefix("---") else {
         return (map, text);
@@ -435,6 +435,15 @@ fn frontmatter(text: &str) -> (HashMap<String, String>, &str) {
     (map, body)
 }
 
+/// Première ligne non vide, sans ses `#` : description d'un fichier qui n'en déclare pas.
+pub(crate) fn first_line(body: &str) -> String {
+    body.lines()
+        .map(|l| l.trim().trim_start_matches('#').trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn read_command(path: &Path, name: String, source: &str, kind: &'static str) -> Option<CustomCommand> {
     let text = std::fs::read_to_string(path).ok()?;
     let (meta, body) = frontmatter(&text);
@@ -445,13 +454,7 @@ fn read_command(path: &Path, name: String, source: &str, kind: &'static str) -> 
         .get("description")
         .cloned()
         .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| {
-            body.lines()
-                .map(|l| l.trim().trim_start_matches('#').trim())
-                .find(|l| !l.is_empty())
-                .unwrap_or_default()
-                .to_string()
-        });
+        .unwrap_or_else(|| first_line(body));
     Some(CustomCommand {
         name,
         description,
@@ -483,15 +486,27 @@ fn scan_commands(dir: &Path, prefix: &str, source: &str, out: &mut Vec<CustomCom
     walk(dir, dir, prefix, source, out);
 }
 
+/// Les `<nom>/SKILL.md` présents sous `dir`, triés par nom de dossier. Un lien cassé ou un
+/// dossier nommé `SKILL.md` en fait partie : à l'appelant de vérifier qu'il s'agit d'un fichier.
+pub(crate) fn skill_files(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut files: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .map(|entry| (entry.file_name().slash(), entry.path().join("SKILL.md")))
+        .filter(|(_, file)| file.symlink_metadata().is_ok())
+        .collect();
+    files.sort();
+    files
+}
+
 /// `skills/<nom>/SKILL.md`.
 fn scan_skills(dir: &Path, prefix: &str, source: &str, out: &mut Vec<CustomCommand>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let file = entry.path().join("SKILL.md");
+    for (dir_name, file) in skill_files(dir) {
         if !file.is_file() {
             continue;
         }
-        let dir_name = entry.file_name().slash();
         let name = std::fs::read_to_string(&file)
             .ok()
             .and_then(|t| frontmatter(&t).0.get("name").cloned())
@@ -502,7 +517,7 @@ fn scan_skills(dir: &Path, prefix: &str, source: &str, out: &mut Vec<CustomComma
 }
 
 /// Plugins installés et non désactivés (`enabledPlugins` des réglages de Claude).
-fn installed_plugins(claude_dir: &Path) -> Vec<(String, PathBuf)> {
+pub(crate) fn installed_plugins(claude_dir: &Path) -> Vec<(String, PathBuf)> {
     let read =
         |p: PathBuf| -> Option<serde_json::Value> { serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok() };
     let Some(installed) = read(claude_dir.join("plugins/installed_plugins.json")) else {
@@ -525,10 +540,12 @@ fn installed_plugins(claude_dir: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// Commandes d'un plugin sous `dir`, sous le préfixe `prefix` (`ideuh:`).
+/// Commandes et skills du plugin intégré d'IDEuh sous `dir`, sous le préfixe `prefix`
+/// (`ideuh:`), source « IDEuh ».
 pub fn plugin_commands(dir: &Path, prefix: &str) -> Vec<CustomCommand> {
     let mut found = Vec::new();
-    scan_commands(&dir.join("commands"), prefix, "plugin", &mut found);
+    scan_commands(&dir.join("commands"), prefix, "IDEuh", &mut found);
+    scan_skills(&dir.join("skills"), prefix, "IDEuh", &mut found);
     found
 }
 
@@ -536,7 +553,7 @@ pub fn plugin_commands(dir: &Path, prefix: &str) -> Vec<CustomCommand> {
 pub fn custom_commands(root: &Path, claude_dir: Option<&Path>, builtin: Option<&Path>) -> Vec<CustomCommand> {
     let mut found = Vec::new();
     if let Some(dir) = builtin {
-        scan_commands(&dir.join("commands"), "ideuh:", "IDEuh", &mut found);
+        found.extend(plugin_commands(dir, "ideuh:"));
     }
     if let Some(claude_dir) = claude_dir {
         for (plugin, path) in installed_plugins(claude_dir) {
@@ -726,10 +743,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let plugin = crate::handoff::ensure_plugin_in(&base, &root).unwrap();
+        let plugin = crate::handoff::ensure_plugin_in(&base, None, &root).unwrap();
         let list = custom_commands(&root, None, Some(&plugin));
         let names: Vec<_> = list.iter().map(|c| (c.name.as_str(), c.source.as_str())).collect();
-        assert_eq!(names, [("ideuh:handoff", "IDEuh"), ("ideuh:reprise", "IDEuh")]);
+        assert_eq!(
+            names,
+            [
+                ("ideuh:handoff", "IDEuh"),
+                ("ideuh:ideuh", "IDEuh"),
+                ("ideuh:reprise", "IDEuh")
+            ]
+        );
+        assert_eq!(plugin_commands(&plugin, "ideuh:").len(), 3);
         assert!(!list[0].description.is_empty());
         crate::test_util::remove_dir(base);
     }
