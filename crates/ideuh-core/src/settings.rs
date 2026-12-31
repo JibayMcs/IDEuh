@@ -551,8 +551,8 @@ pub struct Settings {
 pub struct Plugins {
     /// Extensions désactivées (identifiants : dossier, ou extension intégrée).
     pub disabled: Vec<String>,
-    /// Plugin Claude Code intégré d'IDEuh (`--plugin-dir`, commandes `/ideuh:*`) ; lu au
-    /// lancement des sessions.
+    /// Plugin Claude Code intégré d'IDEuh (`--plugin-dir` : commandes `/ideuh:*` et skills
+    /// livrés) ; lu au lancement des sessions.
     pub claude_enabled: bool,
 }
 
@@ -1092,8 +1092,8 @@ watch_exclude = [{excludes}]
 [plugins]
 # Extensions de ~/.config/ideuh/plugins/ (Préférences > Extensions) : celles à ne pas charger
 disabled = [{plugins_disabled}]
-# Plugin Claude Code intégré d'IDEuh (/ideuh:handoff, /ideuh:reprise) : false = non passé aux
-# nouvelles sessions (Préférences > Extensions)
+# Plugin Claude Code intégré d'IDEuh (/ideuh:handoff, /ideuh:reprise et skills livrés) : false =
+# non passé aux nouvelles sessions (Préférences > Extensions)
 claude_enabled = {plugins_claude}
 
 [keys]

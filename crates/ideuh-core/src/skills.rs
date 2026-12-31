@@ -1,0 +1,571 @@
+//! Skills vus par Claude dans un projet : ceux livrés avec IDEuh, ceux de l'utilisateur, du projet
+//! et des plugins. Inventaire, lecture et écriture.
+//!
+//! L'interface désigne un skill par son identifiant d'inventaire (`ideuh:<nom>`, `user:<dossier>`,
+//! `project:<dossier>`, `plugin:<plugin>:<dossier>`), jamais par un chemin.
+//!
+//! La version d'un skill livré modifiée par l'utilisateur est gardée à part, dans le dossier de
+//! configuration d'IDEuh (`skills/<nom>/SKILL.md`), à côté de l'empreinte de la version livrée dont
+//! elle part (`shipped.sha256`). Seul [`SkillDirs::revert`] la supprime.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::claude_cli::{first_line, frontmatter, installed_plugins, skill_files};
+use crate::core::Core;
+use crate::error::{Error, Result, blocking};
+use crate::fs::{MAX_EDITABLE_SIZE, write_text_atomic};
+use crate::guard;
+use crate::platform::{Canonicalize, Slash};
+
+/// Skill livré avec IDEuh, embarqué dans le programme.
+pub struct Shipped {
+    pub name: &'static str,
+    pub content: &'static str,
+}
+
+/// Pour livrer un skill de plus : `skills/<nom>/SKILL.md`, et une ligne ici.
+pub const SHIPPED: &[Shipped] = &[Shipped {
+    name: "ideuh",
+    content: include_str!("skills/ideuh/SKILL.md"),
+}];
+
+/// Fichier de l'empreinte de la version livrée dont part la version de l'utilisateur.
+const BASE_FILE: &str = "shipped.sha256";
+
+/// Une seule écriture à la fois : la vérification de l'empreinte et l'écriture vont ensemble.
+static WRITING: Mutex<()> = Mutex::new(());
+
+impl Shipped {
+    fn user_dir(&self, config: &Path) -> PathBuf {
+        config.join("skills").join(self.name)
+    }
+
+    fn user_file(&self, config: &Path) -> PathBuf {
+        self.user_dir(config).join("SKILL.md")
+    }
+
+    /// Texte donné à Claude : la version de l'utilisateur si son en-tête est valide, sinon la
+    /// version livrée.
+    pub(crate) fn effective(&self, config: Option<&Path>) -> String {
+        config
+            .and_then(|c| read_text(&self.user_file(c)).ok())
+            .filter(|text| valid_header(text))
+            .unwrap_or_else(|| self.content.to_string())
+    }
+}
+
+fn valid_header(text: &str) -> bool {
+    let (meta, _) = frontmatter(text);
+    ["name", "description"]
+        .iter()
+        .all(|key| meta.get(*key).is_some_and(|v| !v.is_empty()))
+}
+
+/// Empreinte d'un contenu (SHA-256).
+pub fn content_hash(content: &[u8]) -> String {
+    hex::encode(Sha256::digest(content))
+}
+
+/// Lit un fichier ordinaire de taille raisonnable (un tube ou un périphérique bloquerait).
+fn read_bytes(path: &Path) -> Result<Vec<u8>> {
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() {
+        return Err(Error::msg("SKILL.md n'est pas un fichier"));
+    }
+    if metadata.len() > MAX_EDITABLE_SIZE {
+        return Err(Error::msg("SKILL.md trop volumineux"));
+    }
+    Ok(std::fs::read(path)?)
+}
+
+fn read_text(path: &Path) -> Result<String> {
+    String::from_utf8(read_bytes(path)?).map_err(|_| Error::msg("SKILL.md : texte non UTF-8"))
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum SkillOrigin {
+    Ideuh,
+    User,
+    Project,
+    Plugin { name: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillEntry {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub origin: SkillOrigin,
+    /// Absent pour un skill livré non modifié : il n'a pas de fichier.
+    pub path: Option<String>,
+    pub editable: bool,
+    /// Skill d'IDEuh : l'utilisateur en a sa version.
+    pub modified: bool,
+    /// Skill d'IDEuh modifié : la version livrée a changé depuis celle dont part la modification.
+    pub update_available: bool,
+    /// Skill de l'utilisateur ou du projet portant le nom d'un skill livré : Claude voit les deux.
+    pub duplicates_shipped: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillText {
+    pub content: String,
+    /// À rendre à l'écriture : elle est refusée si le contenu a changé depuis.
+    pub hash: String,
+}
+
+impl SkillText {
+    fn new(content: String) -> Self {
+        let hash = content_hash(content.as_bytes());
+        Self { content, hash }
+    }
+}
+
+/// Dossiers où sont les skills d'un projet.
+#[derive(Debug, Clone)]
+pub struct SkillDirs {
+    /// `~/.claude`.
+    pub claude: Option<PathBuf>,
+    /// Dossier de configuration d'IDEuh.
+    pub config: Option<PathBuf>,
+    /// Racine du projet.
+    pub root: PathBuf,
+}
+
+impl SkillDirs {
+    fn of(core: &Core, root: &str) -> Result<Self> {
+        Ok(Self {
+            claude: dirs::home_dir().map(|h| h.join(".claude")),
+            config: core.paths.config_dir().ok().map(Path::to_path_buf),
+            root: guard::check(core, root)?,
+        })
+    }
+
+    /// Inventaire : IDEuh, projet, utilisateur puis plugins. Un skill abîmé y figure avec son
+    /// erreur.
+    pub fn list(&self) -> Vec<SkillEntry> {
+        let mut out: Vec<SkillEntry> = SHIPPED.iter().map(|s| self.shipped_entry(s)).collect();
+        let project = self.root.join(".claude/skills");
+        self.scan(&project, "project", SkillOrigin::Project, &mut out);
+        if let Some(claude) = &self.claude {
+            self.scan(&claude.join("skills"), "user", SkillOrigin::User, &mut out);
+            for (name, path) in installed_plugins(claude) {
+                let prefix = format!("plugin:{name}");
+                self.scan(&path.join("skills"), &prefix, SkillOrigin::Plugin { name }, &mut out);
+            }
+        }
+        out
+    }
+
+    fn shipped_entry(&self, shipped: &Shipped) -> SkillEntry {
+        let mine = self
+            .config
+            .as_deref()
+            .map(|c| (shipped.user_dir(c), shipped.user_file(c)))
+            .filter(|(_, file)| file.exists());
+        let mut error = None;
+        let mut update_available = false;
+        if let Some((dir, file)) = &mine {
+            match read_text(file) {
+                Ok(text) if valid_header(&text) => {}
+                Ok(_) => error = Some("en-tête sans name ou description : la version livrée est utilisée".into()),
+                Err(e) => error = Some(format!("{e} : la version livrée est utilisée")),
+            }
+            let base = std::fs::read_to_string(dir.join(BASE_FILE)).unwrap_or_default();
+            update_available = base.trim() != content_hash(shipped.content.as_bytes());
+        }
+        let text = shipped.effective(self.config.as_deref());
+        let (meta, _) = frontmatter(&text);
+        SkillEntry {
+            id: format!("ideuh:{}", shipped.name),
+            name: shipped.name.into(),
+            description: meta.get("description").cloned().unwrap_or_default(),
+            origin: SkillOrigin::Ideuh,
+            path: mine.as_ref().map(|(_, file)| file.slash()),
+            editable: self.config.is_some(),
+            modified: mine.is_some(),
+            update_available,
+            duplicates_shipped: false,
+            error,
+        }
+    }
+
+    fn scan(&self, dir: &Path, prefix: &str, origin: SkillOrigin, out: &mut Vec<SkillEntry>) {
+        for (folder, file) in skill_files(dir) {
+            let mut id = format!("{prefix}:{folder}");
+            // Deux plugins de même nom (places de marché différentes).
+            let mut n = 1;
+            while out.iter().any(|e| e.id == id) {
+                n += 1;
+                id = format!("{prefix}:{folder}#{n}");
+            }
+            let text = read_text(&file);
+            let (name, description, error) = match &text {
+                Ok(text) => {
+                    let (meta, body) = frontmatter(text);
+                    let name = meta.get("name").filter(|n| !n.is_empty()).cloned();
+                    let description = meta.get("description").filter(|d| !d.is_empty()).cloned();
+                    let error = meta.is_empty().then(|| "en-tête absent ou illisible".to_string());
+                    (
+                        name.unwrap_or_else(|| folder.clone()),
+                        description.unwrap_or_else(|| first_line(body)),
+                        error,
+                    )
+                }
+                Err(e) => (folder.clone(), String::new(), Some(e.to_string())),
+            };
+            let own = matches!(origin, SkillOrigin::User | SkillOrigin::Project);
+            out.push(SkillEntry {
+                id,
+                duplicates_shipped: own && SHIPPED.iter().any(|s| s.name == name || s.name == folder),
+                name,
+                description,
+                editable: text.is_ok() && self.target(&file, &origin).is_ok(),
+                origin: origin.clone(),
+                path: Some(file.slash()),
+                modified: false,
+                update_available: false,
+                error,
+            });
+        }
+    }
+
+    /// Fichier réellement écrit pour un skill, au bout des liens symboliques.
+    fn target(&self, file: &Path, origin: &SkillOrigin) -> Result<PathBuf> {
+        if matches!(origin, SkillOrigin::Plugin { .. }) {
+            return Err(plugin_refused());
+        }
+        let target = file.canonical()?;
+        // Un lien vers un plugin installé ne le rend pas modifiable.
+        if let Some(plugins) = self.claude.as_ref().and_then(|c| c.join("plugins").canonical().ok())
+            && target.starts_with(plugins)
+        {
+            return Err(plugin_refused());
+        }
+        // Un dépôt cloné peut contenir des liens : rien ne s'écrit hors du projet, ni dans `.git`.
+        if *origin == SkillOrigin::Project {
+            let root = self.root.canonical()?;
+            let inside = target.strip_prefix(&root).is_ok_and(|rel| {
+                !rel.components()
+                    .any(|c| matches!(c, Component::Normal(n) if n.eq_ignore_ascii_case(".git")))
+            });
+            if !inside {
+                return Err(Error::msg(format!(
+                    "{} : lien symbolique hors du projet, écriture refusée",
+                    file.display()
+                )));
+            }
+        }
+        Ok(target)
+    }
+
+    fn find(&self, id: &str) -> Option<SkillEntry> {
+        self.list().into_iter().find(|e| e.id == id)
+    }
+
+    /// Texte complet d'un skill et son empreinte. Pour un skill livré modifié, la version de
+    /// l'utilisateur, même si son en-tête est abîmé (pour la corriger).
+    pub fn read(&self, id: &str) -> Result<SkillText> {
+        let entry = self.find(id).ok_or_else(|| unknown(id))?;
+        let content = match &entry.path {
+            Some(path) => read_text(Path::new(path))?,
+            None => shipped(id)?.content.to_string(),
+        };
+        Ok(SkillText::new(content))
+    }
+
+    /// Enregistre un skill lu avec l'empreinte `expected`. Refusé ([`Error::is_stale`]) s'il a
+    /// changé ou disparu depuis ; toujours refusé pour un skill de plugin.
+    pub fn write(&self, id: &str, content: &str, expected: &str) -> Result<SkillText> {
+        if id.starts_with("plugin:") {
+            return Err(plugin_refused());
+        }
+        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        if id.starts_with("ideuh:") {
+            self.write_shipped(shipped(id)?, content, expected)?;
+        } else if id.starts_with("user:") || id.starts_with("project:") {
+            let entry = self.find(id).ok_or_else(gone)?;
+            let file = PathBuf::from(entry.path.ok_or_else(gone)?);
+            // Fichier disparu ou lien cassé : ce n'est pas le même refus qu'un lien interdit.
+            if !file.exists() {
+                return Err(gone());
+            }
+            let target = self.target(&file, &entry.origin)?;
+            check_hash(&read_bytes(&target).map_err(|_| gone())?, expected)?;
+            write_text_atomic(&target, content)?;
+        } else {
+            return Err(unknown(id));
+        }
+        Ok(SkillText::new(content.to_string()))
+    }
+
+    fn write_shipped(&self, shipped: &Shipped, content: &str, expected: &str) -> Result<()> {
+        let config = self
+            .config
+            .as_deref()
+            .ok_or_else(|| Error::msg("dossier introuvable : configuration"))?;
+        let dir = shipped.user_dir(config);
+        let file = shipped.user_file(config);
+        let modified = file.exists();
+        if modified {
+            check_hash(&read_bytes(&file)?, expected)?;
+        } else {
+            check_hash(shipped.content.as_bytes(), expected)?;
+        }
+        std::fs::create_dir_all(&dir)?;
+        // Les enregistrements suivants partent toujours de la même version livrée.
+        if !modified {
+            write_text_atomic(&dir.join(BASE_FILE), &content_hash(shipped.content.as_bytes()))?;
+        }
+        write_text_atomic(&file, content)
+    }
+
+    /// Revient à la version livrée : supprime la version de l'utilisateur.
+    pub fn revert(&self, id: &str) -> Result<SkillText> {
+        let shipped = shipped(id)?;
+        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(config) = &self.config {
+            let dir = shipped.user_dir(config);
+            for file in [shipped.user_file(config), dir.join(BASE_FILE)] {
+                match std::fs::remove_file(file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+            // Seulement s'il est vide : ce que l'utilisateur y a ajouté reste.
+            let _ = std::fs::remove_dir(dir);
+        }
+        Ok(SkillText::new(shipped.content.to_string()))
+    }
+}
+
+fn shipped(id: &str) -> Result<&'static Shipped> {
+    id.strip_prefix("ideuh:")
+        .and_then(|name| SHIPPED.iter().find(|s| s.name == name))
+        .ok_or_else(|| Error::msg(format!("{id} : ce n'est pas un skill livré avec IDEuh")))
+}
+
+/// Version livrée d'un skill d'IDEuh, pour la comparer à celle de l'utilisateur.
+pub fn shipped_text(id: &str) -> Result<SkillText> {
+    Ok(SkillText::new(shipped(id)?.content.to_string()))
+}
+
+fn check_hash(current: &[u8], expected: &str) -> Result<()> {
+    if content_hash(current) == expected {
+        Ok(())
+    } else {
+        Err(Error::Stale(
+            "le skill a changé depuis sa lecture : rien n'a été écrit".into(),
+        ))
+    }
+}
+
+fn gone() -> Error {
+    Error::Stale("le skill a disparu depuis sa lecture : rien n'a été écrit".into())
+}
+
+fn unknown(id: &str) -> Error {
+    Error::msg(format!("skill inconnu : {id}"))
+}
+
+fn plugin_refused() -> Error {
+    Error::msg("un skill de plugin n'est pas modifiable")
+}
+
+pub async fn list(core: &Core, root: &str) -> Result<Vec<SkillEntry>> {
+    let dirs = SkillDirs::of(core, root)?;
+    blocking(move || Ok(dirs.list())).await
+}
+
+pub async fn read(core: &Core, root: &str, id: String) -> Result<SkillText> {
+    let dirs = SkillDirs::of(core, root)?;
+    blocking(move || dirs.read(&id)).await
+}
+
+pub async fn write(core: &Core, root: &str, id: String, content: String, expected: String) -> Result<SkillText> {
+    let dirs = SkillDirs::of(core, root)?;
+    blocking(move || dirs.write(&id, &content, &expected)).await
+}
+
+pub async fn revert(core: &Core, root: &str, id: String) -> Result<SkillText> {
+    let dirs = SkillDirs::of(core, root)?;
+    blocking(move || dirs.revert(&id)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> (PathBuf, SkillDirs) {
+        let tmp = std::env::temp_dir().join(format!("ideuh-skills-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("projet")).unwrap();
+        let tmp = tmp.canonical().unwrap();
+        let dirs = SkillDirs {
+            claude: Some(tmp.join("claude")),
+            config: Some(tmp.join("config")),
+            root: tmp.join("projet"),
+        };
+        (tmp, dirs)
+    }
+
+    fn put(path: PathBuf, text: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn entry(dirs: &SkillDirs, id: &str) -> SkillEntry {
+        dirs.find(id).unwrap_or_else(|| panic!("{id} absent"))
+    }
+
+    const MINE: &str = "---\nname: ideuh\ndescription: La mienne\n---\n";
+
+    #[test]
+    fn shipped_skills_have_a_valid_header() {
+        for s in SHIPPED {
+            assert!(valid_header(s.content), "{}", s.name);
+            assert_eq!(frontmatter(s.content).0["name"], s.name);
+        }
+    }
+
+    #[test]
+    fn broken_skills_do_not_hide_the_others() {
+        let (tmp, dirs) = setup();
+        let user = tmp.join("claude/skills");
+        put(user.join("bon/SKILL.md"), b"---\nname: bon\ndescription: Bien\n---\n");
+        put(user.join("nu/SKILL.md"), b"# Sans en-tete\n");
+        put(user.join("binaire/SKILL.md"), &[0xff, 0xfe, 0x00]);
+        std::fs::create_dir_all(user.join("dossier/SKILL.md")).unwrap();
+        put(tmp.join("projet/.claude/skills/ideuh/SKILL.md"), MINE.as_bytes());
+        assert_eq!(dirs.list().len(), SHIPPED.len() + 5);
+        let good = entry(&dirs, "user:bon");
+        assert_eq!(good.description, "Bien");
+        assert!(good.editable && good.error.is_none());
+        let bare = entry(&dirs, "user:nu");
+        assert!(bare.error.is_some() && bare.editable);
+        for id in ["user:binaire", "user:dossier"] {
+            let e = entry(&dirs, id);
+            assert!(e.error.is_some() && !e.editable, "{id}");
+        }
+        assert!(entry(&dirs, "project:ideuh").duplicates_shipped);
+        assert!(!entry(&dirs, "ideuh:ideuh").duplicates_shipped);
+        crate::test_util::remove_dir(tmp);
+    }
+
+    #[test]
+    fn modified_shipped_skill_is_used_survives_updates_and_reverts() {
+        let (tmp, dirs) = setup();
+        let config = tmp.join("config");
+        let shipped = &SHIPPED[0];
+        let original = dirs.read("ideuh:ideuh").unwrap();
+        assert_eq!(original.content, shipped.content);
+        assert!(!entry(&dirs, "ideuh:ideuh").modified);
+
+        dirs.write("ideuh:ideuh", MINE, &original.hash).unwrap();
+        let e = entry(&dirs, "ideuh:ideuh");
+        assert!(e.modified && !e.update_available && e.error.is_none());
+        let generate = || crate::handoff::ensure_plugin_in(&tmp.join("data"), Some(&config), &dirs.root).unwrap();
+        let generated = generate().join("skills/ideuh/SKILL.md");
+        assert_eq!(std::fs::read_to_string(&generated).unwrap(), MINE);
+        assert_eq!(shipped_text("ideuh:ideuh").unwrap(), original);
+
+        // La version livrée dont part la modification n'est plus celle du programme.
+        std::fs::write(config.join("skills/ideuh").join(BASE_FILE), content_hash(b"ancienne")).unwrap();
+        assert!(entry(&dirs, "ideuh:ideuh").update_available);
+        assert_eq!(dirs.read("ideuh:ideuh").unwrap().content, MINE);
+
+        // En-tête abîmé : la version livrée est donnée à Claude, le texte reste.
+        let mine = dirs.read("ideuh:ideuh").unwrap();
+        dirs.write("ideuh:ideuh", "abime", &mine.hash).unwrap();
+        let e = entry(&dirs, "ideuh:ideuh");
+        assert!(e.error.is_some() && e.update_available, "base conservée");
+        generate();
+        assert_eq!(std::fs::read_to_string(&generated).unwrap(), shipped.content);
+        assert_eq!(dirs.read("ideuh:ideuh").unwrap().content, "abime");
+
+        assert!(dirs.write("ideuh:ideuh", "x", &original.hash).unwrap_err().is_stale());
+        assert_eq!(dirs.revert("ideuh:ideuh").unwrap(), original);
+        assert!(!entry(&dirs, "ideuh:ideuh").modified);
+        assert!(!config.join("skills/ideuh").exists());
+        crate::test_util::remove_dir(tmp);
+    }
+
+    #[test]
+    fn stale_writes_are_refused() {
+        let (tmp, dirs) = setup();
+        let file = tmp.join("claude/skills/a/SKILL.md");
+        put(file.clone(), b"un");
+        let read = dirs.read("user:a").unwrap();
+        std::fs::write(&file, "deux").unwrap();
+        assert!(dirs.write("user:a", "trois", &read.hash).unwrap_err().is_stale());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "deux");
+        let read = dirs.read("user:a").unwrap();
+        let written = dirs.write("user:a", "trois", &read.hash).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "trois");
+        std::fs::remove_file(&file).unwrap();
+        assert!(dirs.write("user:a", "quatre", &written.hash).unwrap_err().is_stale());
+        assert!(!file.exists());
+        assert!(!dirs.write("../a", "x", &written.hash).unwrap_err().is_stale());
+        crate::test_util::remove_dir(tmp);
+    }
+
+    #[test]
+    fn plugin_skills_are_read_only() {
+        let (tmp, dirs) = setup();
+        let install = tmp.join("claude/plugins/cache/p");
+        let file = install.join("skills/s/SKILL.md");
+        put(file.clone(), b"---\nname: s\n---\n");
+        let installed = serde_json::json!({ "plugins": { "p@m": [{ "installPath": install.slash() }] } });
+        put(
+            tmp.join("claude/plugins/installed_plugins.json"),
+            installed.to_string().as_bytes(),
+        );
+        let e = entry(&dirs, "plugin:p:s");
+        assert_eq!(e.origin, SkillOrigin::Plugin { name: "p".into() });
+        assert!(!e.editable);
+        let read = dirs.read("plugin:p:s").unwrap();
+        assert!(dirs.write("plugin:p:s", "x", &read.hash).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), read.content);
+        crate::test_util::remove_dir(tmp);
+    }
+
+    /// Sous Windows, créer un lien symbolique demande des droits particuliers.
+    #[cfg(unix)]
+    #[test]
+    fn links_stay_inside_the_project_but_are_followed_for_the_user() {
+        use std::os::unix::fs::symlink;
+        let (tmp, dirs) = setup();
+        let outside = tmp.join("dehors");
+        put(outside.join("SKILL.md"), b"dehors");
+        put(tmp.join("projet/.git/config"), b"git");
+        let skills = tmp.join("projet/.claude/skills");
+        std::fs::create_dir_all(skills.join("fichier")).unwrap();
+        symlink(outside.join("SKILL.md"), skills.join("fichier/SKILL.md")).unwrap();
+        symlink(&outside, skills.join("dossier")).unwrap();
+        std::fs::create_dir_all(skills.join("depot")).unwrap();
+        symlink(tmp.join("projet/.git/config"), skills.join("depot/SKILL.md")).unwrap();
+        for id in ["project:fichier", "project:dossier", "project:depot"] {
+            assert!(!entry(&dirs, id).editable, "{id}");
+            let read = dirs.read(id).unwrap();
+            assert!(dirs.write(id, "x", &read.hash).is_err(), "{id}");
+        }
+        assert_eq!(std::fs::read_to_string(outside.join("SKILL.md")).unwrap(), "dehors");
+        assert_eq!(std::fs::read_to_string(tmp.join("projet/.git/config")).unwrap(), "git");
+
+        let user = tmp.join("claude/skills");
+        std::fs::create_dir_all(&user).unwrap();
+        symlink(&outside, user.join("lien")).unwrap();
+        let read = dirs.read("user:lien").unwrap();
+        dirs.write("user:lien", "nouveau", &read.hash).unwrap();
+        assert!(user.join("lien").is_symlink());
+        assert_eq!(std::fs::read_to_string(outside.join("SKILL.md")).unwrap(), "nouveau");
+        crate::test_util::remove_dir(tmp);
+    }
+}

@@ -1,5 +1,5 @@
 //! Plugin Claude Code intégré d'IDEuh : commandes `/ideuh:handoff` (passation) et
-//! `/ideuh:reprise`. Généré dans le dossier de données d'IDEuh (jamais dans le projet ni dans
+//! `/ideuh:reprise`, et skills livrés (voir [`crate::skills`]). Généré dans le dossier de données d'IDEuh (jamais dans le projet ni dans
 //! `~/.claude`) et passé aux sessions de conversation par `--plugin-dir`.
 //!
 //! Les chemins des documents se règlent par projet dans `.ideuh/handoff.toml` ; ils sont
@@ -166,6 +166,12 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// L'écriture passe par un fichier temporaire du même dossier puis un renommage : un lecteur
 /// (Claude Code) ne voit jamais un fichier à moitié écrit.
 fn write_if_changed(path: &Path, content: &str) -> Result<bool> {
+    let dir = path.parent().unwrap_or(path);
+    write_if_changed_via(&dir.parent().unwrap_or(dir).join(".tmp"), path, content)
+}
+
+/// Comme [`write_if_changed`], avec le dossier du fichier temporaire.
+fn write_if_changed_via(tmp_dir: &Path, path: &Path, content: &str) -> Result<bool> {
     if std::fs::read_to_string(path).is_ok_and(|c| c == content) {
         return Ok(false);
     }
@@ -181,8 +187,7 @@ fn write_if_changed(path: &Path, content: &str) -> Result<bool> {
     // Hors des dossiers lus par Claude Code (`commands/`, `.claude-plugin/`) : un arrêt brutal
     // n'y laisse aucun fichier orphelin.
     // Même système de fichiers que la cible (le renommage reste atomique).
-    let tmp_dir = dir.parent().unwrap_or(dir).join(".tmp");
-    std::fs::create_dir_all(&tmp_dir)?;
+    std::fs::create_dir_all(tmp_dir)?;
     let tmp = tmp_dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let result = std::fs::write(&tmp, content).and_then(|()| rename_retrying(&tmp, path));
     if result.is_err() {
@@ -266,7 +271,9 @@ fn root_key(root: &Path) -> String {
 }
 
 const PLUGIN_NAME: &str = "ideuh";
-const PLUGIN_DESCRIPTION: &str = "Commandes intégrées d'IDEuh (passation et reprise de session)";
+const PLUGIN_DESCRIPTION: &str =
+    "Commandes et skills intégrés d'IDEuh (passation, reprise de session, pilotage de l'orchestrateur)";
+const PLUGIN_VERSION: &str = "1.1.0";
 
 /// Dossier du plugin du projet sous `base` (sans rien écrire).
 fn plugin_dir(base: &Path, root: &Path) -> PathBuf {
@@ -275,33 +282,62 @@ fn plugin_dir(base: &Path, root: &Path) -> PathBuf {
 
 /// Génère (ou met à jour) le plugin du projet sous `base` et renvoie son dossier. Plusieurs
 /// sessions peuvent le faire en même temps : la génération est sous verrou de processus.
-pub fn ensure_plugin_in(base: &Path, root: &Path) -> Result<PathBuf> {
+/// `config` : dossier de configuration d'IDEuh, où sont les skills modifiés par l'utilisateur.
+pub fn ensure_plugin_in(base: &Path, config: Option<&Path>, root: &Path) -> Result<PathBuf> {
     let dir = plugin_dir(base, root);
     let plugins = base.join("plugins");
     std::fs::create_dir_all(&plugins)?;
     let _lock = FileLock::acquire(&plugins.join(format!("ideuh-{}.lock", root_key(root))), LOCK_TIMEOUT)?;
     let paths = load(root);
-    let manifest = serde_json::json!({ "name": PLUGIN_NAME, "description": PLUGIN_DESCRIPTION, "version": "1.0.0" });
+    let manifest =
+        serde_json::json!({ "name": PLUGIN_NAME, "description": PLUGIN_DESCRIPTION, "version": PLUGIN_VERSION });
     write_if_changed(
         &dir.join(".claude-plugin/plugin.json"),
         &format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default()),
     )?;
     write_if_changed(&dir.join("commands/handoff.md"), &render(HANDOFF_PROMPT, &paths))?;
     write_if_changed(&dir.join("commands/reprise.md"), &render(REPRISE_PROMPT, &paths))?;
+    write_skills(&dir, config)?;
     Ok(dir)
 }
 
+/// `skills/<nom>/SKILL.md` du plugin ; les skills qui ne sont plus livrés en sont retirés.
+fn write_skills(dir: &Path, config: Option<&Path>) -> Result<()> {
+    let skills = dir.join("skills");
+    if let Ok(entries) = std::fs::read_dir(&skills) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if crate::skills::SHIPPED.iter().any(|s| name == s.name) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    for shipped in crate::skills::SHIPPED {
+        write_if_changed_via(
+            &dir.join(".tmp"),
+            &skills.join(shipped.name).join("SKILL.md"),
+            &shipped.effective(config),
+        )?;
+    }
+    Ok(())
+}
+
 pub fn ensure_plugin(core: &Core, root: &Path) -> Result<PathBuf> {
-    ensure_plugin_in(core.paths.data_dir()?, root)
+    ensure_plugin_in(core.paths.data_dir()?, core.paths.config_dir().ok(), root)
 }
 
 /// Arguments `--plugin-dir` d'une session de conversation ; vide si le plugin est désactivé
 /// (Préférences > Extensions) ou si la génération échoue.
-pub fn launch_args_in(base: &Path, root: &Path, enabled: bool) -> Vec<String> {
+pub fn launch_args_in(base: &Path, config: Option<&Path>, root: &Path, enabled: bool) -> Vec<String> {
     if !enabled {
         return vec![];
     }
-    match ensure_plugin_in(base, root) {
+    match ensure_plugin_in(base, config, root) {
         Ok(dir) => vec!["--plugin-dir".into(), dir.to_string_lossy().into_owned()],
         Err(e) => {
             eprintln!("[ideuh] plugin intégré : {e}");
@@ -312,7 +348,7 @@ pub fn launch_args_in(base: &Path, root: &Path, enabled: bool) -> Vec<String> {
 
 pub fn launch_args(core: &Core, root: &Path, enabled: bool) -> Vec<String> {
     match core.paths.data_dir() {
-        Ok(base) => launch_args_in(base, root, enabled),
+        Ok(base) => launch_args_in(base, core.paths.config_dir().ok(), root, enabled),
         Err(_) => vec![],
     }
 }
@@ -338,9 +374,9 @@ pub struct ClaudePluginInfo {
 
 /// Informations du plugin pour l'écran des extensions. Désactivé, rien n'est généré : ni
 /// dossier, ni commandes.
-pub fn info_in(base: &Path, root: &Path, enabled: bool) -> Result<ClaudePluginInfo> {
+pub fn info_in(base: &Path, config: Option<&Path>, root: &Path, enabled: bool) -> Result<ClaudePluginInfo> {
     let (dir, commands) = if enabled {
-        let dir = ensure_plugin_in(base, root)?;
+        let dir = ensure_plugin_in(base, config, root)?;
         let mut commands: Vec<PluginCommand> = crate::claude_cli::plugin_commands(&dir, "ideuh:")
             .into_iter()
             .map(|c| PluginCommand {
@@ -366,8 +402,9 @@ pub fn info_in(base: &Path, root: &Path, enabled: bool) -> Result<ClaudePluginIn
 pub async fn plugin_info(core: &Core, root: &str) -> Result<ClaudePluginInfo> {
     let root = guard::check(core, root)?;
     let base = core.paths.data_dir()?.to_path_buf();
+    let config = core.paths.config_dir().ok().map(Path::to_path_buf);
     let enabled = core.settings.get().plugins.claude_enabled;
-    blocking(move || info_in(&base, &root, enabled)).await
+    blocking(move || info_in(&base, config.as_deref(), &root, enabled)).await
 }
 
 /// Ouvre le dossier du plugin dans le gestionnaire de fichiers du système.
@@ -417,7 +454,7 @@ mod tests {
     #[test]
     fn generates_plugin_files_with_default_paths() {
         let (base, root) = (tmp("gen-base"), tmp("gen-root"));
-        let dir = ensure_plugin_in(&base, &root).unwrap();
+        let dir = ensure_plugin_in(&base, None, &root).unwrap();
         assert!(dir.join(".claude-plugin/plugin.json").is_file());
         let handoff = std::fs::read_to_string(dir.join("commands/handoff.md")).unwrap();
         assert!(handoff.contains("docs/ai/HANDOFF.md") && handoff.contains("docs/ai/DECISIONS.md"));
@@ -431,7 +468,7 @@ mod tests {
     fn rewrites_only_when_changed() {
         // Pas de dates de modification : on vérifie si l'écriture a eu lieu (valeur renvoyée).
         let (base, root) = (tmp("rw-base"), tmp("rw-root"));
-        let dir = ensure_plugin_in(&base, &root).unwrap();
+        let dir = ensure_plugin_in(&base, None, &root).unwrap();
         let cmd = dir.join("commands/handoff.md");
         let current = render(HANDOFF_PROMPT, &load(&root));
         assert!(
@@ -544,7 +581,7 @@ mod tests {
     #[test]
     fn concurrent_generation_is_atomic_and_consistent() {
         let (base, root) = (tmp("conc-base"), tmp("conc-root"));
-        let dir = ensure_plugin_in(&base, &root).unwrap();
+        let dir = ensure_plugin_in(&base, None, &root).unwrap();
         let cmd = dir.join("commands/handoff.md");
         let expected = render(HANDOFF_PROMPT, &load(&root));
         // Absent au départ : les générations concurrentes écrivent toutes vraiment.
@@ -554,7 +591,7 @@ mod tests {
                 let (base, root) = (&base, &root);
                 s.spawn(move || {
                     for _ in 0..5 {
-                        ensure_plugin_in(base, root).unwrap();
+                        ensure_plugin_in(base, None, root).unwrap();
                     }
                 });
             }
@@ -622,17 +659,35 @@ mod tests {
     #[test]
     fn launch_args_contain_plugin_dir() {
         let (base, root) = (tmp("args-base"), tmp("args-root"));
-        let args = launch_args_in(&base, &root, true);
+        let args = launch_args_in(&base, None, &root, true);
         assert_eq!(args[0], "--plugin-dir");
         assert!(Path::new(&args[1]).join("commands/handoff.md").is_file());
     }
 
     #[test]
+    fn plugin_carries_shipped_skills_and_drops_the_others() {
+        let (base, root) = (tmp("skills-base"), tmp("skills-root"));
+        let skills = ensure_plugin_in(&base, None, &root).unwrap().join("skills");
+        assert_eq!(
+            std::fs::read_to_string(skills.join("ideuh/SKILL.md")).unwrap(),
+            crate::skills::SHIPPED[0].content
+        );
+        std::fs::create_dir_all(skills.join("ancien")).unwrap();
+        std::fs::write(skills.join("ancien/SKILL.md"), "x").unwrap();
+        ensure_plugin_in(&base, None, &root).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&skills)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["ideuh"]);
+    }
+
+    #[test]
     fn disabled_plugin_gives_no_launch_args_nor_files() {
         let (base, root) = (tmp("off-base"), tmp("off-root"));
-        assert!(launch_args_in(&base, &root, false).is_empty());
+        assert!(launch_args_in(&base, None, &root, false).is_empty());
         assert!(!base.join("plugins").exists(), "rien n'est généré");
-        let info = info_in(&base, &root, false).unwrap();
+        let info = info_in(&base, None, &root, false).unwrap();
         assert!(info.commands.is_empty() && info.dir.is_empty() && !info.enabled);
         assert!(
             !base.join("plugins").exists(),
@@ -643,9 +698,9 @@ mod tests {
     #[test]
     fn info_lists_real_command_names() {
         let (base, root) = (tmp("info-base"), tmp("info-root"));
-        let info = info_in(&base, &root, true).unwrap();
+        let info = info_in(&base, None, &root, true).unwrap();
         let names: Vec<&str> = info.commands.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["ideuh:handoff", "ideuh:reprise"]);
+        assert_eq!(names, ["ideuh:handoff", "ideuh:ideuh", "ideuh:reprise"]);
         assert!(info.commands.iter().all(|c| !c.description.is_empty()));
         assert_eq!(info.paths, HandoffPaths::default());
         assert_eq!((info.name.as_str(), info.enabled), (PLUGIN_NAME, true));
