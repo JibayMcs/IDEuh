@@ -51,6 +51,7 @@ pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
         NodeKind::Shell => run_shell(ctx, &node),
         NodeKind::Check | NodeKind::Test => run_check(ctx, &graph, &node),
         NodeKind::Review => run_review(ctx, &graph, &node),
+        NodeKind::Security => run_security(ctx, &graph, &node),
         NodeKind::Explore => run_explore(ctx, &graph, &node),
         NodeKind::Agent => run_agent(ctx, &graph, &node),
     }
@@ -283,18 +284,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         "",
         &crate::reviewer::project_rules(cwd),
     );
-    // Premier palier de l'escalade quand le graphe escalade : une relecture courante n'a pas
-    // besoin du modèle le plus cher.
-    let rung = node.rung_in(&graph.config, &ctx.settings.assistants).map(|(_, r)| r);
-    let model = node
-        .model
-        .clone()
-        .or_else(|| rung.as_ref().map(|r| r.model.clone()).filter(|m| !m.trim().is_empty()))
-        .unwrap_or_else(|| ctx.settings.tasks.review_model.clone());
-    let effort = rung
-        .map(|r| r.effort)
-        .or_else(|| node.effort.clone())
-        .unwrap_or_default();
+    let (model, effort) = review_tuning(ctx, graph, node);
     ctx.activity(&node.id, format!("relecture de {}", run.branch));
     let key = crate::tasks::verify::node_gate_key(&ctx.root, ctx.graph, &node.id);
     let turn = crate::turns::Turn::of_model(&model).graph(ctx.graph, Some(&node.id));
@@ -317,6 +307,147 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     if !review.approved() {
         review.verdict = "changes".into();
     }
+    finish_review(ctx, node, review)
+}
+
+/// Modèle et effort d'une relecture : ceux du nœud, sinon du premier palier quand le graphe
+/// escalade (une relecture courante n'a pas besoin du modèle le plus cher), sinon des préférences.
+fn review_tuning(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> (String, String) {
+    let rung = node.rung_in(&graph.config, &ctx.settings.assistants).map(|(_, r)| r);
+    let model = node
+        .model
+        .clone()
+        .or_else(|| rung.as_ref().map(|r| r.model.clone()).filter(|m| !m.trim().is_empty()))
+        .unwrap_or_else(|| ctx.settings.tasks.review_model.clone());
+    let effort = rung
+        .map(|r| r.effort)
+        .or_else(|| node.effort.clone())
+        .unwrap_or_default();
+    (model, effort)
+}
+
+/// Relecture de sécurité du travail intégré (`/security-review`), dans un clone jetable du run.
+/// Jamais réussie sans un rapport lu : un échec arrête le nœud.
+fn run_security(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
+    ctx.wait_running()?;
+    // Inscrite comme une vérification : pause et annulation du graphe l'arrêtent.
+    let key = crate::tasks::verify::node_gate_key(&ctx.root, ctx.graph, &node.id);
+    let registration = crate::tasks::verify::Registration::with(&key, cancel_with_graph(ctx));
+    if ctx.runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Error::Cancelled);
+    }
+    let cancel = registration.cancel.clone();
+    ctx.set(&node.id, NodeState::Reviewing, None)?;
+    ctx.clear_output(&node.id)?;
+    let engine = node.executor_in(&graph.config);
+    if engine != crate::assistants::AssistantId::CLAUDE {
+        let message = format!(
+            "La relecture de sécurité demande Claude Code : « {} » ne sait pas lancer /security-review. \
+             Choisissez Claude Code comme assistant de ce nœud, ou ignorez-le.",
+            engine.assistant().name()
+        );
+        return ctx.block(&node.id, AlertKind::Error, &message);
+    }
+    let binary = &ctx.settings.claude.binary;
+    if let Err(e) = crate::assistants::claude::sessions::claude_program(binary) {
+        let message = format!("La relecture de sécurité demande Claude Code : {e}");
+        return ctx.block(&node.id, AlertKind::Error, &message);
+    }
+    crate::integration::open_or_create(&ctx.root, &node.repo)?;
+    let run = crate::integration::run_info(&ctx.root, &node.repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
+    let worktree = Path::new(&run.worktree);
+    let changed = crate::git_cli::git(
+        worktree,
+        &["diff", "--name-only", &run.base_sha, "HEAD"],
+        crate::git_cli::LOCAL_TIMEOUT,
+    )?;
+    if changed.trim().is_empty() {
+        ctx.set_output(&node.id, "Rien à relire : aucun changement intégré pour l'instant.")?;
+        return ctx.set(&node.id, NodeState::Merged, None);
+    }
+    let mut system = crate::security::FORMAT.to_string();
+    if !node.goal.trim().is_empty() {
+        system += &format!("\n\nLook first at: {}", node.goal.trim());
+    }
+    if !graph.dismissed.is_empty() {
+        system += "\n\nThe user dismissed these findings in a previous review, do not report them again:";
+        for d in &graph.dismissed {
+            system += &format!("\n- {} ({}): {}", d.title, d.file, d.reason);
+        }
+    }
+    let (model, effort) = review_tuning(ctx, graph, node);
+    ctx.activity(&node.id, format!("relecture de sécurité de {}", run.branch));
+    let started = crate::turns::now_ms();
+    let out = crate::security::clone_run(worktree, &run.branch, &run.base_sha).and_then(|clone| {
+        if cancel.requested() {
+            return Err(Error::Cancelled);
+        }
+        // Même sous-dossier du projet que dans le worktree du run.
+        let sub = Path::new(&run.cwd).strip_prefix(worktree).unwrap_or(Path::new(""));
+        let call = crate::security::Call {
+            binary,
+            model: &model,
+            effort: &effort,
+            system: &system,
+            cancel: &cancel,
+        };
+        crate::security::run(&call, &clone.dir.join(sub))
+    });
+    let cancelled = cancel.requested() || matches!(&out, Err(e) if e.is_cancelled());
+    drop(registration);
+    let report = match &out {
+        Ok(stdout) => crate::security::reply(stdout),
+        Err(e) => Err(Error::msg(e.to_string())),
+    };
+    let turn = crate::turns::Turn {
+        executor: engine.as_str().into(),
+        model: Some(model.clone()).filter(|m| !m.trim().is_empty()),
+        ..Default::default()
+    }
+    .graph(ctx.graph, Some(&node.id));
+    let outcome = match &report {
+        _ if cancelled => crate::turns::Outcome::Cancelled,
+        Ok(_) => crate::turns::Outcome::Done,
+        Err(_) => crate::turns::Outcome::Error,
+    };
+    let usage = out
+        .as_deref()
+        .map(crate::turns::Usage::from_reply_text)
+        .unwrap_or_default();
+    crate::turns::record(
+        &ctx.root,
+        crate::turns::TurnKind::Review,
+        &turn,
+        started,
+        outcome,
+        &usage,
+    );
+    if cancelled {
+        return Err(Error::Cancelled);
+    }
+    let report = match report {
+        Ok(report) => report,
+        Err(e) => {
+            let message = format!("Relecture de sécurité en échec : {e}");
+            return ctx.block(&node.id, AlertKind::Error, &message);
+        }
+    };
+    let mut review = crate::security::review(&report);
+    // Un point écarté qui revient ne bloque plus ; il reste cité dans le résumé.
+    let mut ignored = Vec::new();
+    review.findings.retain(|f| {
+        let dismissed = f.title != crate::security::UNREADABLE
+            && graph.dismissed.iter().any(|d| d.title == f.title && d.file == f.file);
+        if dismissed {
+            let at = f.line.map_or(f.file.clone(), |l| format!("{}:{l}", f.file));
+            ignored.push(format!("{} ({at})", f.title));
+        }
+        !dismissed
+    });
+    if !ignored.is_empty() {
+        review.summary += &format!(" Déjà écarté(s), non repris : {}.", ignored.join(", "));
+    }
+    review.verdict = if review.approved() { "approve" } else { "changes" }.into();
     finish_review(ctx, node, review)
 }
 
@@ -439,11 +570,16 @@ fn finish_review(ctx: &Ctx, node: &GraphNode, review: Review) -> Result<()> {
             .iter()
             .filter(|f| matches!(f.severity, Severity::Blocker | Severity::Major))
             .count();
+        let what = if node.kind == NodeKind::Security {
+            "Relecture de sécurité"
+        } else {
+            "Relecture"
+        };
         ctx.block(
             &node.id,
             AlertKind::Action,
             &format!(
-                "Relecture : {n} point(s) bloquant(s) ou majeur(s). Cochez ceux à corriger (un nœud de \
+                "{what} : {n} point(s) bloquant(s) ou majeur(s). Cochez ceux à corriger (un nœud de \
                  correction part, puis la relecture se relance), écartez les autres, ou validez tel quel."
             ),
         )

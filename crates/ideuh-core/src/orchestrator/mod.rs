@@ -44,6 +44,9 @@ pub enum NodeKind {
     /// Relecture de tout le travail intégré par un Claude en lecture seule (`goal` : ce qu'il
     /// doit regarder en priorité).
     Review,
+    /// Relecture de sécurité du travail intégré : `/security-review` de Claude Code, en lecture
+    /// seule (`goal` : ce qu'il doit regarder en priorité). Voir `security.rs`.
+    Security,
     /// Exploration en lecture seule (`goal` : la question) : le rapport est transmis aux
     /// nœuds qui en dépendent.
     Explore,
@@ -55,6 +58,11 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
+    /// Le nœud rend une relecture : des points à corriger, écarter ou valider.
+    pub fn is_review(self) -> bool {
+        matches!(self, NodeKind::Review | NodeKind::Security)
+    }
+
     /// Le nœud travaille dans un dépôt (worktree d'une tâche ou du run) ; les autres (décision,
     /// validation, alerte) n'en ont pas besoin.
     pub fn uses_repo(self) -> bool {
@@ -497,6 +505,8 @@ pub struct GraphConfig {
     /// Dossiers en lecture seule pour tous les agents du graphe (absolus, ou `~/…`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_only_paths: Vec<String>,
+    /// Relecture de sécurité ajoutée au lancement s'il n'y en a pas (nœud `security`).
+    pub security_review: bool,
 }
 
 impl GraphConfig {
@@ -544,6 +554,7 @@ impl Default for GraphConfig {
             // Sert aux champs absents d'un graphe enregistré : comportement d'avant.
             verify: VerifyMode::Each,
             read_only_paths: vec![],
+            security_review: false,
         }
     }
 }
