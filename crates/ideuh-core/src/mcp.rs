@@ -446,7 +446,7 @@ fn tools() -> Value {
         ),
         tool(
             "run_status",
-            "Run d'intégration ouvert d'un dépôt (un par dépôt du projet) : branche, branche cible, tâches intégrées ou en file, résultats des vérifications (nom, réussite, code, durée). La sortie n'est donnée que pour les vérifications en échec, sur leurs 60 dernières lignes ; `full: true` donne toute la sortie de toutes.",
+            "Run d'intégration ouvert d'un dépôt (un par dépôt du projet) : branche, branche cible, tâches intégrées ou en file, résultats des vérifications (nom, réussite, code, durée), raison qui retient la fusion (`mergeBlocker`) et dernière vérification demandée par run_verify (`verification`). La sortie n'est donnée que pour les vérifications en échec, sur leurs 60 dernières lignes ; `full: true` donne toute la sortie de toutes.",
             json!({
                 "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." },
                 "full": { "type": "boolean", "description": "Toute la sortie de toutes les vérifications (false par défaut)." },
@@ -454,8 +454,16 @@ fn tools() -> Value {
             &[],
         ),
         tool(
+            "run_verify",
+            "Lance toutes les vérifications activées sur l'état actuel du run ouvert d'un dépôt, sans les relancer si cet état exact les a déjà passées. Rend la main tout de suite : le résultat se lit avec run_status (champ `verification`). À utiliser quand run_merge refuse un run pas entièrement vérifié (nœud final ignoré, run partagé par plusieurs graphes, tâche intégrée sans vérification).",
+            json!({
+                "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." }
+            }),
+            &[],
+        ),
+        tool(
             "run_merge",
-            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh, sauf bypass des permissions actif : la fusion part alors sans confirmation, n'appelle donc cet outil qu'après l'accord de l'utilisateur dans la conversation (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base).",
+            "Fusionne le run dans la branche de l'utilisateur, après sa confirmation dans IDEuh, sauf bypass des permissions actif : la fusion part alors sans confirmation, n'appelle donc cet outil qu'après l'accord de l'utilisateur dans la conversation (ses modifications locales sur les mêmes fichiers peuvent être mises de côté puis remises). Refusée tant qu'un graphe du projet a un nœud actif sur ce dépôt (en cours, en vérification, réparation, relecture, intégration ou file ; un graphe en cours sans nœud actif sur ce dépôt ne bloque rien) : attendre sa fin, ou le mettre en pause (un graphe en pause n'empêche pas la fusion, mais ses nœuds démarrés devront intégrer la nouvelle base). Refusée aussi tant que toutes les vérifications activées n'ont pas réussi sur l'état exact du run : lancer run_verify, puis recommencer.",
             json!({
                 "cleanup": { "type": "boolean", "description": "Supprimer ensuite les tâches intégrées (worktrees et branches). Vrai par défaut." },
                 "repo": { "type": "string", "description": "Dépôt du run (chemin relatif à la racine du projet, ex. api) ; vide : le dépôt racine." }
@@ -800,7 +808,7 @@ pub fn answer(core: &Core, call: Call, mut stream: UnixStream) {
 
 /// Outils qui pilotent l'orchestrateur ou écrivent sa configuration (gates, worktrees) : refusés
 /// quand une autre instance tient le bail.
-const ORCHESTRATION_TOOLS: [&str; 15] = [
+const ORCHESTRATION_TOOLS: [&str; 16] = [
     "project_config_set",
     "graph_create",
     "graph_update",
@@ -814,6 +822,7 @@ const ORCHESTRATION_TOOLS: [&str; 15] = [
     "node_action",
     "node_pause_after",
     "run_abandon",
+    "run_verify",
     "run_merge",
     "disk_cleanup",
 ];
@@ -1006,9 +1015,21 @@ fn call_tool(core: &Core, call: &Call) -> Result<Value> {
             project_view(core, root)
         }
         "run_status" => match crate::integration::run_info(root, a["repo"].as_str().unwrap_or_default())? {
-            Some(run) => run_view(run, a["full"].as_bool().unwrap_or(false)),
+            Some(run) => {
+                let repo = run.repo.clone();
+                let mut view = run_view(run, a["full"].as_bool().unwrap_or(false))?;
+                view["mergeBlocker"] = json!(crate::integration::merge_blocker(root, &repo)?);
+                view["verification"] = json!(crate::integration::run_verification(root, &repo));
+                Ok(view)
+            }
             None => Ok(json!("Aucun run ouvert : rien n'a encore été intégré.")),
         },
+        "run_verify" => {
+            crate::integration::spawn_verify(core, root, a["repo"].as_str().unwrap_or_default())?;
+            Ok(json!(
+                "Vérification du run lancée : son résultat est dans run_status, champ `verification`."
+            ))
+        }
         "run_merge" => merge(
             core,
             root,
@@ -1984,7 +2005,7 @@ mod tests {
     fn tools_are_well_formed() {
         let tools = tools();
         let tools = tools.as_array().unwrap();
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 24);
         for t in tools {
             assert!(t["name"].as_str().is_some_and(|n| !n.is_empty()));
             assert_eq!(t["inputSchema"]["type"], "object");

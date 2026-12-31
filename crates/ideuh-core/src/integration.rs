@@ -5,7 +5,8 @@
 //! vérification finale : la fusion seule, son nœud final vérifie tout). En cas de
 //! conflit ou d'échec, la branche du run revient à son état précédent ; les branches des
 //! tâches ne sont jamais réécrites. Rien ne touche la branche de l'utilisateur avant la
-//! relecture finale et la fusion du run, d'un clic.
+//! relecture finale et la fusion du run, d'un clic, refusée tant que son arbre n'a pas passé
+//! toutes les gates activées (integration/verified.rs).
 
 use crate::core::question::{ASK_TIMEOUT, Answer, Question, ask};
 use crate::core::{Core, ProjectEvent};
@@ -31,6 +32,11 @@ use crate::platform::Slash;
 use crate::process::Cancel;
 use crate::settings::{ReviewMode, Settings};
 use crate::tasks::{TaskInfo, find, info, open_db, repo_paths, sql, worktrees_dir};
+
+mod verified;
+
+pub use verified::{RunVerification, run_verification, run_verify};
+pub(crate) use verified::{is_verified, slot_then_run, snapshot, spawn_verify, verifying_roots};
 
 const RUN_BRANCH: &str = "ideuh/run-";
 /// Préfixe du worktree du run : un slug de tâche ne commence jamais par `_`.
@@ -547,7 +553,16 @@ fn process_item(
     // registre (inscription prise par l'appelant, avant `run_lock`) ; l'annulation du graphe les
     // annule et les attend, la pause le signale.
     let key = graph.map(|g| crate::tasks::verify::integration_key(root, g));
+    // Arbre vérifié noté pour la fusion du run. Sans incidence sur la tâche : au pire, la fusion
+    // demandera une vérification.
+    let merged = verified::Snapshot::take(run.id, &run_wt);
+    let note_verified = |results: &[GateResult]| {
+        if let Err(e) = merged.and_then(|m| m.prove(db, &config.gates, results)) {
+            eprintln!("[ideuh] {} : arbre vérifié non noté : {e}", run.branch);
+        }
+    };
     if let Some(results) = verified.and_then(|v| reused_results(v, &config.gates, task_wt, &run_wt)) {
+        note_verified(&results);
         db.execute(
             "UPDATE run_items SET results = ?1 WHERE run_id = ?2 AND task_id = ?3",
             params![serde_json::to_string(&results)?, run.id, task_id],
@@ -614,6 +629,7 @@ fn process_item(
         set_item(db, run.id, task_id, ItemStatus::Failed, Some(&msg))?;
         return Ok(());
     }
+    note_verified(&results);
     integrated(root, db, run.id, task_id, &run_wt)
 }
 
@@ -790,6 +806,7 @@ pub fn run_cancel(core: &Core, root: &str) -> Result<()> {
     if let Some(worker) = WORKERS.lock().unwrap().get(&root) {
         worker.halt();
     }
+    verified::cancel_all(&root);
     Ok(())
 }
 
@@ -1138,9 +1155,28 @@ fn graph_hits(db: &Connection, repo: &str) -> Result<GraphHits> {
 }
 
 /// Raison du refus de fusionner le run du dépôt `repo` (`None` : rien ne la retient). Un
-/// graphe qui travaille encore dessus doit finir, ou être mis en pause.
+/// graphe qui travaille encore dessus doit finir, ou être mis en pause ; l'arbre du run doit avoir
+/// passé toutes les gates activées.
 pub fn merge_blocker(root: &Path, repo: &str) -> Result<Option<String>> {
-    blocker_in(&open_db(root)?, repo)
+    let db = open_db(root)?;
+    if let Some(reason) = blocker_in(&db, repo)? {
+        return Ok(Some(reason));
+    }
+    let Some(run) = open_run(&db, repo)? else {
+        return Ok(None);
+    };
+    let integrated: bool = db
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM run_items WHERE run_id = ?1 AND status = 'integrated')",
+            [run.id],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    // Run vide, ou dont le worktree a disparu : la fusion le dira elle-même.
+    if !integrated || !run_worktree(root, repo, run.number).is_dir() {
+        return Ok(None);
+    }
+    verified::unverified(root, &db, &run)
 }
 
 fn blocker_in(db: &Connection, repo: &str) -> Result<Option<String>> {
@@ -1181,8 +1217,8 @@ fn paused_notes(db: &Connection, repo: &str) -> Result<Vec<String>> {
 
 /// Fusionne le run dans la branche de l'utilisateur, puis le ferme ; `cleanup` supprime les
 /// tâches intégrées (worktree et branche) ; `stash` met de côté les fichiers locaux qui
-/// gêneraient (voir `merge_branch`). Refusée tant qu'un graphe travaille encore sur le dépôt
-/// (voir `merge_blocker`).
+/// gêneraient (voir `merge_branch`). Refusée tant qu'un graphe travaille encore sur le dépôt, ou
+/// que l'arbre du run n'est pas vérifié (voir `merge_blocker`).
 pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Result<MergeOutcome> {
     let _lease = crate::lease::ensure(root)?;
     let (workdir, _) = repo_paths(root, repo_id)?;
@@ -1194,6 +1230,7 @@ pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Resu
     if is_processing(root) {
         return Err(Error::msg("la file d'intégration est encore en cours"));
     }
+    verified::refuse_verifying(root, repo_id)?;
     let integrated: Vec<(String, String)> = db
         .prepare(
             "SELECT i.task_id, t.title FROM run_items i JOIN tasks t ON t.id = i.task_id
@@ -1206,6 +1243,9 @@ pub fn merge_run(root: &Path, repo_id: &str, cleanup: bool, stash: bool) -> Resu
         .map_err(sql)?;
     if integrated.is_empty() {
         return Err(Error::msg("aucune tâche intégrée dans ce run"));
+    }
+    if let Some(reason) = verified::unverified(root, &db, &run)? {
+        return Err(Error::msg(reason));
     }
     let repo = Repository::open(&workdir)?;
     let current = repo
@@ -1387,6 +1427,7 @@ pub async fn run_mark_merged(core: &Core, root: &str, repo: Option<String>) -> R
             return Err(Error::msg("la file d'intégration est encore en cours"));
         }
         let repo = repo.unwrap_or_default();
+        verified::refuse_verifying(&root, &repo)?;
         let (workdir, _) = repo_paths(&root, &repo)?;
         let db = open_db(&root)?;
         let run = open_run(&db, &repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
@@ -1408,6 +1449,7 @@ pub fn abandon(root: &Path, repo: &str) -> Result<()> {
     if is_processing(root) {
         return Err(Error::msg("la file d'intégration s'arrête : réessayez dans un instant"));
     }
+    verified::stop(root, repo)?;
     let (workdir, _) = repo_paths(root, repo)?;
     let db = open_db(root)?;
     let run = open_run(&db, repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
@@ -1846,6 +1888,94 @@ mod tests {
         assert_eq!(status(&root, &t.id), ItemStatus::Integrated);
         let (core, recorder) = core_with(&std::env::temp_dir().join("ideuh-run-core"), settings);
         (root, t.id, core, recorder)
+    }
+
+    /// Tâche intégrée sans gate (graphe en vérification finale) : la fusion est refusée jusqu'à ce
+    /// que toutes les gates activées aient réussi sur l'arbre exact du run.
+    #[test]
+    fn merge_needs_every_gate_on_the_exact_tree() {
+        let root = repo();
+        let mut settings = Settings::default();
+        settings.tasks.review = ReviewMode::Off;
+        let (core, _) = core_with(&std::env::temp_dir().join("ideuh-run-core"), settings.clone());
+        crate::tabs::open_folder(&core, Some(&root)).unwrap();
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graphs (id, title, objective, summary, status, config, created_at)
+             VALUES (7, 'G', '', '', 'paused', '{\"verify\":\"final\"}', 0)",
+            [],
+        )
+        .unwrap();
+        let integrate = |title: &str, file: &str| {
+            let t = task(&root, title, file, "x\n");
+            db.execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, task_id)
+                 VALUES (7, ?1, 0, '{}', 'merged', ?1)",
+                [&t.id],
+            )
+            .unwrap();
+            enqueue(&root, &t.id).unwrap();
+            process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+            assert_eq!(status(&root, &t.id), ItemStatus::Integrated);
+        };
+        let blocker = || merge_blocker(&root, "").unwrap();
+        let verify = || crate::core::executor::block_on(run_verify(&core, &root.slash(), None)).unwrap();
+
+        integrate("Premier", "b.txt");
+        let e = merge_run(&root, "", true, false).unwrap_err().to_string();
+        assert!(e.contains("manque : interdit") && e.contains("run_verify"), "{e}");
+        assert_eq!(blocker(), Some(e));
+        let checked = verify();
+        assert!(
+            checked.passed && checked.report.contains("OK : interdit"),
+            "{checked:?}"
+        );
+        assert_eq!(blocker(), None);
+        // Même arbre, mêmes gates : rien ne tourne.
+        assert_eq!(verify().report, "");
+
+        // Un autre travail intégré, puis une gate ajoutée : à vérifier de nouveau.
+        integrate("Second", "interdit");
+        assert!(blocker().is_some());
+        let failed = verify();
+        assert!(!failed.passed && failed.message.contains("interdit"), "{failed:?}");
+        assert!(blocker().is_some());
+        std::fs::write(
+            root.join(".ideuh/gates.toml"),
+            "[[gate]]\nname = \"presente\"\ncommand = \"test -e interdit\"\n",
+        )
+        .unwrap();
+        assert!(blocker().unwrap().contains("manque : presente"));
+
+        // Fichier suivi modifié dans le worktree du run : l'arbre testé n'est pas celui du run.
+        let wt = PathBuf::from(run_info(&root, "").unwrap().unwrap().worktree);
+        std::fs::write(wt.join("a.txt"), "autre\n").unwrap();
+        let dirty = verify();
+        assert!(!dirty.passed && dirty.message.contains("a.txt"), "{dirty:?}");
+        git(&wt, &["checkout", "--", "a.txt"], LOCAL_TIMEOUT).unwrap();
+        assert!(verify().passed);
+        // `.ideuh/gates.toml` est suivi dans ce dépôt : remis en place avant la fusion.
+        git(&root, &["commit", "-qam", "gates"], LOCAL_TIMEOUT).unwrap();
+        assert!(matches!(
+            merge_run(&root, "", true, false).unwrap(),
+            MergeOutcome::Merged { .. }
+        ));
+        drop(db);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Run ouvert avant `run_verifications` : les résultats de la dernière tâche intégrée valent
+    /// pour lui.
+    #[test]
+    fn a_run_from_an_older_version_can_still_be_merged() {
+        let (root, _, _core, _) = integrated_run(false);
+        let db = open_db(&root).unwrap();
+        assert_eq!(db.execute("DELETE FROM run_verifications", []).unwrap(), 1);
+        assert_eq!(merge_blocker(&root, "").unwrap(), None);
+        db.execute("UPDATE run_items SET results = NULL", []).unwrap();
+        assert!(merge_blocker(&root, "").unwrap().is_some());
+        drop(db);
+        crate::test_util::remove_dir(root);
     }
 
     /// Événements d'un projet, sans ceux qui demandent seulement de relire les listes.

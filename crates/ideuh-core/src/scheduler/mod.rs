@@ -852,6 +852,7 @@ fn unenforced_locks(graph: &Graph, node: &str, assistant: &dyn Assistant) -> Opt
 mod agent;
 mod escalate;
 mod executors;
+mod final_check;
 pub mod interact;
 mod nodes;
 pub mod pause_point;
@@ -968,6 +969,13 @@ fn start_after(core: &Core, root: &Path, id: i64, settings: &Settings, pause: Op
     if !errors.is_empty() {
         return Err(Error::msg(format!("plan invalide : {}", errors.join(" ; "))));
     }
+    // Vérification finale du graphe, ajoutée au plan si elle manque.
+    let graph = with_plan(root, id, || {
+        if final_check::sync(&db, root, &load_graph(&db, id)?)? {
+            emit_changed(core, root, id);
+        }
+        load_graph(&db, id)
+    })?;
     // Environnement : bac à sable, commandes des gates.
     let problems = preflight::check(root, &graph);
     if !problems.is_empty() {
@@ -1259,6 +1267,11 @@ fn advance(ctx: &Ctx) -> Result<Next> {
         && !(graph.status == GraphStatus::Paused && ctx.runner.quota_paused.load(Ordering::SeqCst))
     {
         return Ok(Next::Stop);
+    }
+    // Nœud ajouté à chaud, correction, relais : la vérification finale reste la dernière.
+    if final_check::sync(&db, &ctx.root, &graph)? {
+        ctx.changed();
+        return Ok(Next::Again);
     }
     // L'extinction vient après le graphe : il se termine sans elle.
     let mut steps = graph.nodes.iter().filter(|n| n.kind != NodeKind::Shutdown);
@@ -2555,13 +2568,34 @@ mod tests {
         root: PathBuf,
         out: PathBuf,
         id: i64,
+        core: Core,
+        settings: Settings,
     }
+
+    /// L'agent d'un nœud écrit `casse`, celui d'une correction `repare`.
+    #[cfg(unix)]
+    const BREAKS: &str = "case \"$0\" in *'en échec : '*) echo x > repare;; *) echo x > casse;; esac;";
 
     #[cfg(unix)]
     impl Fake {
         fn start(
             verify: VerifyMode,
             nodes: &[&str],
+        ) -> (
+            Self,
+            crate::gates::SlotGuard<'static>,
+            std::sync::MutexGuard<'static, ()>,
+        ) {
+            Self::with(verify, nodes, &[("projet", "true")], "")
+        }
+
+        /// Gates `gates` (nom, commande ; chacune note son nom dans `gates` avant), et `work` en plus
+        /// dans le tour de chaque agent.
+        fn with(
+            verify: VerifyMode,
+            nodes: &[&str],
+            gates: &[(&str, &str)],
+            work: &str,
         ) -> (
             Self,
             crate::gates::SlotGuard<'static>,
@@ -2584,17 +2618,17 @@ mod tests {
             ] {
                 crate::git_cli::git(&root, a, lc).unwrap();
             }
-            std::fs::write(
-                root.join(".ideuh/gates.toml"),
-                format!(
-                    "[[gate]]\nname = \"projet\"\ncommand = \"echo projet >> '{}/gates'\"\n",
-                    out.display()
-                ),
-            )
-            .unwrap();
+            let toml: String = gates
+                .iter()
+                .map(|(name, command)| {
+                    let log = format!("echo {name} >> '{}/gates'", out.display());
+                    format!("[[gate]]\nname = \"{name}\"\ncommand = \"{log}; {command}\"\n")
+                })
+                .collect();
+            std::fs::write(root.join(".ideuh/gates.toml"), toml).unwrap();
             // $0 : la consigne ; chaque agent écrit un fichier au nom de son worktree.
             let script = format!(
-                "printf '%s' \"$0\" > '{0}/'\"$(basename \"$PWD\")\".prompt; echo x > \"$(basename \"$PWD\")\".txt; echo fini",
+                "printf '%s' \"$0\" > '{0}/'\"$(basename \"$PWD\")\".prompt; echo x > \"$(basename \"$PWD\")\".txt; {work} echo fini",
                 out.display()
             );
             let mut settings = Settings::default();
@@ -2602,6 +2636,7 @@ mod tests {
             settings.tasks.serial_tests = true;
             settings.tasks.memory_max = String::new();
             settings.assistants.escalation = false;
+            settings.assistants.correction_rungs = vec![0, 1];
             settings.assistants.custom = vec![crate::assistants::Declaration {
                 id: "essai-verif".into(),
                 name: "Essai".into(),
@@ -2627,35 +2662,60 @@ mod tests {
             )
             .unwrap();
             let id = db.last_insert_rowid();
-            for (i, n) in nodes.iter().enumerate() {
-                let task = PlannedTask {
-                    id: n.to_string(),
-                    title: n.to_string(),
-                    goal: format!("écrire {n}"),
-                    kind: NodeKind::Agent,
-                    repo: String::new(),
-                    climb: None,
-                    effort: None,
-                    tier: None,
-                    command: None,
-                    depends: vec![],
-                    paths: vec![],
-                    locks: vec![],
-                    acceptance: vec![],
-                    checks: vec![format!("echo check-{n} >> '{}/gates'", out.display())],
-                    read_only_paths: vec![],
-                    power_off: Default::default(),
-                    risk: Risk::Low,
-                };
-                db.execute(
-                    "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
-                    params![id, n, i as i64, serde_json::to_string(&task).unwrap()],
-                )
-                .unwrap();
-            }
+            let fake = Self {
+                root,
+                out,
+                id,
+                core,
+                settings,
+            };
+            nodes.iter().for_each(|n| fake.add(n));
             let held = crate::tasks::SLOTS.acquire(1, crate::gates::Owner::what("autre projet"));
-            start(&core, &root, id, &settings).unwrap();
-            (Self { root, out, id }, held, registry)
+            fake.run();
+            (fake, held, registry)
+        }
+
+        /// Nœud agent ajouté au plan.
+        fn add(&self, n: &str) {
+            let mut task = node(n, &[]).task;
+            task.goal = format!("écrire {n}");
+            task.checks = vec![format!("echo check-{n} >> '{}/gates'", self.out.display())];
+            let spec = serde_json::to_string(&task).unwrap();
+            with_plan(&self.root, self.id, || {
+                open_db(&self.root)
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state)
+                         VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM graph_nodes), ?3, 'pending')",
+                        params![self.id, n, spec],
+                    )
+                    .unwrap();
+            });
+        }
+
+        fn run(&self) {
+            start(&self.core, &self.root, self.id, &self.settings).unwrap();
+        }
+
+        fn graph(&self) -> Graph {
+            load_graph(&open_db(&self.root).unwrap(), self.id).unwrap()
+        }
+
+        fn node(&self, id: &str) -> GraphNode {
+            node_of(&self.graph(), id).unwrap()
+        }
+
+        /// Le graphe est fini, ou le nœud final attend une décision.
+        fn wait_end(&self) -> GraphNode {
+            let ended =
+                wait_until(|| self.graph().status == GraphStatus::Done || self.node(FINAL).state == NodeState::Blocked);
+            assert!(ended, "{:?}", self.states());
+            self.node(FINAL)
+        }
+
+        /// Gates lancées, dans l'ordre.
+        fn gates(&self) -> Vec<String> {
+            self.read("gates").lines().map(String::from).collect()
         }
 
         fn states(&self) -> Vec<NodeState> {
@@ -2702,15 +2762,122 @@ mod tests {
     fn a_final_graph_integrates_without_any_gate_or_queue() {
         let (fake, held, _registry) = Fake::start(VerifyMode::Final, &["a"]);
         // La seule place de vérification reste prise : le nœud s'intègre quand même.
-        fake.wait_all(NodeState::Merged);
+        assert!(
+            wait_until(|| fake.node("a").state == NodeState::Merged),
+            "{:?}",
+            fake.states()
+        );
         assert_eq!(fake.read("gates"), "", "ni gate du projet ni check lancé par IDEuh");
         let prompt = fake.read(".prompt");
         assert!(
             prompt.contains("à lancer et à faire passer") && prompt.contains("echo check-a"),
             "{prompt}"
         );
+        // Le nœud final, ajouté au lancement, passe la gate du projet quand la place se libère.
+        assert_eq!(fake.node(FINAL).depends, ["a"]);
         drop(held);
+        fake.wait_all(NodeState::Merged);
+        assert_eq!(fake.gates(), ["projet"]);
         fake.end();
+    }
+
+    #[cfg(unix)]
+    const FINAL: &str = "verification-finale";
+
+    /// Un nœud ajouté pendant la vérification finale : elle repart après lui, sans relancer les
+    /// gates si l'arbre qu'elle vient de vérifier le contenait déjà. Une reprise non plus.
+    #[cfg(unix)]
+    #[test]
+    fn the_final_check_follows_late_nodes_and_never_runs_twice_on_a_tree() {
+        let (fake, held, _registry) = Fake::start(VerifyMode::Final, &["a"]);
+        assert!(wait_until(|| fake.node(FINAL).state == NodeState::Verifying));
+        fake.add("b");
+        assert!(wait_until(|| fake.node("b").state == NodeState::Merged));
+        drop(held);
+        assert_eq!(fake.wait_end().state, NodeState::Merged);
+        assert_eq!(fake.node(FINAL).depends, ["a", "b"]);
+        assert_eq!(fake.gates(), ["projet"]);
+
+        assert!(wait_until(|| existing_runner(&fake.root, fake.id).is_none()));
+        let db = open_db(&fake.root).unwrap();
+        set_status(&db, fake.id, GraphStatus::Paused, None).unwrap();
+        set_state(&db, fake.id, FINAL, NodeState::Ready, None).unwrap();
+        fake.run();
+        assert_eq!(fake.wait_end().state, NodeState::Merged);
+        assert_eq!(fake.gates(), ["projet"], "même arbre, mêmes gates");
+        fake.end();
+    }
+
+    /// Échec de la vérification finale : toutes les gates passent quand même, la correction part
+    /// seule avec tout le rapport, puis la vérification réussit et le run peut être fusionné.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_final_check_is_corrected_then_passes() {
+        let gates = [
+            ("une", "echo SORTIE-UNE; test ! -e casse || test -e repare"),
+            ("deux", "echo SORTIE-DEUX; test ! -e casse || test -e repare"),
+        ];
+        let (fake, held, _registry) = Fake::with(VerifyMode::Final, &["a"], &gates, BREAKS);
+        drop(held);
+        let last = fake.wait_end();
+        assert_eq!(last.state, NodeState::Merged, "{:?}", last.message);
+        let fix = fake.node("verification-finale-correction-1");
+        assert_eq!(fix.state, NodeState::Merged);
+        for part in ["SORTIE-UNE", "SORTIE-DEUX", "- a : ", "casse"] {
+            assert!(fix.goal.contains(part), "{part} : {}", fix.goal);
+        }
+        assert_eq!(fake.graph().nodes.len(), 3, "une seule correction");
+        // Vérification, base du run, puis vérification après la correction.
+        assert_eq!(fake.gates(), ["une", "deux"].repeat(3));
+        assert_eq!(crate::integration::merge_blocker(&fake.root, "").unwrap(), None);
+        fake.end();
+    }
+
+    /// Corrections sans effet : pas plus que de paliers dans `correction_rungs`, puis le nœud attend
+    /// l'utilisateur.
+    #[cfg(unix)]
+    #[test]
+    fn corrections_stop_after_the_planned_count() {
+        let (fake, held, _registry) = Fake::with(
+            VerifyMode::Final,
+            &["a"],
+            &[("projet", "test ! -e casse")],
+            "echo x > casse;",
+        );
+        drop(held);
+        let last = fake.wait_end();
+        assert_eq!(last.state, NodeState::Blocked);
+        assert!(last.message.unwrap().contains("en échec sur l'état intégré : projet"));
+        let fixes = fake
+            .graph()
+            .nodes
+            .iter()
+            .filter(|n| n.id.contains("-correction-"))
+            .count();
+        assert_eq!(fixes, 2);
+        let refused = crate::integration::merge_blocker(&fake.root, "").unwrap().unwrap();
+        assert!(refused.contains("manque : projet"), "{refused}");
+        fake.end();
+    }
+
+    /// Erreur d'environnement, ou gate qui échoue aussi sur la base du run : une correction n'y peut
+    /// rien, le nœud attend l'utilisateur avec la raison.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_to_correct_blocks_the_final_check() {
+        for (command, reason) in [
+            ("exit 127", "environnement"),
+            ("test -e jamais", "aussi sur la base du run"),
+        ] {
+            let (fake, held, _registry) = Fake::with(VerifyMode::Final, &["a"], &[("projet", command)], "");
+            drop(held);
+            let last = fake.wait_end();
+            assert_eq!(last.state, NodeState::Blocked);
+            let message = last.message.unwrap();
+            assert!(message.to_lowercase().contains(reason), "{message}");
+            assert_eq!(fake.graph().nodes.len(), 2, "aucune correction");
+            fake.end();
+        }
     }
 
     #[cfg(unix)]

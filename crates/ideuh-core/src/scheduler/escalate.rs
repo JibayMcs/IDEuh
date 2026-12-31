@@ -467,6 +467,8 @@ mod tests {
         };
         let pass = || with_plan(&root, id, || advance(&ctx)).unwrap();
         let marked = |node: &str| node_of(&load_graph(&db, id).unwrap(), node).unwrap().pause_after;
+        // Graphe parti sans `start` : la vérification finale s'ajoute au premier passage.
+        assert!(matches!(pass(), Next::Again));
         // En attente d'accord : pas de pause, la marque reste sur le relais.
         assert!(matches!(pass(), Next::Go(_)));
         assert!(marked("a-p1") && !marked("a"));

@@ -103,9 +103,8 @@ fn fix_id(graph: &Graph, node: &str) -> String {
         .unwrap()
 }
 
-/// Palier de départ de la prochaine correction de `node` : les corrections déjà faites pour
-/// son nœud d'origine (relais compris) donnent le rang, `correction_rungs` le palier.
-fn correction_tier(graph: &Graph, node: &GraphNode, rungs: &[u32]) -> Option<u32> {
+/// Corrections déjà ajoutées pour le nœud d'origine de `node` (relais compris).
+pub(super) fn past_corrections(graph: &Graph, node: &GraphNode) -> usize {
     let first = super::escalate::origin(graph, node);
     let chain: Vec<&str> = graph
         .nodes
@@ -113,7 +112,7 @@ fn correction_tier(graph: &Graph, node: &GraphNode, rungs: &[u32]) -> Option<u32
         .filter(|n| super::escalate::origin(graph, n).id == first.id)
         .map(|n| n.id.as_str())
         .collect();
-    let done = graph
+    graph
         .nodes
         .iter()
         .filter(|m| {
@@ -123,8 +122,13 @@ fn correction_tier(graph: &Graph, node: &GraphNode, rungs: &[u32]) -> Option<u32
                     .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
             })
         })
-        .count();
-    rungs.get(done).or(rungs.last()).copied()
+        .count()
+}
+
+/// Palier de départ de la prochaine correction de `node` : leur nombre donne le rang,
+/// `correction_rungs` le palier.
+fn correction_tier(graph: &Graph, node: &GraphNode, rungs: &[u32]) -> Option<u32> {
+    rungs.get(past_corrections(graph, node)).or(rungs.last()).copied()
 }
 
 /// Ajoute le nœud de correction (sans dépendance : il part du travail intégré) et fait
