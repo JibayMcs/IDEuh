@@ -81,38 +81,42 @@ fn rules(root: &Path) -> String {
         .join("\n\n")
 }
 
-/// Règles de découpage d'un graphe, communes au Planner et au MCP d'IDEuh (mcp.rs).
-pub(crate) const GRAPH_RULES: &str = "- Chaque tâche est réalisable par un agent seul, de bout en bout, et vérifiable ; ni trop grosse (un agent s'y perdrait) ni trop fine (chaque tâche coûte un worktree et \
-une intégration).
-- Maximise le parallélisme : une dépendance (`depends`) seulement si la tâche a réellement besoin \
-du résultat d'une autre (elle partira de l'état intégré de ses dépendances).
-- `paths` : fichiers ou motifs (`src/lib/**`) que la tâche prévoit de créer ou de modifier, relatifs \
-à la racine du dépôt. `locks` : zones à protéger pendant la tâche, `exclusive` pour ce qu'elle \
-modifie (deux tâches dont les verrous exclusifs se recouvrent ne tournent jamais en même temps), \
-`shared` pour une zone qu'elle lit et que personne ne doit modifier pendant ce temps. Des fichiers \
-partagés très demandés (package.json, fichier de routes, index d'exports) méritent un verrou exclusif.
-- `goal` : consigne complète et autonome pour l'agent (contexte utile, ce qu'il faut faire, ce qu'il \
-ne faut pas toucher). `acceptance` : critères vérifiables. `checks` : commandes de vérification \
-propres à la tâche, seulement si elles ajoutent quelque chose aux vérifications du projet, et \
-rapides (compilation, test ciblé).
-- Tests lourds (dotnet test, cargo test, suites d'intégration ou end-to-end…) : dans des nœuds \
-`test` (`checks` : les commandes, sinon `command`, sinon les vérifications du projet), placés après \
-les tâches qu'ils couvrent. IDEuh les lance un par un sur l'état intégré, jamais en parallèle : \
-plusieurs nœuds `test` peuvent se suivre (une suite par nœud) sans saturer la machine.
-- `kind` : `agent` en général (un agent qui modifie le code) ; et au besoin : `explore` pour une \
-exploration en lecture seule dont le rapport est transmis aux tâches qui en dépendent (`goal` : la \
-question) ; `shell` pour une commande déterministe (champ `command`) ; `check` pour un jalon de \
-vérification sur l'état intégré (`checks` : les commandes, sinon celles du projet) ; `test` pour \
-une suite de tests lourde ; `review` pour \
-une relecture globale du travail intégré (`goal` : ce qu'il faut regarder) ; `approval` quand \
-l'utilisateur doit valider les changements avant la suite ; `human` pour une action que seul \
-l'utilisateur peut faire (identifiants, choix produit) ; `notify` pour le prévenir à une étape \
-(`goal` : le message). N'en ajoute que s'ils servent vraiment.
-- Hors du dépôt : les agents et la relecture ne travaillent que sur les fichiers du dépôt. Une \
-étape qui se fait ailleurs (note ou roadmap dans un outil de notes, ticket, déploiement, réglage \
-d'un service, compte) est un nœud `human` (`goal` : ce que l'utilisateur doit faire), jamais une \
-partie de la consigne d'un agent. Si l'utilisateur veut un document que des agents rédigent, fais-le \
-écrire dans le dépôt (par exemple `docs/`), qu'il recopiera ensuite.
+/// Règles de découpage d'un graphe, communes au Planner et au MCP d'IDEuh (mcp.rs), selon le mode
+/// de vérification du graphe.
+pub(crate) fn graph_rules(verify: VerifyMode) -> String {
+    let (checks, verifying, kinds) = match verify {
+        VerifyMode::Final => (FINAL_CHECKS, FINAL_VERIFYING, FINAL_KINDS),
+        VerifyMode::Each => (EACH_CHECKS, EACH_VERIFYING, EACH_KINDS),
+    };
+    format!("{RULES_HEAD}{checks}{verifying}{kinds}{RULES_TAIL}")
+}
+
+const RULES_HEAD: &str = "- Chaque tâche est réalisable par un agent seul, de bout en bout, et vérifiable ; ni trop grosse (un agent s'y perdrait) ni trop fine (chaque tâche coûte un worktree et une intégration).
+- Maximise le parallélisme : une dépendance (`depends`) seulement si la tâche a réellement besoin du résultat d'une autre (elle partira de l'état intégré de ses dépendances).
+- `paths` : fichiers ou motifs (`src/lib/**`) que la tâche prévoit de créer ou de modifier, relatifs à la racine du dépôt. `locks` : zones à protéger pendant la tâche, `exclusive` pour ce qu'elle modifie (deux tâches dont les verrous exclusifs se recouvrent ne tournent jamais en même temps), `shared` pour une zone qu'elle lit et que personne ne doit modifier pendant ce temps. Des fichiers partagés très demandés (package.json, fichier de routes, index d'exports) méritent un verrou exclusif.
+- `goal` : consigne complète et autonome pour l'agent (contexte utile, ce qu'il faut faire, ce qu'il ne faut pas toucher). `acceptance` : critères vérifiables.
+";
+
+const FINAL_CHECKS: &str = "- `checks` : tests ciblés de la tâche (compilation, tests qui couvrent ce qu'elle touche), que l'agent lance lui-même avant de finir. Jamais la suite complète du projet.
+";
+
+const EACH_CHECKS: &str = "- `checks` : commandes de vérification propres à la tâche, seulement si elles ajoutent quelque chose aux vérifications du projet, et rapides (compilation, test ciblé).
+";
+
+const FINAL_VERIFYING: &str = "- Vérifications (mode `final`) : chaque agent code et lance ses propres tests ciblés, jamais la suite complète. Une relecture (`review`) peut suivre les dernières tâches de code, en parallèle de la relecture de sécurité. Une seule vérification finale avec toute la suite passe ensuite : IDEuh l'ajoute lui-même à la fin, ne la planifie pas. Aucune vérification intermédiaire (ni nœud `test`, ni nœud `check`), quelle que soit la taille du graphe.
+- Relecture de sécurité : si le travail touche à des accès, des données personnelles, du réseau, des fichiers reçus ou des commandes, propose-la à l'utilisateur (option `securityReview`, activée seulement sur son accord). Ne l'ajoute pas toi-même.
+";
+
+const EACH_VERIFYING: &str = "- Tests lourds (dotnet test, cargo test, suites d'intégration ou end-to-end…) : dans des nœuds `test` (`checks` : les commandes, sinon `command`, sinon les vérifications du projet), placés après les tâches qu'ils couvrent. IDEuh les lance un par un sur l'état intégré, jamais en parallèle : plusieurs nœuds `test` peuvent se suivre (une suite par nœud) sans saturer la machine.
+";
+
+const FINAL_KINDS: &str = "- `kind` : `agent` en général (un agent qui modifie le code) ; et au besoin : `explore` pour une exploration en lecture seule dont le rapport est transmis aux tâches qui en dépendent (`goal` : la question) ; `shell` pour une commande déterministe (champ `command`) ; `approval` quand l'utilisateur doit valider les changements avant la suite ; `human` pour une action que seul l'utilisateur peut faire (identifiants, choix produit) ; `notify` pour le prévenir à une étape (`goal` : le message). N'en ajoute que s'ils servent vraiment.
+";
+
+const EACH_KINDS: &str = "- `kind` : `agent` en général (un agent qui modifie le code) ; et au besoin : `explore` pour une exploration en lecture seule dont le rapport est transmis aux tâches qui en dépendent (`goal` : la question) ; `shell` pour une commande déterministe (champ `command`) ; `check` pour un jalon de vérification sur l'état intégré (`checks` : les commandes, sinon celles du projet) ; `test` pour une suite de tests lourde ; `review` pour une relecture globale du travail intégré (`goal` : ce qu'il faut regarder) ; `approval` quand l'utilisateur doit valider les changements avant la suite ; `human` pour une action que seul l'utilisateur peut faire (identifiants, choix produit) ; `notify` pour le prévenir à une étape (`goal` : le message). N'en ajoute que s'ils servent vraiment.
+";
+
+const RULES_TAIL: &str = "- Hors du dépôt : les agents et la relecture ne travaillent que sur les fichiers du dépôt. Une étape qui se fait ailleurs (note ou roadmap dans un outil de notes, ticket, déploiement, réglage d'un service, compte) est un nœud `human` (`goal` : ce que l'utilisateur doit faire), jamais une partie de la consigne d'un agent. Si l'utilisateur veut un document que des agents rédigent, fais-le écrire dans le dépôt (par exemple `docs/`), qu'il recopiera ensuite.
 - `risk` : `high` si la tâche touche des zones sensibles ou mal couvertes par les tests.
 - Identifiants courts (`t1`, `t2`…). Titres et consignes dans la langue des objectifs.";
 
@@ -162,7 +166,13 @@ d'intégration.\n{list}\n"
     )
 }
 
-fn planner_prompt(root: &Path, objective: &str, max_tasks: u32, previous: Option<(&Plan, &str)>) -> String {
+fn planner_prompt(
+    root: &Path,
+    objective: &str,
+    max_tasks: u32,
+    verify: VerifyMode,
+    previous: Option<(&Plan, &str)>,
+) -> String {
     let repos = crate::repos::discover(root);
     let gates = if repos.len() > 1 || repos.iter().any(|r| !r.id.is_empty()) {
         repos
@@ -178,6 +188,7 @@ fn planner_prompt(root: &Path, objective: &str, max_tasks: u32, previous: Option
     } else {
         gates_of(root)
     };
+    let graph = graph_rules(verify);
     let mut p = format!(
         "Tu es le Planner d'IDEuh. Tu découpes des objectifs en un graphe de tâches exécutées par \
 des agents Claude en parallèle, chacun dans sa propre branche Git et son propre worktree ; les \
@@ -186,15 +197,18 @@ le dépôt (dossier courant) en lecture seule (Read, Grep, Glob) avant de planif
 
 Règles du découpage :
 - Au plus {max_tasks} tâches.
-{GRAPH_RULES}
-
+{graph}
 ## Objectifs
 {objective}
 "
     );
     p += &repos_section(root);
     if !gates.is_empty() {
-        p += &format!("\n## Vérifications automatiques du projet (lancées après chaque tâche)\n{gates}\n");
+        let when = match verify {
+            VerifyMode::Final => "lancées dans la vérification finale",
+            VerifyMode::Each => "lancées après chaque tâche",
+        };
+        p += &format!("\n## Vérifications automatiques du projet ({when})\n{gates}\n");
     }
     let rules = rules(root);
     if !rules.is_empty() {
@@ -381,7 +395,7 @@ fn plan(root: &Path, req: &PlanRequest, settings: &crate::settings::Settings, pl
         settings,
         config.planner_executor,
         &config.planner_model,
-        &planner_prompt(root, objective, max, None),
+        &planner_prompt(root, objective, max, config.verify, None),
         None,
         planning,
     )?;
@@ -434,7 +448,13 @@ fn replan(
         tasks: graph.nodes.iter().map(|n| n.task.clone()).collect(),
     };
     let max = (current.tasks.len() as u32 + 4).clamp(4, 30);
-    let prompt = planner_prompt(root, &graph.objective, max, Some((&current, feedback.trim())));
+    let prompt = planner_prompt(
+        root,
+        &graph.objective,
+        max,
+        graph.config.verify,
+        Some((&current, feedback.trim())),
+    );
     let mut plan = run_planner(
         root,
         settings,
@@ -504,6 +524,16 @@ mod tests {
         let p = parse_plan(out).unwrap();
         assert_eq!(p.tasks[0].locks[0].mode, LockMode::Exclusive);
         assert!(p.tasks[0].checks.is_empty() && p.tasks[0].command.is_none());
+    }
+
+    #[test]
+    fn final_rules_plan_no_intermediate_checks() {
+        let (final_, each) = (graph_rules(VerifyMode::Final), graph_rules(VerifyMode::Each));
+        assert!(final_.contains("Aucune vérification intermédiaire"));
+        assert!(final_.contains("jamais la suite complète"));
+        assert!(!final_.contains("placés après les tâches qu'ils couvrent"));
+        assert!(each.contains("placés après les tâches qu'ils couvrent"));
+        assert!(!each.contains("Aucune vérification intermédiaire"));
     }
 
     #[test]
