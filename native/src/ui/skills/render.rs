@@ -4,6 +4,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, Input};
@@ -198,6 +199,7 @@ impl SkillsPage {
                     .text_xs()
                     .text_color(muted)
                     .line_clamp(2)
+                    .text_ellipsis()
                     .child(entry.description.clone()),
             )
             .when(!marks.is_empty(), |row| {
@@ -357,6 +359,16 @@ impl SkillsPage {
                 .selected(open.shipped.is_some())
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_shipped(window, cx)))
         });
+        let keep = entry.update_available.then(|| {
+            Button::new("garder-ma-version")
+                .debug_selector(|| "garder-ma-version".into())
+                .small()
+                .outline()
+                .icon(IconName::Check)
+                .label(t("native.skills.shipped.keep"))
+                .disabled(self.saving)
+                .on_click(cx.listener(|this, _, window, cx| this.keep_shipped_base(window, cx)))
+        });
         v_flex()
             .flex_none()
             .px(SPACE_LG)
@@ -395,6 +407,7 @@ impl SkillsPage {
                     .child(div().flex_1())
                     .children(unsaved)
                     .children(compare)
+                    .children(keep)
                     .children(revert)
                     .children(save),
             )
@@ -471,6 +484,8 @@ impl SkillsPage {
         let header = header(&value);
         let field = |key: &str, value: Option<String>| {
             h_flex()
+                // Sans cela, la hauteur limitée du cadre écrase la ligne au lieu de la faire défiler.
+                .flex_none()
                 .items_start()
                 .gap(SPACE_SM)
                 .child(
@@ -489,10 +504,12 @@ impl SkillsPage {
                 })
         };
         v_flex()
-            .id("en-tete-du-skill")
+            // Un identifiant par skill : le défilement de l'un n'est pas repris par le suivant.
+            .id(SharedString::from(format!("en-tete-{}", open.entry.id)))
             .debug_selector(|| "en-tete-du-skill".into())
             .flex_none()
-            .max_h(px(140.))
+            // La hauteur suit le texte, sans prendre plus de la moitié de l'aperçu.
+            .max_h(relative(0.5))
             .overflow_y_scroll()
             .m(SPACE_SM)
             .p(SPACE_SM)

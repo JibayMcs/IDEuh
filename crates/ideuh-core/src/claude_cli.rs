@@ -516,14 +516,30 @@ fn scan_skills(dir: &Path, prefix: &str, source: &str, out: &mut Vec<CustomComma
     }
 }
 
+fn read_json(path: PathBuf) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// Tous les `installPath` de `installed_plugins.json`, plugins désactivés compris.
+pub(crate) fn plugin_install_paths(claude_dir: &Path) -> Vec<PathBuf> {
+    let installed = read_json(claude_dir.join("plugins/installed_plugins.json"));
+    let plugins = installed.as_ref().and_then(|i| i.get("plugins")?.as_object());
+    plugins
+        .into_iter()
+        .flat_map(|plugins| plugins.values())
+        .filter_map(|installs| installs.as_array())
+        .flatten()
+        .filter_map(|install| install.get("installPath")?.as_str())
+        .map(PathBuf::from)
+        .collect()
+}
+
 /// Plugins installés et non désactivés (`enabledPlugins` des réglages de Claude).
 pub(crate) fn installed_plugins(claude_dir: &Path) -> Vec<(String, PathBuf)> {
-    let read =
-        |p: PathBuf| -> Option<serde_json::Value> { serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok() };
-    let Some(installed) = read(claude_dir.join("plugins/installed_plugins.json")) else {
+    let Some(installed) = read_json(claude_dir.join("plugins/installed_plugins.json")) else {
         return vec![];
     };
-    let enabled = read(claude_dir.join("settings.json"))
+    let enabled = read_json(claude_dir.join("settings.json"))
         .and_then(|s| s.get("enabledPlugins").cloned())
         .unwrap_or_default();
     let Some(plugins) = installed.get("plugins").and_then(|p| p.as_object()) else {
@@ -575,7 +591,7 @@ pub fn custom_commands(root: &Path, claude_dir: Option<&Path>, builtin: Option<&
 /// Commandes proposées à l'autocomplétion dans le projet `root`, plugin intégré compris.
 pub async fn project_commands(core: &Core, root: &str) -> Result<Vec<CustomCommand>> {
     let root = guard::check(core, root)?;
-    let claude_dir = dirs::home_dir().map(|h| h.join(".claude"));
+    let claude_dir = core.paths.claude.clone();
     // Plugin désactivé : rien n'est généré, et ses commandes disparaissent de l'autocomplétion.
     let plugin_enabled = core.settings.get().plugins.claude_enabled;
     let core = core.clone();

@@ -618,6 +618,7 @@
     },
     "shipped": {
       "button": "Comparer",
+      "keep": "Garder ma version",
       "available": "Une nouvelle version de ce skill est livrée avec IDEuh. La vôtre reste utilisée.",
       "mine": "Votre version",
       "theirs": "Version livrée (lecture seule)"

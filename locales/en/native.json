@@ -618,6 +618,7 @@
     },
     "shipped": {
       "button": "Compare",
+      "keep": "Keep my version",
       "available": "IDEuh ships a new version of this skill. Yours is still used.",
       "mine": "Your version",
       "theirs": "Shipped version (read only)"

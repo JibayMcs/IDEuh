@@ -6,7 +6,8 @@
 //!
 //! La version d'un skill livré modifiée par l'utilisateur est gardée à part, dans le dossier de
 //! configuration d'IDEuh (`skills/<nom>/SKILL.md`), à côté de l'empreinte de la version livrée dont
-//! elle part (`shipped.sha256`). Seul [`SkillDirs::revert`] la supprime.
+//! elle part (`shipped.sha256`). Seul [`SkillDirs::revert`] la supprime ; [`SkillDirs::keep_mine`]
+//! rattache la modification à la version livrée actuelle.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -14,7 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::claude_cli::{first_line, frontmatter, installed_plugins, skill_files};
+use crate::claude_cli::{first_line, frontmatter, installed_plugins, plugin_install_paths, skill_files};
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
 use crate::fs::{MAX_EDITABLE_SIZE, write_text_atomic};
@@ -153,7 +154,7 @@ impl SkillText {
 /// Dossiers où sont les skills d'un projet.
 #[derive(Debug, Clone)]
 pub struct SkillDirs {
-    /// `~/.claude`.
+    /// Dossier de Claude (`~/.claude`, ou `CLAUDE_CONFIG_DIR`).
     pub claude: Option<PathBuf>,
     /// Dossier de configuration d'IDEuh.
     pub config: Option<PathBuf>,
@@ -164,7 +165,7 @@ pub struct SkillDirs {
 impl SkillDirs {
     fn of(core: &Core, root: &str) -> Result<Self> {
         Ok(Self {
-            claude: dirs::home_dir().map(|h| h.join(".claude")),
+            claude: core.paths.claude.clone(),
             config: core.paths.config_dir().ok().map(Path::to_path_buf),
             root: guard::check(core, root)?,
         })
@@ -175,12 +176,15 @@ impl SkillDirs {
     pub fn list(&self) -> Vec<SkillEntry> {
         let mut out: Vec<SkillEntry> = SHIPPED.iter().map(|s| self.shipped_entry(s)).collect();
         let project = self.root.join(".claude/skills");
-        self.scan(&project, "project", SkillOrigin::Project, &mut out);
+        let plugins = self.plugin_roots();
+        self.scan(&project, "project", SkillOrigin::Project, &plugins, &mut out);
         if let Some(claude) = &self.claude {
-            self.scan(&claude.join("skills"), "user", SkillOrigin::User, &mut out);
+            let user = claude.join("skills");
+            self.scan(&user, "user", SkillOrigin::User, &plugins, &mut out);
             for (name, path) in installed_plugins(claude) {
                 let prefix = format!("plugin:{name}");
-                self.scan(&path.join("skills"), &prefix, SkillOrigin::Plugin { name }, &mut out);
+                let origin = SkillOrigin::Plugin { name };
+                self.scan(&path.join("skills"), &prefix, origin, &plugins, &mut out);
             }
         }
         out
@@ -219,7 +223,20 @@ impl SkillDirs {
         }
     }
 
-    fn scan(&self, dir: &Path, prefix: &str, origin: SkillOrigin, out: &mut Vec<SkillEntry>) {
+    /// Dossiers des plugins, en chemin canonique : `plugins/` et chaque `installPath`, où qu'il
+    /// soit.
+    fn plugin_roots(&self) -> Vec<PathBuf> {
+        let Some(claude) = &self.claude else {
+            return Vec::new();
+        };
+        plugin_install_paths(claude)
+            .into_iter()
+            .chain([claude.join("plugins")])
+            .filter_map(|path| path.canonical().ok())
+            .collect()
+    }
+
+    fn scan(&self, dir: &Path, prefix: &str, origin: SkillOrigin, plugins: &[PathBuf], out: &mut Vec<SkillEntry>) {
         for (folder, file) in skill_files(dir) {
             let mut id = format!("{prefix}:{folder}");
             // Deux plugins de même nom (places de marché différentes).
@@ -249,7 +266,7 @@ impl SkillDirs {
                 duplicates_shipped: own && SHIPPED.iter().any(|s| s.name == name || s.name == folder),
                 name,
                 description,
-                editable: text.is_ok() && self.target(&file, &origin).is_ok(),
+                editable: text.is_ok() && self.target(&file, &origin, plugins).is_ok(),
                 origin: origin.clone(),
                 path: Some(file.slash()),
                 modified: false,
@@ -260,15 +277,13 @@ impl SkillDirs {
     }
 
     /// Fichier réellement écrit pour un skill, au bout des liens symboliques.
-    fn target(&self, file: &Path, origin: &SkillOrigin) -> Result<PathBuf> {
+    fn target(&self, file: &Path, origin: &SkillOrigin, plugins: &[PathBuf]) -> Result<PathBuf> {
         if matches!(origin, SkillOrigin::Plugin { .. }) {
             return Err(plugin_refused());
         }
         let target = file.canonical()?;
         // Un lien vers un plugin installé ne le rend pas modifiable.
-        if let Some(plugins) = self.claude.as_ref().and_then(|c| c.join("plugins").canonical().ok())
-            && target.starts_with(plugins)
-        {
+        if plugins.iter().any(|plugin| target.starts_with(plugin)) {
             return Err(plugin_refused());
         }
         // Un dépôt cloné peut contenir des liens : rien ne s'écrit hors du projet, ni dans `.git`.
@@ -319,7 +334,7 @@ impl SkillDirs {
             if !file.exists() {
                 return Err(gone());
             }
-            let target = self.target(&file, &entry.origin)?;
+            let target = self.target(&file, &entry.origin, &self.plugin_roots())?;
             check_hash(&read_bytes(&target).map_err(|_| gone())?, expected)?;
             write_text_atomic(&target, content)?;
         } else {
@@ -347,6 +362,19 @@ impl SkillDirs {
             write_text_atomic(&dir.join(BASE_FILE), &content_hash(shipped.content.as_bytes()))?;
         }
         write_text_atomic(&file, content)
+    }
+
+    /// Garde la version de l'utilisateur malgré une nouvelle version livrée : retient l'empreinte
+    /// de celle-ci, sans toucher au texte.
+    pub fn keep_mine(&self, id: &str) -> Result<()> {
+        let shipped = shipped(id)?;
+        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let config = self.config.as_deref();
+        let Some(config) = config.filter(|c| shipped.user_file(c).exists()) else {
+            return Err(gone());
+        };
+        let base = shipped.user_dir(config).join(BASE_FILE);
+        write_text_atomic(&base, &content_hash(shipped.content.as_bytes()))
     }
 
     /// Revient à la version livrée : supprime la version de l'utilisateur.
@@ -414,6 +442,11 @@ pub async fn read(core: &Core, root: &str, id: String) -> Result<SkillText> {
 pub async fn write(core: &Core, root: &str, id: String, content: String, expected: String) -> Result<SkillText> {
     let dirs = SkillDirs::of(core, root)?;
     blocking(move || dirs.write(&id, &content, &expected)).await
+}
+
+pub async fn keep_mine(core: &Core, root: &str, id: String) -> Result<()> {
+    let dirs = SkillDirs::of(core, root)?;
+    blocking(move || dirs.keep_mine(&id)).await
 }
 
 pub async fn revert(core: &Core, root: &str, id: String) -> Result<SkillText> {
@@ -500,7 +533,12 @@ mod tests {
         // La version livrée dont part la modification n'est plus celle du programme.
         std::fs::write(config.join("skills/ideuh").join(BASE_FILE), content_hash(b"ancienne")).unwrap();
         assert!(entry(&dirs, "ideuh:ideuh").update_available);
+        dirs.keep_mine("ideuh:ideuh").unwrap();
+        assert!(!entry(&dirs, "ideuh:ideuh").update_available);
         assert_eq!(dirs.read("ideuh:ideuh").unwrap().content, MINE);
+        // Une autre version livrée ensuite : le repère revient.
+        std::fs::write(config.join("skills/ideuh").join(BASE_FILE), content_hash(b"ancienne")).unwrap();
+        assert!(entry(&dirs, "ideuh:ideuh").update_available);
 
         // En-tête abîmé : la version livrée est donnée à Claude, le texte reste.
         let mine = dirs.read("ideuh:ideuh").unwrap();
@@ -515,6 +553,7 @@ mod tests {
         assert_eq!(dirs.revert("ideuh:ideuh").unwrap(), original);
         assert!(!entry(&dirs, "ideuh:ideuh").modified);
         assert!(!config.join("skills/ideuh").exists());
+        assert!(dirs.keep_mine("ideuh:ideuh").unwrap_err().is_stale());
         crate::test_util::remove_dir(tmp);
     }
 
@@ -554,6 +593,48 @@ mod tests {
         let read = dirs.read("plugin:p:s").unwrap();
         assert!(dirs.write("plugin:p:s", "x", &read.hash).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), read.content);
+        crate::test_util::remove_dir(tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skills_links_to_an_installed_plugin_are_refused_wherever_it_is() {
+        use std::os::unix::fs::symlink;
+        let (tmp, dirs) = setup();
+        let inside = tmp.join("claude/plugins/cache/p");
+        let elsewhere = tmp.join("ailleurs/q");
+        for plugin in [&inside, &elsewhere] {
+            put(plugin.join("skills/s/SKILL.md"), b"plugin");
+        }
+        // Installé par un lien : la comparaison porte sur le chemin canonique.
+        let linked = tmp.join("lien-vers-q");
+        symlink(&elsewhere, &linked).unwrap();
+        let installed = serde_json::json!({ "plugins": {
+            "p@m": [{ "installPath": inside.slash() }],
+            "q@m": [{ "installPath": linked.slash() }],
+        }});
+        put(
+            tmp.join("claude/plugins/installed_plugins.json"),
+            installed.to_string().as_bytes(),
+        );
+        // Désactivé, il reste protégé.
+        put(tmp.join("claude/settings.json"), br#"{"enabledPlugins":{"q@m":false}}"#);
+        let user = tmp.join("claude/skills");
+        std::fs::create_dir_all(&user).unwrap();
+        symlink(inside.join("skills/s"), user.join("dedans")).unwrap();
+        symlink(elsewhere.join("skills/s"), user.join("dehors")).unwrap();
+        let project = tmp.join("projet/.claude/skills/fichier");
+        std::fs::create_dir_all(&project).unwrap();
+        symlink(elsewhere.join("skills/s/SKILL.md"), project.join("SKILL.md")).unwrap();
+        for id in ["user:dedans", "user:dehors", "project:fichier"] {
+            assert!(!entry(&dirs, id).editable, "{id}");
+            let read = dirs.read(id).unwrap();
+            assert!(dirs.write(id, "x", &read.hash).is_err(), "{id}");
+        }
+        for plugin in [inside, elsewhere] {
+            let file = plugin.join("skills/s/SKILL.md");
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "plugin");
+        }
         crate::test_util::remove_dir(tmp);
     }
 
