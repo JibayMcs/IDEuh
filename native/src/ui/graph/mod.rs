@@ -1,5 +1,5 @@
 //! Un graphe de tâches ouvert dans l'éditeur : son en-tête (titre, avancement, décisions, actions),
-//! son canevas et le panneau de ses réglages.
+//! son canevas et la liste de ses décisions.
 //!
 //! [`state::Board`] porte l'état et les gestes, sans affichage. Cette vue le lit et l'enregistre
 //! par le cœur, hors du fil principal, et le tient à jour des événements du projet. Les onglets
@@ -7,6 +7,7 @@
 
 mod camera;
 mod canvas;
+mod decisions;
 mod export;
 mod header;
 mod links;
@@ -60,6 +61,7 @@ use ideuh_core::orchestrator::{GraphNode, GraphStatus, NodeKind, read_only_dirs}
 use ideuh_core::platform::Slash;
 use ideuh_core::power::format_at;
 
+use self::decisions::Aside;
 pub(super) use self::header::{AUTONOMIES, autonomy_key};
 pub(super) use self::models::model_menu;
 pub(super) use self::node_work::find_task;
@@ -67,7 +69,6 @@ pub use self::paint::kind_icon;
 use self::panel::{Detached, PanelState};
 use self::revision::Revision;
 use self::scene::{CardText, Wraps};
-use self::settings::Aside;
 use self::state::{Board, Change, Refusal};
 use self::stats::Stats;
 use self::sync::Sync;
@@ -129,7 +130,7 @@ pub struct GraphView {
     panel: Option<Entity<NodePanel>>,
     /// Le focus passe au panneau au prochain dessin.
     enter_panel: bool,
-    /// Réglages ou liste des décisions, par-dessus le canevas.
+    /// Liste des décisions, par-dessus le canevas.
     aside: Aside,
     /// Fenêtre à part où ce panneau s'est ouvert.
     detached: Option<Detached>,
@@ -152,7 +153,7 @@ pub struct GraphView {
     stats: Stats,
     /// Passer en édition dès que le graphe est lu.
     edit_wanted: bool,
-    _subscriptions: [Subscription; 10],
+    _subscriptions: [Subscription; 11],
 }
 
 impl GraphView {
@@ -185,6 +186,8 @@ impl GraphView {
                 }
             }),
             cx.observe(&workspace, |this, _, cx| this.follow_lease(cx)),
+            // Focus rendu : la durée se remet à avancer.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             // Seulement les événements de ce projet : la portée est déjà respectée.
             cx.subscribe(&workspace, |this, _, event: &CoreEvent, cx| {
                 if let CoreEvent::Project { event, .. } = event {
@@ -956,7 +959,7 @@ impl Render for GraphView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .children(self.header(cx))
+            .children(self.header(window, cx))
             .children(self.alerts(cx))
             .child(
                 div()

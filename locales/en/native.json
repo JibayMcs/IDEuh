@@ -188,7 +188,6 @@
     "noActive": "No active task",
     "active_one": "{count} active",
     "active_other": "{count} active",
-    "parallel": "{count} in parallel",
     "pause": "Pause",
     "decision_one": "{count} decision",
     "decision_other": "{count} decisions",
@@ -197,12 +196,16 @@
     "decisions": "Pending decisions",
     "decisionsFilter": "Filter by title, kind or message",
     "decisionsNone": "No matching decision.",
-    "settings": "Graph settings",
-    "settingsHint": "Run settings, statistics and tools of the graph",
     "settingsFixed": "The executor and the model are set at launch.",
     "settingsReadOnly": "Read-only: these settings cannot be changed here.",
-    "tools": "Display and tools",
-    "changed": "The graph is no longer running: nothing was cancelled."
+    "changed": "The graph is no longer running: nothing was cancelled.",
+    "setting": "{name}: {value}",
+    "modelDefault": "Default",
+    "on": "on",
+    "off": "off",
+    "more": "More graph actions",
+    "durationHint": "Run time: click for statistics",
+    "objectiveHint": "Click to read the objective"
   },
   "graphView": {
     "canvas": "Graph \"{title}\"",

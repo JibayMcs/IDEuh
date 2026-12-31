@@ -9,9 +9,10 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use ideuh_core::core::executor;
 use ideuh_core::orchestrator::GraphStatus;
 use ideuh_core::templates::{Scope, template_save};
@@ -236,48 +237,42 @@ impl GraphView {
         cx.notify();
     }
 
-    pub(super) fn revision_buttons(
+    /// Replanifier et enregistrer comme modèle, pour le menu « ... » de la barre.
+    pub(super) fn revision_menu(
         &self,
         board: &Board,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> impl Fn(PopupMenu) -> PopupMenu + use<> {
         let form = self.revision.form;
-        let mut out = Vec::new();
-        if board.graph().status == GraphStatus::Draft {
-            let busy = self.planner.read(cx).busy();
-            out.push(
-                Button::new("replanifier")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Sparkles)
-                    .tooltip(t("orchestrator.replan"))
-                    .selected(form == Some(Form::Feedback))
-                    .disabled(busy || board.read_only())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_revision(Form::Feedback, window, cx);
-                    }))
-                    .into_any_element(),
-            );
+        let draft = board.graph().status == GraphStatus::Draft;
+        let busy = self.planner.read(cx).busy() || board.read_only();
+        let empty = board.graph().nodes.is_empty();
+        let view = cx.weak_entity();
+        move |menu| {
+            let item = |label: &str, icon: IconName, opened: Form| {
+                let view = view.clone();
+                PopupMenuItem::new(t(label))
+                    .icon(icon)
+                    .checked(form == Some(opened))
+                    .on_click(move |_, window, cx| {
+                        let view = view.clone();
+                        // Le menu se ferme d'abord : le champ ouvert garde le focus.
+                        window.defer(cx, move |window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.toggle_revision(opened, window, cx);
+                            });
+                        });
+                    })
+            };
+            let menu = if draft {
+                let replan = item("orchestrator.replan", IconName::Sparkles, Form::Feedback);
+                menu.item(replan.disabled(busy))
+            } else {
+                menu
+            };
+            let save = "orchestrator.templates.save";
+            menu.item(item(save, IconName::BookmarkPlus, Form::Template).disabled(empty))
         }
-        let hint = format!(
-            "{} : {}",
-            t("orchestrator.templates.save"),
-            t("orchestrator.templates.saveHint")
-        );
-        out.push(
-            Button::new("enregistrer-modele")
-                .ghost()
-                .small()
-                .icon(IconName::BookmarkPlus)
-                .tooltip(hint)
-                .selected(form == Some(Form::Template))
-                .disabled(board.graph().nodes.is_empty())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_revision(Form::Template, window, cx);
-                }))
-                .into_any_element(),
-        );
-        out
     }
 
     /// Avancement du Planner sur ce graphe, ou la saisie ouverte.

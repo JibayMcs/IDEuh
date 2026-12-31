@@ -88,6 +88,13 @@ impl GraphView {
                     move |bounds, window, cx| {
                         let size = bounds.size;
                         view.update(cx, |view, cx| {
+                            // La barre se répartit d'après cette largeur, déjà dessinée.
+                            if view.area.size.width != bounds.size.width {
+                                let view = cx.weak_entity();
+                                cx.defer(move |cx| {
+                                    let _ = view.update(cx, |_, cx| cx.notify());
+                                });
+                            }
                             if view.area != bounds {
                                 view.area = bounds;
                                 // Le panneau flottant se place d'après le canevas.
