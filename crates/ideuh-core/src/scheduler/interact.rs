@@ -103,6 +103,21 @@ fn fix_id(graph: &Graph, node: &str) -> String {
         .unwrap()
 }
 
+/// Nœud que corrige la correction `id` (voir [`fix_id`]).
+pub fn corrected_node(id: &str) -> Option<&str> {
+    let (node, n) = id.rsplit_once("-correction-")?;
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(node)
+}
+
+/// Nœud qu'IDEuh ajoute de lui-même : relais d'une montée, correction, relecture de sécurité ou
+/// vérification finale.
+pub fn added_by_ideuh(task: &PlannedTask) -> bool {
+    task.climb.is_some()
+        || corrected_node(&task.id).is_some()
+        || (task.kind == NodeKind::Security && task.id.starts_with("relecture-securite"))
+        || (task.kind == NodeKind::Check && task.id.starts_with("verification-finale"))
+}
+
 /// Corrections déjà ajoutées pour le nœud d'origine de `node` (relais compris).
 pub(super) fn past_corrections(graph: &Graph, node: &GraphNode) -> usize {
     let first = super::escalate::origin(graph, node);
@@ -167,14 +182,10 @@ pub(super) fn add_fix_node(
             |r| r.get(0),
         )
         .map_err(sql)?;
-    // Placé au-dessus du nœud corrigé quand celui-ci a une position choisie.
-    let (x, y) = match (node.x, node.y) {
-        (Some(x), Some(y)) => (Some(x), Some(y - 140.0)),
-        _ => (None, None),
-    };
+    // Sans position : l'interface la place sans recouvrir d'autre carte.
     db.execute(
-        "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, x, y) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6)",
-        params![graph.id, id, position, serde_json::to_string(&task)?, x, y],
+        "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
+        params![graph.id, id, position, serde_json::to_string(&task)?],
     )
     .map_err(sql)?;
     let mut spec = node.task.clone();
@@ -450,7 +461,7 @@ mod tests {
         assert_eq!(fix_node.kind, NodeKind::Agent);
         assert_eq!(fix_node.state, NodeState::Pending);
         assert!(fix_node.depends.is_empty());
-        assert_eq!((fix_node.x, fix_node.y), (Some(50.0), Some(160.0)));
+        assert_eq!((fix_node.x, fix_node.y), (None, None));
         assert!(fix_node.goal.contains("[BLOQUANT] Panique (src/a.rs:3)"));
         assert!(fix_node.goal.contains("Test manquant"));
         assert!(!fix_node.goal.contains("Roadmap"));

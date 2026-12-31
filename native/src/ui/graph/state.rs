@@ -22,6 +22,8 @@ use ideuh_core::orchestrator::{
     Graph, GraphNode, GraphStatus, Landing, NodeKind, NodeState, NodeWarning, Planned,
 };
 
+use ideuh_core::scheduler::{added_by_ideuh, corrected_node};
+
 pub use super::camera::{At, Camera};
 use super::camera::{FIT_MIN, TITLE_SIZE, ZOOM_MAX, read_zoom, readable_zoom, touches};
 use super::links::{self, Anchor, FileLink, Step, Zones};
@@ -494,8 +496,143 @@ impl Board {
             spacing: self.look.spacing(),
         };
         self.layout = layout_graph(&input, &options);
+        if let Some(placed) = self.place_added(&input) {
+            self.layout = layout_graph(&placed, &options);
+        }
         self.relink();
         self.recard();
+    }
+
+    /// Écart entre deux couches, puis entre deux cartes d'une couche : ceux de la disposition
+    /// automatique.
+    fn gaps(&self) -> At {
+        let wide = if self.look.spacing() == Spacing::Wide {
+            1.8
+        } else {
+            1.
+        };
+        let (gap, side) = if self.look.dir() == Dir::Tb {
+            (56., 28.)
+        } else {
+            (72., 22.)
+        };
+        (gap * wide, side * wide)
+    }
+
+    /// Les nœuds qu'IDEuh ajoute n'ont pas de place enregistrée. Parmi des cartes placées, chacun
+    /// se pose après ce qu'il attend, centré en travers, sans recouvrir aucune carte ; une
+    /// correction se pose avant le nœud qu'elle corrige. `None` : la disposition automatique suffit.
+    fn place_added(&self, input: &[LayoutInput]) -> Option<Vec<LayoutInput>> {
+        let chosen = |n: &GraphNode| n.x.is_some() && n.y.is_some();
+        let nodes = &self.graph.nodes;
+        let mut pending: Vec<&GraphNode> = nodes
+            .iter()
+            .filter(|n| !chosen(n) && added_by_ideuh(&n.task))
+            .collect();
+        let among_chosen = nodes.iter().any(|n| chosen(n) && !added_by_ideuh(&n.task));
+        if pending.is_empty() || !among_chosen {
+            return None;
+        }
+
+        let down = self.look.dir() == Dir::Tb;
+        let (gap, side) = self.gaps();
+        // Le long des liens, et en travers.
+        let main = |c: &CardBox| if down { c.y } else { c.x };
+        let cross = |c: &CardBox| if down { c.x } else { c.y };
+        let len = |c: &CardBox| if down { c.h } else { c.w };
+        let breadth = |c: &CardBox| if down { c.w } else { c.h };
+        let boxed = |p: &Placed| CardBox {
+            id: p.id.clone(),
+            x: p.x,
+            y: p.y,
+            w: self.body(&p.id).0,
+            h: self.height(&p.id),
+        };
+
+        // Les cartes déjà en place. L'objectif et la fusion suivent les autres, sauf placés à la
+        // main ; une extinction d'après la fusion la suit.
+        let waiting: HashSet<&str> = pending.iter().map(|n| n.id.as_str()).collect();
+        let follows = |id: &str| {
+            if is_end(id) {
+                return self.views.get(id).is_none_or(|v| v.x.is_none());
+            }
+            self.node(id).is_some_and(|n| {
+                n.kind == NodeKind::Shutdown && n.power_off.after_merge && !chosen(n)
+            })
+        };
+        let mut taken: BTreeMap<String, CardBox> = self
+            .layout
+            .nodes
+            .values()
+            .filter(|p| !waiting.contains(p.id.as_str()) && !follows(&p.id))
+            .map(|p| (p.id.clone(), boxed(p)))
+            .collect();
+
+        // Le nœud corrigé, et ce qu'il attendait avant ses corrections.
+        let target = |node: &GraphNode| {
+            let target = self.node(corrected_node(&node.id)?)?;
+            let before: Vec<&str> = target
+                .depends
+                .iter()
+                .filter(|d| corrected_node(d) != Some(target.id.as_str()))
+                .map(String::as_str)
+                .collect();
+            Some((target.id.as_str(), before))
+        };
+
+        let mut spots: HashMap<&str, At> = HashMap::new();
+        while !pending.is_empty() {
+            let todo: HashSet<&str> = pending.iter().map(|n| n.id.as_str()).collect();
+            let ready = |node: &&GraphNode| match target(node) {
+                Some((id, before)) => {
+                    !todo.contains(id) || before.iter().all(|d| !todo.contains(d))
+                }
+                None => node.depends.iter().all(|d| !todo.contains(d.as_str())),
+            };
+            let rank = pending.iter().position(ready).unwrap_or(0);
+            let node = pending.remove(rank);
+            let mut card = boxed(&self.layout.nodes[&node.id]);
+            let target = target(node);
+            let corrected = target.as_ref().and_then(|(id, _)| taken.get(*id));
+            let spot = if let Some(next) = corrected {
+                Some((main(next) - gap - len(&card), cross(next)))
+            } else {
+                let awaited: Vec<&str> = match target {
+                    Some((_, before)) => before,
+                    None => node.depends.iter().map(String::as_str).collect(),
+                };
+                let awaited: Vec<&CardBox> = awaited.iter().filter_map(|d| taken.get(*d)).collect();
+                let end = awaited.iter().map(|c| main(c) + len(c));
+                let end = end.fold(f64::NEG_INFINITY, f64::max);
+                #[allow(clippy::cast_precision_loss)]
+                let count = awaited.len() as f64;
+                let centers = awaited.iter().map(|c| cross(c) + breadth(c) / 2.);
+                let middle = centers.sum::<f64>() / count;
+                (!awaited.is_empty()).then(|| (end + gap, middle - breadth(&card) / 2.))
+            };
+            if let Some((along, across)) = spot {
+                (card.x, card.y) = if down {
+                    (across, along)
+                } else {
+                    (along, across)
+                };
+            }
+            // La place est prise : la carte glisse en travers jusqu'à la première libre.
+            while let Some(over) = taken.values().find(|c| overlaps(c, &card)) {
+                let past = cross(over) + breadth(over) + side;
+                *(if down { &mut card.x } else { &mut card.y }) = past;
+            }
+            spots.insert(&node.id, (card.x, card.y));
+            taken.insert(node.id.clone(), card);
+        }
+
+        let mut placed = input.to_vec();
+        for node in &mut placed {
+            if let Some(&(x, y)) = spots.get(node.id.as_str()) {
+                (node.x, node.y) = (Some(x), Some(y));
+            }
+        }
+        Some(placed)
     }
 
     /// Attaches des liens : elles s'étalent sur le bord des cartes, dans l'ordre de l'autre bout,
@@ -1659,14 +1796,7 @@ impl Board {
             return;
         }
         let down = self.look.dir() == Dir::Tb;
-        let wide = if self.look.spacing() == Spacing::Wide {
-            1.8
-        } else {
-            1.
-        };
-        // Les écarts de la disposition automatique : entre couches, puis entre cartes d'une couche.
-        let gap = if down { 56. } else { 72. } * wide;
-        let side = if down { 28. } else { 22. } * wide;
+        let (gap, side) = self.gaps();
         // Le long des liens, et en travers.
         let main = |c: &CardBox| if down { c.y } else { c.x };
         let cross = |c: &CardBox| if down { c.x } else { c.y };

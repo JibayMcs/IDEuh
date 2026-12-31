@@ -127,6 +127,8 @@
     "verify": "Vérifications",
     "verifyFinal": "Une fois, à la fin (conseillé)",
     "verifyEach": "À chaque nœud",
+    "verifyFinalShort": "À la fin",
+    "verifyEachShort": "À chaque nœud",
     "verifyFinalHint": "Chaque agent vérifie ce qu'il touche pendant son tour ; la suite complète tourne une seule fois, dans un nœud de vérification final. Plus rapide et moins coûteux.",
     "verifyEachHint": "IDEuh vérifie chaque nœud puis l'état intégré : une erreur se voit tout de suite, mais la suite tourne bien plus souvent (plus long, plus coûteux).",
     "verifyWithSecurity": "{verify} + sécurité",
