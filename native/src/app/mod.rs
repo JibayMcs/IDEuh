@@ -40,7 +40,7 @@ use gpui::{App, Entity};
 use ideuh_core::core::{APP_ID, AppPaths, Core, CoreEvent, CoreParts};
 use ideuh_core::settings::SettingsState;
 use ideuh_core::updater::{self, Restart};
-use ideuh_core::{hooks, lease, mcp, resources, settings, tabs};
+use ideuh_core::{hooks, lease, mcp, power, resources, settings, tabs};
 
 use crate::ui;
 pub use asks::{AsksChanged, AutoAccepted, PendingAsk};
@@ -200,6 +200,8 @@ fn start_services(core: &Core) {
     });
     // Reprise d'un bail libéré par une autre instance, version Tauri comprise.
     lease::watch(core.clone());
+    // Extinctions demandées par les graphes des projets ouverts.
+    power::watch(core.clone());
 }
 
 /// Fermeture : ne laisse aucun shell ni session d'agent orphelin.

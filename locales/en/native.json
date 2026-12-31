@@ -391,6 +391,11 @@
     "orphanHeld": "Orphan check ({unit}): its resources stay reserved while it runs.",
     "orphanReleased": "Orphan check ({unit}) is over: its resources are released."
   },
+  "powerOff": {
+    "title": "Shutdown scheduled",
+    "message": "The graph « {graph} » shuts the machine down at {at}.",
+    "cancel": "Cancel the shutdown"
+  },
   "node": {
     "dock": "Dock to the right of the graph",
     "files": "Files",

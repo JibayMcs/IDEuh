@@ -868,3 +868,20 @@ fn an_mcp_question_waits_for_the_user(cx: &mut TestAppContext) {
         .update(cx, |state, cx| state.answer_ask(4243, false, cx));
     assert!(ids(cx).is_empty());
 }
+
+#[gpui::test]
+fn the_unsaved_files_of_every_tab_are_gathered_for_the_power_off(cx: &mut TestAppContext) {
+    let mut bench = Bench::new(cx);
+    let a = bench.folder("a");
+    let b = bench.folder("b");
+    let first = bench.open(&a, cx);
+    let second = bench.open(&b, cx);
+    first.update(cx, |w, _| w.set_unsaved(vec![a.join("x.md")]));
+    second.update(cx, |w, _| w.set_unsaved(vec![b.join("y.md")]));
+    let gathered = bench
+        .state
+        .read_with(cx, |s, cx| s.unsaved(&CloseTarget::Application, cx));
+    let mut expected = vec![a.join("x.md"), b.join("y.md")];
+    expected.sort();
+    assert_eq!(gathered, expected);
+}
