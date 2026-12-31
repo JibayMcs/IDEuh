@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::assistants::claude::sessions::claude_home;
 use crate::error::{Error, Result};
 
 /// Identifiant de l'application, nom de ses dossiers. Le même pour toutes les versions d'IDEuh :
@@ -20,6 +21,9 @@ pub struct AppPaths {
     pub cache: Option<PathBuf>,
     /// Journaux.
     pub log: Option<PathBuf>,
+    /// Dossier de Claude Code (`~/.claude`, ou `CLAUDE_CONFIG_DIR`) : celui où lire ses skills et
+    /// ses plugins.
+    pub claude: Option<PathBuf>,
 }
 
 impl AppPaths {
@@ -35,6 +39,7 @@ impl AppPaths {
             log: app(dirs::home_dir().map(|d| d.join("Library/Logs"))),
             #[cfg(not(target_os = "macos"))]
             log: app(dirs::data_local_dir()).map(|d| d.join("logs")),
+            claude: claude_home(),
         }
     }
 
@@ -46,6 +51,7 @@ impl AppPaths {
             config: dir("config"),
             cache: dir("cache"),
             log: dir("log"),
+            claude: dir("claude"),
         }
     }
 
@@ -82,5 +88,6 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         let log = app(dirs::data_local_dir()).map(|d| d.join("logs"));
         assert_eq!(paths.log, log);
+        assert_eq!(paths.claude, claude_home());
     }
 }

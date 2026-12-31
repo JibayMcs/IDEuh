@@ -185,7 +185,7 @@ pub(in crate::ui::git) fn idle(cx: &mut VisualTestContext, git: &Entity<GitProje
     });
 }
 
-pub(in crate::ui::git) fn press(cx: &mut VisualTestContext, key: &'static str) {
+pub(in crate::ui) fn press(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = Keystroke::parse(key).unwrap();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
@@ -196,13 +196,13 @@ pub(in crate::ui::git) fn press(cx: &mut VisualTestContext, key: &'static str) {
     frame(cx);
 }
 
-pub(in crate::ui::git) fn frame(cx: &mut VisualTestContext) {
+pub(in crate::ui) fn frame(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
 }
 
 /// Répond oui à une question dont l'action ne perd rien : Entrée suffit.
-pub(in crate::ui::git) fn confirm(cx: &mut VisualTestContext) {
+pub(in crate::ui) fn confirm(cx: &mut VisualTestContext) {
     frame(cx);
     frame(cx);
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
@@ -210,7 +210,7 @@ pub(in crate::ui::git) fn confirm(cx: &mut VisualTestContext) {
 }
 
 /// Répond oui à la question affichée : le premier bouton, choisi par Entrée, annule.
-pub(in crate::ui::git) fn accept(cx: &mut VisualTestContext) {
+pub(in crate::ui) fn accept(cx: &mut VisualTestContext) {
     frame(cx);
     frame(cx);
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));

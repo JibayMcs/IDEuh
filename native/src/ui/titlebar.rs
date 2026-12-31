@@ -12,7 +12,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, StyledExt, WindowExt, h_flex};
 
-use super::commands::{Shortcuts, run};
+use super::commands::{Shortcuts, ShowSkills, run};
 use super::git::Question;
 use super::i18n::{t, t_with};
 use super::icons::IconName;
@@ -264,6 +264,12 @@ fn views_menu(layout: &Entity<Layout>) -> impl IntoElement + use<> {
                 });
             }
             menu.separator()
+                .menu_with_icon(
+                    t("native.skills.title"),
+                    Icon::new(IconName::Sparkles),
+                    Box::new(ShowSkills),
+                )
+                .separator()
                 .item(
                     PopupMenuItem::new(t("titlebar.viewMenu.reset"))
                         .on_click(move |_, window, cx| ask_reset(&reset, window, cx)),

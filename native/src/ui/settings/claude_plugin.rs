@@ -19,6 +19,7 @@ use super::text::TextField;
 use crate::app::{AppState, CommandFailed};
 use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
+use crate::ui::skills::OpenSkills;
 
 pub(super) struct ClaudePlugin {
     /// `None` : pas encore lue, ou aucun projet ouvert.
@@ -127,6 +128,16 @@ impl SettingsView {
         .detach();
     }
 
+    /// Quitte les réglages pour la page Skills du projet ouvert.
+    fn open_skills(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.state.read(cx).active().cloned() else {
+            return;
+        };
+        self.state
+            .update(cx, |state, cx| state.show_settings(false, cx));
+        workspace.update(cx, |_, cx| cx.emit(OpenSkills));
+    }
+
     fn reveal_plugin(&mut self, cx: &mut Context<Self>) {
         let Some(root) = project_root(&self.state, cx) else {
             return;
@@ -228,6 +239,15 @@ impl SettingsView {
         let mono = theme.mono_font_family.clone();
         let text = |text: SharedString| div().py_2().text_sm().text_color(muted).child(text);
         let mut out = vec![text(t("plugins.claude.intro")).into_any_element()];
+        if project_root(&self.state, cx).is_some() {
+            let skills = Button::new("ouvrir-les-skills")
+                .small()
+                .outline()
+                .icon(IconName::Sparkles)
+                .label(t("native.skills.fromSettings"))
+                .on_click(cx.listener(|this, _, _, cx| this.open_skills(cx)));
+            out.push(h_flex().py_2().child(skills).into_any_element());
+        }
         let info = match &self.plugin.info {
             Some(Ok(info)) => info,
             Some(Err(error)) => {

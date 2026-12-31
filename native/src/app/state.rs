@@ -445,6 +445,8 @@ pub struct Workspace {
     lease_warning: Option<SharedString>,
     /// Fichiers de l'éditeur non enregistrés : la fermeture les protège.
     unsaved: Vec<PathBuf>,
+    /// Skill modifié et pas enregistré dans la page Skills : protégé de même.
+    draft: Option<PathBuf>,
 }
 
 impl EventEmitter<CoreEvent> for Workspace {}
@@ -459,6 +461,7 @@ impl Workspace {
             lease: None,
             lease_warning: None,
             unsaved: Vec::new(),
+            draft: None,
         }
     }
 
@@ -498,6 +501,15 @@ impl Workspace {
 
     pub fn set_unsaved(&mut self, files: Vec<PathBuf>) {
         self.unsaved = files;
+    }
+
+    /// Skill modifié et pas enregistré dans la page Skills.
+    pub fn draft(&self) -> Option<&Path> {
+        self.draft.as_deref()
+    }
+
+    pub fn set_draft(&mut self, file: Option<PathBuf>) {
+        self.draft = file;
     }
 
     /// Ouvre un projet dans cet onglet, par le cœur.

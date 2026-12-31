@@ -127,6 +127,9 @@ impl Preview {
         for id in &self.ids[old.clone()] {
             self.heights.remove(id);
         }
+        // La liste a pu être dessinée vide, le temps du découpage : gpui décalerait alors le haut
+        // derrière les blocs insérés, et le document s'ouvrirait à sa fin.
+        let empty = self.ids.is_empty();
         let first = self.next_id;
         let added = (new.len() - kept) as u64;
         self.next_id += added;
@@ -136,6 +139,12 @@ impl Preview {
         }
         if !same.is_empty() {
             self.list.remeasure_items(same);
+        }
+        if empty {
+            self.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
         }
         self.document = document;
         self.revision += 1;
@@ -159,6 +168,13 @@ impl Preview {
     #[cfg(test)]
     pub fn measured(&self) -> usize {
         self.heights.values().filter(|h| **h > px(0.)).count()
+    }
+
+    /// Bloc en haut de l'aperçu, et la part déjà défilée.
+    #[cfg(test)]
+    pub fn top(&self) -> (usize, Pixels) {
+        let top = self.list.logical_scroll_top();
+        (top.item_ix, top.offset_in_item)
     }
 
     pub fn revision(&self) -> usize {

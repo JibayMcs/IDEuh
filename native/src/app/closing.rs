@@ -199,7 +199,12 @@ impl AppState {
             CloseTarget::Application | CloseTarget::Restart => true,
             CloseTarget::Tab(id) => workspace.id() == id,
         });
-        let mut files: Vec<PathBuf> = concerned.flat_map(|w| w.unsaved().to_vec()).collect();
+        let mut files: Vec<PathBuf> = concerned
+            .flat_map(|w| {
+                let draft = w.draft().map(Path::to_path_buf);
+                w.unsaved().iter().cloned().chain(draft)
+            })
+            .collect();
         files.sort();
         files
     }

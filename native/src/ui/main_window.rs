@@ -21,7 +21,7 @@ use ideuh_core::sysmon::NodeUsage;
 use super::activity_bar::activity_bar;
 use super::ask::{self, AskView};
 use super::close;
-use super::commands::{CheckUpdate, NextProject, PreviousProject, ZoomCenter};
+use super::commands::{CheckUpdate, NextProject, PreviousProject, ShowPluginSettings, ZoomCenter};
 use super::debug;
 use super::home::HomeView;
 use super::i18n::{t, t_with};
@@ -417,9 +417,18 @@ impl Render for MainWindow {
             .then(|| self.projects.get(&self.state.read(cx).tabs().active))
             .flatten();
         let status = self.status.clone();
-        let root = tools::listen(div(), &self.tools, project, cx).on_action(
-            move |_: &CheckUpdate, _, cx| status.update(cx, |status, cx| status.check_update(cx)),
-        );
+        let root = tools::listen(div(), &self.tools, project, cx)
+            .on_action(move |_: &CheckUpdate, _, cx| {
+                status.update(cx, |status, cx| status.check_update(cx))
+            })
+            .on_action(cx.listener(|this, _: &ShowPluginSettings, window, cx| {
+                this.state
+                    .update(cx, |state, cx| state.show_settings(true, cx));
+                this.sync_settings(true, window, cx);
+                if let Some(settings) = this.settings.clone() {
+                    settings.update(cx, |settings, cx| settings.show_claude_plugin(window, cx));
+                }
+            }));
         let root = match project {
             Some(project) => {
                 let project = project.read(cx);

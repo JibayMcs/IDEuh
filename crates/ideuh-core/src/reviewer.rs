@@ -17,7 +17,7 @@ use crate::error::{Error, Result, blocking};
 use crate::guard;
 use crate::process::Cancel;
 use crate::settings::ReviewMode;
-use crate::tasks::{TaskInfo, find, fingerprint, info, last_verification, open_db, repo_paths, sql};
+use crate::tasks::{NO_TRACKING_RULE, TaskInfo, find, fingerprint, info, last_verification, open_db, repo_paths, sql};
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Diff montré au relecteur ; au-delà, il lit les fichiers lui-même.
@@ -219,6 +219,8 @@ doute. Relève-le en sévérité external (il ne bloque rien, l'utilisateur le v
 Tu ne juges que ce qui est dans le dépôt. Ce que la consigne demande hors du dépôt (notes, \
 documents ou outils externes, déploiement, comptes, réglages d'un service) ne peut pas apparaître \
 dans le diff : ne le relève pas comme manquant.
+
+{NO_TRACKING_RULE}
 
 ## Tâche : {title}
 {consigne}
@@ -606,6 +608,8 @@ mod tests {
         assert!(r.approved());
         assert!(SCHEMA.contains("\"external\""));
         assert!(prompt_for("b", "t", "c", "", false, "", "").contains("external"));
+        // Relecteur, comme tout assistant mené par IDEuh : la règle de suivi figure dans sa consigne.
+        assert!(prompt_for("b", "t", "c", "", false, "", "").contains(NO_TRACKING_RULE));
         // Le rapport relu garde la catégorie.
         let text = report_text("T", &r);
         assert!(text.contains("[HORS DÉPÔT]"));
