@@ -604,6 +604,7 @@ impl GraphView {
             title: one_line(&node.title),
             detail: excerpt(&detail, 2000),
             foot: one_line(&foot),
+            when: shutdown_when(node).map(SharedString::from),
         }
     }
 
@@ -715,6 +716,11 @@ impl GraphView {
     pub(in crate::ui) fn duplicate(&mut self, cx: &mut Context<Self>) {
         let suffix = t("orchestrator.form.copySuffix");
         self.change(|board| Ok(board.duplicate(&suffix)), cx);
+    }
+
+    /// Ctrl+Z : la dernière intercalation.
+    pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
+        self.change(Board::undo, cx);
     }
 
     /// Suppr : le lien sélectionné tout de suite, les nœuds après confirmation.
@@ -850,7 +856,7 @@ fn excerpt(text: &str, length: usize) -> SharedString {
 }
 
 /// Quand éteindra une extinction encore en attente ; `None` pour les autres nœuds.
-fn shutdown_when(node: &GraphNode) -> Option<String> {
+pub(in crate::ui) fn shutdown_when(node: &GraphNode) -> Option<String> {
     if node.kind != NodeKind::Shutdown || !node.state.is_editable() {
         return None;
     }

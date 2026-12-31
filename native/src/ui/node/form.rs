@@ -17,8 +17,9 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use ideuh_core::assistants::AssistantId;
 use ideuh_core::graph_model::edit::{self, EditNode};
+use ideuh_core::graph_model::layout::MERGE;
 use ideuh_core::i18n::Lang;
-use ideuh_core::orchestrator::{NodeKind, Plan, Risk, validate};
+use ideuh_core::orchestrator::{NodeKind, Plan, PlannedTask, Risk, validate};
 use ideuh_core::settings::Rung;
 
 use super::super::graph::{GraphView, kind_key};
@@ -165,6 +166,13 @@ pub fn apply_pick(pick: &Pick, node: &mut EditNode) {
     }
 }
 
+/// Ce dont le nœud dépend : la fusion pour une extinction qui l'attend, puis ses nœuds.
+pub fn depends_on(task: &PlannedTask) -> Vec<String> {
+    let merge = task.kind == NodeKind::Shutdown && task.power_off.after_merge;
+    let merge = merge.then(|| MERGE.to_string());
+    merge.into_iter().chain(task.depends.clone()).collect()
+}
+
 /// Problèmes que le cœur relèverait sur ce nœud (mêmes règles qu'à l'enregistrement).
 fn node_errors(nodes: &[EditNode], id: &str, root: &Path, repos: &[String]) -> Vec<String> {
     // Dépôts pas encore lus : tout nœud paraîtrait dans un dépôt inconnu.
@@ -252,6 +260,8 @@ pub struct NodeForm {
     /// « Autre… » choisi : saisie libre du modèle, de l'effort.
     other_model: bool,
     other_effort: bool,
+    /// Aide longue d'une extinction dépliée.
+    help_open: bool,
     /// `None` : à relire.
     derived: Option<Rc<Derived>>,
     _subscriptions: Vec<Subscription>,
@@ -312,6 +322,7 @@ impl NodeForm {
             areas,
             other_model: false,
             other_effort: false,
+            help_open: false,
             derived: None,
             _subscriptions: subscriptions,
         }
@@ -358,7 +369,13 @@ impl NodeForm {
     }
 
     fn unlink(&mut self, from: &str, cx: &mut Context<Self>) {
-        self.update(|node| node.task.depends.retain(|d| d != from), cx);
+        self.update(
+            |node| match from {
+                MERGE => node.task.power_off.after_merge = false,
+                _ => node.task.depends.retain(|d| d != from),
+            },
+            cx,
+        );
     }
 
     /// Recopie dans les champs ce qui a changé sans eux (relecture, « Abandonner »).
@@ -531,9 +548,15 @@ impl Render for NodeForm {
             add(labelled(t("repos.label"), menu, None, cx));
         }
 
+        // La note d'une extinction tient en quelques lignes.
+        let height = if kind == NodeKind::Shutdown {
+            66.
+        } else {
+            130.
+        };
         add(labelled(
             goal_label,
-            div().children(self.area(Field::Goal, 130.)),
+            div().children(self.area(Field::Goal, height)),
             None,
             cx,
         ));
@@ -677,19 +700,20 @@ impl Render for NodeForm {
             add(labelled(t("orchestrator.form.risk"), menu, None, cx));
         }
 
-        let depends = node.task.depends.iter().enumerate().map(|(rank, from)| {
-            let from = from.clone();
-            h_flex()
-                .gap_1()
-                .child(SharedString::from(from.clone()))
-                .child(
-                    Button::new(("delier", rank))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::X)
-                        .tooltip(t("orchestrator.form.unlink"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.unlink(&from, cx))),
-                )
+        let depends = depends_on(&node.task).into_iter().enumerate();
+        let depends = depends.map(|(rank, from)| {
+            let name = match from.as_str() {
+                MERGE => t("orchestrator.merge"),
+                _ => SharedString::from(from.clone()),
+            };
+            h_flex().gap_1().child(name).child(
+                Button::new(("delier", rank))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::X)
+                    .tooltip(t("orchestrator.form.unlink"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.unlink(&from, cx))),
+            )
         });
         let depends: Vec<_> = depends.collect();
         let none = depends.is_empty();
@@ -807,6 +831,16 @@ mod tests {
         assert!(says(Field::Command, &node, "", shared));
         apply_pick(&Pick::Kind(NodeKind::Shell), &mut node);
         assert_eq!(node.task.command.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_shutdown_waiting_for_the_merge_depends_on_it() {
+        let mut node = blank_node(NodeKind::Shutdown, "n1", "Nuit", None, "");
+        assert_eq!(depends_on(&node.task), [MERGE]);
+        node.task.depends = vec!["a".into()];
+        assert_eq!(depends_on(&node.task), [MERGE, "a"]);
+        node.task.power_off.after_merge = false;
+        assert_eq!(depends_on(&node.task), ["a"]);
     }
 
     #[test]

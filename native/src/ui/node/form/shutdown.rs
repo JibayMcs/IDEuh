@@ -1,8 +1,10 @@
 //! Champs d'un nœud « Extinction du PC » : heure facultative, attente de la fusion, aide.
 
 use chrono::{Local, NaiveDateTime};
+use gpui::prelude::FluentBuilder;
 use gpui::{Context, ParentElement, Styled, div};
-use gpui_component::{ActiveTheme, v_flex};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use ideuh_core::graph_model::edit::EditNode;
 use ideuh_core::orchestrator::NodeKind;
 use ideuh_core::power::{self, PowerOff};
@@ -127,10 +129,28 @@ impl NodeForm {
         ];
         let merge = Self::menu("form-fusion", shown, None, options, cx);
 
-        let help = div()
+        let open = self.help_open;
+        let toggle = Button::new("form-aide-extinction")
+            .ghost()
+            .xsmall()
+            .label(t(if open {
+                "orchestrator.form.shutdown.helpLess"
+            } else {
+                "orchestrator.form.shutdown.helpMore"
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.help_open = !this.help_open;
+                cx.notify();
+            }));
+        let help = v_flex()
+            .gap_1()
             .text_xs()
             .text_color(muted)
-            .child(t("orchestrator.form.shutdown.help"));
+            .child(t("orchestrator.form.shutdown.help"))
+            .when(open, |help| {
+                help.child(t("orchestrator.form.shutdown.helpDetail"))
+            })
+            .child(h_flex().child(toggle));
         vec![
             labelled(t("orchestrator.form.shutdown.at"), at, None, cx),
             labelled(t("orchestrator.form.shutdown.merge"), merge, None, cx),
