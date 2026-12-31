@@ -26,6 +26,7 @@ use crate::ui::git::conflicts::ConflictsPage;
 use crate::ui::i18n::t;
 use crate::ui::icons::IconName;
 use crate::ui::orchestrate::planner::Planner;
+use crate::ui::skills::{self, OpenSkills, SkillsPage};
 use crate::ui::state_style;
 use crate::ui::style::{SPACE_SM, SPACE_XS};
 use crate::ui::titlebar::icon_button;
@@ -194,6 +195,11 @@ impl CenterTabs {
             },
         )
         .detach();
+        // Les réglages demandent la page sans connaître l'éditeur du projet.
+        cx.subscribe(&workspace, |this, _, _: &OpenSkills, cx| {
+            skills::open(&this.workspace, &this.editor, cx);
+        })
+        .detach();
         cx.observe_self(Self::announce).detach();
         Self {
             workspace,
@@ -268,6 +274,12 @@ impl CenterTabs {
     #[cfg(all(test, unix))]
     pub fn page_keys(&self) -> Vec<String> {
         self.pages.iter().map(|page| page.key.clone()).collect()
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn page_view<V: 'static>(&self, key: &str) -> Option<Entity<V>> {
+        let page = self.pages.iter().find(|page| page.key == key)?;
+        page.view.clone().downcast().ok()
     }
 
     /// Titre de l'onglet de la page affichée.
@@ -440,21 +452,30 @@ impl CenterTabs {
             return;
         };
         let conflicts = page.view.clone().downcast::<ConflictsPage>();
-        if !conflicts.is_ok_and(|page| page.read(cx).in_progress(cx)) {
+        let skills = page.view.clone().downcast::<SkillsPage>();
+        let question = if conflicts.is_ok_and(|page| page.read(cx).in_progress(cx)) {
+            Question::new(
+                t("native.git.conflicts.close.title"),
+                t("native.git.conflicts.close.message"),
+                t("native.git.conflicts.close.ok"),
+            )
+            .harmless()
+        } else if skills.is_ok_and(|page| page.read(cx).is_dirty()) {
+            Question::new(
+                t("editor.unsaved.title"),
+                t("native.skills.discard.close"),
+                t("editor.unsaved.ok"),
+            )
+        } else {
             self.drop_page(index, window, cx);
             return;
-        }
+        };
         // Déjà demandé.
         if window.has_active_dialog(cx) {
             return;
         }
-        let question = Question::new(
-            t("native.git.conflicts.close.title"),
-            t("native.git.conflicts.close.message"),
-            t("native.git.conflicts.close.ok"),
-        );
         let (this, key) = (cx.weak_entity(), page.key.clone());
-        question.harmless().ask(window, cx, move |window, cx| {
+        question.ask(window, cx, move |window, cx| {
             let (this, key) = (this.clone(), key.clone());
             // Une fois la boîte fermée : elle rend le focus à la page.
             window.defer(cx, move |window, cx| {

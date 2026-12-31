@@ -33,7 +33,7 @@ fn unknown_holders_are_not_shown() {
     assert_eq!(who(&holder(0, "")), "");
 }
 
-pub(super) fn wait<T>(
+pub(in crate::ui) fn wait<T>(
     cx: &mut VisualTestContext,
     what: &str,
     mut check: impl FnMut(&mut VisualTestContext) -> Option<T>,
@@ -53,7 +53,7 @@ pub(super) fn wait<T>(
     }
 }
 
-pub(super) struct Bench {
+pub(in crate::ui) struct Bench {
     pub state: Entity<AppState>,
     pub main: Entity<MainWindow>,
 }
@@ -63,7 +63,7 @@ fn window<'a>(base: &Path, cx: &'a mut TestAppContext) -> (Bench, &'a mut Visual
     window_with(base, Settings::default(), cx)
 }
 
-pub(super) fn window_with<'a>(
+pub(in crate::ui) fn window_with<'a>(
     base: &Path,
     mut settings: Settings,
     cx: &'a mut TestAppContext,

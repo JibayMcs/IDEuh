@@ -14,6 +14,7 @@ use ideuh_core::graph_model::tab_status::GraphTabState;
 use super::commands::{Shortcuts, run};
 use super::i18n::{t, t_with};
 use super::icons::IconName;
+use super::skills;
 use super::style::{Frame, SPACE_SM, SPACE_XS};
 use super::tasks::TasksView;
 use super::workspace::{View, WorkspaceView};
@@ -152,6 +153,19 @@ fn command_item(
     item.draw(move |window, cx| run(id, window, cx), cx)
 }
 
+/// La page Skills, au centre : choisie quand elle est à l'écran.
+fn skills_item(project: &Entity<WorkspaceView>, shortcuts: &Shortcuts, cx: &App) -> AnyElement {
+    let center = project.read(cx).center().read(cx);
+    let item = Item {
+        id: "view.skills",
+        icon: IconName::Sparkles,
+        hint: shortcuts.hint(t("native.skills.title"), "view.skills"),
+        selected: center.active_page() == Some(skills::KEY),
+        attention: false,
+    };
+    item.draw(|window, cx| run("view.skills", window, cx), cx)
+}
+
 /// `project` : celui à l'écran.
 pub fn activity_bar(
     project: &Entity<WorkspaceView>,
@@ -178,6 +192,7 @@ pub fn activity_bar(
         .border_r_1()
         .border_color(cx.theme().border)
         .children(views)
+        .child(skills_item(project, &shortcuts, cx))
         .child(
             div()
                 .my(SPACE_XS)

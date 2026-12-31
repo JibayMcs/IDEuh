@@ -545,5 +545,82 @@
     "cost": "Cost of the project's graphs: {cost} (API equivalent, separate from quotas)",
     "costShort": "Cost of graphs: {cost}",
     "more": "More information"
+  },
+  "skills": {
+    "title": "Skills",
+    "titleDirty": "Skills (unsaved)",
+    "searchPlaceholder": "Search skills",
+    "fromSettings": "Read and edit skills",
+    "newConversations": "Changes apply to new conversations.",
+    "pluginDisabled": "IDEuh’s built-in plugin is disabled: Claude does not get the skills shipped with IDEuh.",
+    "enablePlugin": "Enable in Preferences",
+    "group": {
+      "ideuh": "IDEuh",
+      "user": "User",
+      "project": "Project",
+      "plugins": "Plugins"
+    },
+    "origin": {
+      "plugin": "Plugin {name}"
+    },
+    "none": "No skill",
+    "noMatch": "No skill matches",
+    "choose": "Pick a skill in the list.",
+    "loading": "Loading...",
+    "mark": {
+      "modified": "Modified",
+      "update": "New version",
+      "readonly": "Read only",
+      "error": "File error",
+      "duplicate": "Duplicate"
+    },
+    "duplicate": "A skill shipped with IDEuh has the same name: Claude will see both.",
+    "listFailed": "Could not read the skills: {error}",
+    "readFailed": "Could not read the skill: {error}",
+    "gone": "This skill no longer exists.",
+    "fileError": "File error: {error}",
+    "readonly": {
+      "plugin": "Read only: this skill comes from the {name} plugin, a change would be lost when it updates.",
+      "project": "Read only: the file cannot be written (link leaving the project, or unreadable file).",
+      "other": "Read only: the file cannot be written."
+    },
+    "unsaved": "Unsaved",
+    "discard": {
+      "switch": "The skill on screen has unsaved changes. Discard them to open another one?",
+      "close": "The Skills page has unsaved changes. Close the tab without saving?"
+    },
+    "disk": {
+      "changed": "This file changed on disk since it was read.",
+      "reload": "Reload",
+      "keep": "Keep my text",
+      "gone": "This skill disappeared from disk. Your text is still here: copy it if you want to keep it.",
+      "discard": "Discard my text"
+    },
+    "resolveFirst": "The file changed on disk: reload it or keep your text before saving.",
+    "stale": "Nothing was written: the skill changed on disk.",
+    "saveFailed": "Could not save: {error}",
+    "invalidHeader": {
+      "title": "Incomplete header",
+      "message": "Without name and description in the header, Claude does not know when to use this skill. Save anyway?",
+      "shipped": "Without name and description in the header, Claude will get the shipped version instead of yours. Save anyway?",
+      "ok": "Save anyway"
+    },
+    "header": {
+      "name": "Name",
+      "description": "Description",
+      "missing": "Missing from the header"
+    },
+    "revert": {
+      "button": "Shipped version",
+      "title": "Go back to the shipped version?",
+      "message": "Your version of this skill will be deleted, along with any unsaved text.",
+      "ok": "Go back"
+    },
+    "shipped": {
+      "button": "Compare",
+      "available": "IDEuh ships a new version of this skill. Yours is still used.",
+      "mine": "Your version",
+      "theirs": "Shipped version (read only)"
+    }
   }
 }

@@ -9,13 +9,14 @@ use gpui_component::notification::Notification;
 use super::super::commands::{
     AbortGitOperation, CloseAllTabs, CommitAndPush, CompactConversation, FocusCommit,
     GenerateCommitMessage, GitFetch, GitPull, GitPush, HandoffConversation, HideView, NewTask,
-    RecheckMcp, ResetLayout, ReviewRun, ShowBranches, ShowHistory, SleepServers, StartAnalysis,
-    StashChanges, ToggleBottom, ToggleClaude, ToggleEditor, ToggleFiles, ToggleLeft, ToggleRight,
-    ToggleTerminal, ToggleView,
+    RecheckMcp, ResetLayout, ReviewRun, ShowBranches, ShowHistory, ShowSkills, SleepServers,
+    StartAnalysis, StashChanges, ToggleBottom, ToggleClaude, ToggleEditor, ToggleFiles, ToggleLeft,
+    ToggleRight, ToggleTerminal, ToggleView,
 };
 use super::super::git::changes::ChangesView;
 use super::super::git::conflicts::ask_abort;
 use super::super::run;
+use super::super::skills;
 use super::super::titlebar;
 use super::super::workspace::{View, WorkspaceView};
 
@@ -49,6 +50,9 @@ fn on_changes<A: Action, E: InteractiveElement>(
 pub fn listen<E: InteractiveElement>(element: E, project: &Entity<WorkspaceView>) -> E {
     let element = panels(element, project);
     let element = git(element, project);
+    let element = on(element, project, |project, _: &ShowSkills, _, cx| {
+        skills::open(project.workspace(), project.editor(), cx);
+    });
     let element = on(element, project, |project, _: &NewTask, window, cx| {
         project.show(View::Tasks, window, cx);
         project

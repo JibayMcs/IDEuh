@@ -13,7 +13,7 @@ mod recents;
 #[cfg(all(test, unix))]
 mod takeover_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use gpui::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,

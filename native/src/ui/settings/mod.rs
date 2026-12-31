@@ -128,6 +128,11 @@ impl SettingsView {
         view
     }
 
+    /// Montre la section de l'extension Claude, où elle s'active.
+    pub fn show_claude_plugin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to(Section::ClaudePlugin, window, cx);
+    }
+
     /// Montre une section, après avoir enregistré ce qui est saisi dans la précédente.
     fn go_to(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_all(window, cx);
