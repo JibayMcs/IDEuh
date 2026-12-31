@@ -7,7 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -24,6 +24,7 @@ use ideuh_core::repos;
 use crate::app::Workspace;
 use crate::ui::graph::flatten;
 use crate::ui::i18n::{t, t_count, t_with};
+use crate::ui::icons::IconName;
 use crate::ui::state_style;
 use crate::ui::tasks::confirm_then;
 
@@ -37,6 +38,8 @@ struct Review {
     files: Vec<String>,
     /// Pourquoi la fusion est impossible pour l'instant.
     refusal: Option<SharedString>,
+    /// Le motif peut être levé par les vérifications du run, lancées d'ici.
+    verifiable: bool,
     /// Abandon et clôture à la main possibles : la file est au repos et le projet piloté ici.
     closable: bool,
 }
@@ -57,6 +60,8 @@ async fn read(core: Core, root: String, repo: String, read_only: bool) -> Result
     };
     let integrated = run.items.iter().any(|i| i.status == ItemStatus::Integrated);
     let on_target = branch.as_ref() == Some(&run.target);
+    // Un motif avec un run intégré, hors file et hors lecture seule : la vérification le lève.
+    let verifiable = blocker.is_some() && integrated && !run.processing && !read_only;
     let refusal = refusal(
         blocker,
         integrated,
@@ -66,6 +71,7 @@ async fn read(core: Core, root: String, repo: String, read_only: bool) -> Result
     );
     Ok(Some(Review {
         closable: !run.processing && !read_only,
+        verifiable,
         run,
         files: files.into_iter().map(|file| file.rel_path).collect(),
         refusal,
@@ -123,6 +129,9 @@ fn show(core: Core, root: String, review: Review, window: &mut Window, cx: &mut 
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let run = &review.run;
         let number = run.number.to_string();
+        let verify = review
+            .verifiable
+            .then(|| verify_button(&core, &root, &run.repo).into_any_element());
         let alert = alert
             .title(t_with(
                 "tasks.run.reviewTitle",
@@ -133,7 +142,7 @@ fn show(core: Core, root: String, review: Review, window: &mut Window, cx: &mut 
                 ],
             ))
             .width(px(620.))
-            .child(content(&review, &cleanup, cx))
+            .child(content(&review, &cleanup, verify, cx))
             .child(closing(&core, &root, &review));
         if review.refusal.is_some() {
             return alert
@@ -158,6 +167,44 @@ fn show(core: Core, root: String, review: Review, window: &mut Window, cx: &mut 
                 true
             })
     });
+}
+
+/// Lance les vérifications du run ; le résultat s'annonce, puis la fusion se retente depuis Relire.
+fn verify_button(core: &Core, root: &str, repo: &str) -> impl IntoElement + use<> {
+    let (core, root, repo) = (core.clone(), root.to_string(), repo.to_string());
+    Button::new("verifier-run")
+        .small()
+        .outline()
+        .icon(IconName::ListChecks)
+        .label(t("native.run.verify"))
+        .tooltip(t("native.run.verifyHint"))
+        .on_click(move |_, window, cx| {
+            window.close_dialog(cx);
+            window.push_notification(t("native.run.verifying"), cx);
+            let (core, root, repo) = (core.clone(), root.clone(), repo.clone());
+            let work =
+                executor::spawn(
+                    async move { integration::run_verify(&core, &root, Some(repo)).await },
+                );
+            window
+                .spawn(cx, async move |cx| {
+                    let result = flatten(work.await);
+                    let _ = cx.update(|window, cx| {
+                        let note = match result {
+                            Ok(verification) if verification.passed => {
+                                Notification::success(t("native.run.verified"))
+                            }
+                            Ok(verification) => Notification::error(t_with(
+                                "native.run.verifyFailed",
+                                &[("message", &verification.message)],
+                            )),
+                            Err(error) => Notification::error(error),
+                        };
+                        window.push_notification(note, cx);
+                    });
+                })
+                .detach();
+        })
 }
 
 /// Nombre de vérifications réussies d'une tâche du run.
@@ -231,7 +278,12 @@ fn closing(core: &Core, root: &str, review: &Review) -> impl IntoElement + use<>
     h_flex().gap_2().justify_start().children(buttons)
 }
 
-fn content(review: &Review, cleanup: &Rc<Cell<bool>>, cx: &App) -> impl IntoElement + use<> {
+fn content(
+    review: &Review,
+    cleanup: &Rc<Cell<bool>>,
+    verify: Option<AnyElement>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
     let items = &review.run.items;
     let count = |integrated: bool| {
@@ -328,10 +380,11 @@ fn content(review: &Review, cleanup: &Rc<Cell<bool>>, cx: &App) -> impl IntoElem
                 ),
         )
         .child(match &review.refusal {
-            Some(reason) => div()
+            Some(reason) => v_flex()
                 .pt_2()
-                .text_color(cx.theme().warning)
-                .child(reason.clone())
+                .gap_2()
+                .child(div().text_color(cx.theme().warning).child(reason.clone()))
+                .children(verify)
                 .into_any_element(),
             None => Checkbox::new("nettoyer")
                 .label(t("tasks.run.cleanup"))

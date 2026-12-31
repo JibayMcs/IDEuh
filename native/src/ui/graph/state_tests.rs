@@ -8,7 +8,7 @@ use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::media::MediaItem;
 use ideuh_core::orchestrator::store::create_graph;
 use ideuh_core::orchestrator::{
-    GraphStatus, Lock, LockMode, NodeKind, NodeState, Planned, PlannedTask,
+    GraphConfig, GraphStatus, Lock, LockMode, NodeKind, NodeState, Planned, PlannedTask, VerifyMode,
 };
 
 use super::camera::{ZOOM_MAX, ZOOM_MIN};
@@ -1254,4 +1254,27 @@ fn an_insertion_is_undone_in_one_step() {
     board.update_node("a", title).unwrap();
     assert_eq!(board.undo(), Ok(None));
     assert_eq!(waits_for(&board, "b"), ["d"]);
+}
+
+/// Vérifications et relecture de sécurité : enregistrées, relues, et la sécurité décochée d'office.
+#[test]
+fn verification_settings_are_saved_and_read_back() {
+    let base = tempfile::tempdir().unwrap();
+    // Un nouveau graphe : vérifications à la fin, sécurité décochée.
+    let defaults = GraphConfig::defaults();
+    assert_eq!(defaults.verify, VerifyMode::Final);
+    assert!(!defaults.security_review);
+
+    let mut board = Board::new(planned(base.path()));
+    assert!(board.configure(|c| {
+        c.verify = VerifyMode::Each;
+        c.security_review = true;
+    }));
+    // Ce qui part dans la base du graphe, puis ce qu'on en relit.
+    let saved = serde_json::to_string(&board.graph().config).unwrap();
+    let read: GraphConfig = serde_json::from_str(&saved).unwrap();
+    assert_eq!(read.verify, VerifyMode::Each);
+    assert!(read.security_review);
+    // Un réglage déjà appliqué ne change rien.
+    assert!(!board.configure(|c| c.security_review = true));
 }

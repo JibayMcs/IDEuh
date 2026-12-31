@@ -31,13 +31,14 @@ use crate::ui::state_style::{self, Tone};
 use crate::ui::style::{SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 
 /// Types de nœuds, dans l'ordre de la barre d'ajout.
-const KINDS: [NodeKind; 10] = [
+const KINDS: [NodeKind; 11] = [
     NodeKind::Agent,
     NodeKind::Explore,
     NodeKind::Shell,
     NodeKind::Check,
     NodeKind::Test,
     NodeKind::Review,
+    NodeKind::Security,
     NodeKind::Approval,
     NodeKind::Human,
     NodeKind::Notify,
@@ -778,6 +779,11 @@ mod tests {
         assert_eq!(ids(GraphStatus::Paused), ["b", "d"]);
         // Graphe annulé : rien à décider.
         assert!(ids(GraphStatus::Cancelled).is_empty());
+    }
+
+    #[test]
+    fn the_add_bar_offers_the_security_review() {
+        assert!(KINDS.contains(&NodeKind::Security));
     }
 
     #[test]

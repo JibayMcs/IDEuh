@@ -441,7 +441,12 @@
   "run": {
     "gatesFailed": "Failed checks: {gates}",
     "processing": "The integration queue is running: merging will be possible once it is done.",
-    "readOnly": "Project opened read-only (driven by another instance): merge from that one."
+    "readOnly": "Project opened read-only (driven by another instance): merge from that one.",
+    "verify": "Run the run's checks",
+    "verifyHint": "Runs the enabled checks on the run's current state; the merge can then be retried from Review.",
+    "verifying": "Checking the run…",
+    "verified": "Checks passed: the merge can go ahead.",
+    "verifyFailed": "Checks failed: {message}"
   },
   "symbols": {
     "outlinePlaceholder": "Go to a symbol in this file…",

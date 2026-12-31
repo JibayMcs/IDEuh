@@ -123,7 +123,15 @@
     "escalate": "Escalation",
     "readOnlyPaths": "Read-only folders",
     "readOnlyPathsHint": "For all the graph's agents, on top of each node's own. One folder per line, absolute or ~/…: read, never modified.",
-    "escalateHint": "An agent that gets stuck hands over to a grafted node on the next rung (Preferences > Assistants)."
+    "escalateHint": "An agent that gets stuck hands over to a grafted node on the next rung (Preferences > Assistants).",
+    "verify": "Checks",
+    "verifyFinal": "Once, at the end (recommended)",
+    "verifyEach": "After each node",
+    "verifyFinalHint": "Each agent checks what it touches during its turn; the full suite runs once, in a final check node. Faster and cheaper.",
+    "verifyEachHint": "IDEuh checks each node then the integrated state: an error shows up at once, but the suite runs far more often (slower, costlier).",
+    "verifyWithSecurity": "{verify} + security",
+    "security": "Security review before merge",
+    "securityHint": "Turn on for work touching authentication, personal data or external inputs. Adds a node that uses quota, like an agent."
   },
   "autonomy": {
     "auto": "Agents work on their own, commands in the Claude Code sandbox",
@@ -467,6 +475,7 @@
   },
   "checks": {
     "empty": "No checks yet: they start once the agent has finished its work.",
+    "finalNode": "No check specific to this node: the full suite runs in the final check node, once all the work is integrated.",
     "interrupted": "interrupted",
     "scope": "PID {pid}, scope {scope}",
     "group": "PID {pid}, process group",

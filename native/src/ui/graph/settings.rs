@@ -16,7 +16,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::{Disableable, Icon, Selectable, Sizable, WindowExt, h_flex};
 use ideuh_core::assistants::AssistantId;
-use ideuh_core::orchestrator::{GraphConfig, GraphStatus};
+use ideuh_core::orchestrator::{GraphConfig, GraphStatus, VerifyMode};
 use ideuh_core::tasks::Autonomy;
 
 use super::GraphView;
@@ -224,6 +224,47 @@ fn picks<T: Copy + 'static>(
     }))
 }
 
+/// Clé de l'explication d'un mode de vérification.
+fn verify_hint(mode: VerifyMode) -> &'static str {
+    match mode {
+        VerifyMode::Final => "orchestrator.config.verifyFinalHint",
+        VerifyMode::Each => "orchestrator.config.verifyEachHint",
+    }
+}
+
+/// Ajoute au menu des vérifications l'explication du mode choisi, puis la relecture de sécurité :
+/// une case, et sa phrase.
+fn with_security(
+    input: Input,
+    verify: VerifyMode,
+    security: bool,
+    view: &WeakEntity<GraphView>,
+) -> Input {
+    match input {
+        Input::Menu(entries) => {
+            let view = view.clone();
+            Input::Menu(Rc::new(move |menu| {
+                let view = view.clone();
+                entries(menu)
+                    .separator()
+                    .item(PopupMenuItem::label(t(verify_hint(verify))))
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(t("orchestrator.config.security"))
+                            .checked(security)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.configure(true, |c| c.security_review = !security, cx);
+                                });
+                            }),
+                    )
+                    .item(PopupMenuItem::label(t("orchestrator.config.securityHint")))
+            }))
+        }
+        other => other,
+    }
+}
+
 impl GraphView {
     /// `launch` : réglage figé au lancement, refusé si le graphe est parti depuis l'ouverture du
     /// menu.
@@ -317,6 +358,27 @@ impl GraphView {
         } else {
             "native.graph.off"
         });
+        let verifies: Vec<(SharedString, bool, VerifyMode)> = [
+            (VerifyMode::Final, "orchestrator.config.verifyFinal"),
+            (VerifyMode::Each, "orchestrator.config.verifyEach"),
+        ]
+        .into_iter()
+        .map(|(mode, key)| (t(key), config.verify == mode, mode))
+        .collect();
+        let verify_value = {
+            let mode = verifies
+                .iter()
+                .find(|(_, checked, _)| *checked)
+                .map_or_else(SharedString::default, |(label, _, _)| label.clone());
+            if config.security_review {
+                t_with(
+                    "orchestrator.config.verifyWithSecurity",
+                    &[("verify", &mode)],
+                )
+            } else {
+                mode
+            }
+        };
 
         vec![
             Control {
@@ -364,6 +426,22 @@ impl GraphView {
                 keep: 3,
                 frozen: live,
                 input: picks(&view, false, autonomies, |c, a| c.autonomy = a),
+            },
+            // Vérifications et relecture de sécurité : un seul contrôle, dont le menu porte les deux.
+            Control {
+                id: "reglage-verification",
+                icon: IconName::ListChecks,
+                name: "orchestrator.config.verify",
+                hint: t(verify_hint(config.verify)),
+                value: verify_value,
+                keep: 3,
+                frozen: launch,
+                input: with_security(
+                    picks(&view, true, verifies, |c, mode| c.verify = mode),
+                    config.verify,
+                    config.security_review,
+                    &view,
+                ),
             },
             Control {
                 id: "reglage-pause",

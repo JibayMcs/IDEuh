@@ -38,8 +38,8 @@ fn help(data: &NodeData) -> Option<&'static str> {
     let node = &data.node;
     Some(match (node.state, node.kind) {
         (NodeState::Failed, _) => "orchestrator.help.failed",
-        (NodeState::Blocked, NodeKind::Review)
-            if node.review.as_ref().is_some_and(|r| !r.findings.is_empty()) =>
+        (NodeState::Blocked, kind)
+            if kind.is_review() && node.review.as_ref().is_some_and(|r| !r.findings.is_empty()) =>
         {
             "orchestrator.help.review"
         }
@@ -132,7 +132,7 @@ impl NodePanel {
                 .children(changes)
                 .children(decision)
         });
-        let findings = if node.state == NodeState::Blocked && node.kind == NodeKind::Review {
+        let findings = if node.state == NodeState::Blocked && node.kind.is_review() {
             self.findings(data, cx)
         } else {
             Vec::new()
@@ -147,10 +147,8 @@ impl NodePanel {
         let message = message.map(|message| {
             section(t("native.node.message"), cx).child(SharedString::from(message))
         });
-        let agent = matches!(
-            node.kind,
-            NodeKind::Agent | NodeKind::Explore | NodeKind::Review
-        );
+        let agent =
+            matches!(node.kind, NodeKind::Agent | NodeKind::Explore) || node.kind.is_review();
         let facts = agent.then(|| {
             let assistant = node.executor_in(&data.config).assistant();
             let executor = assistant.name().to_string();
@@ -581,7 +579,7 @@ impl Words {
     /// Identifiant, texte et infobulle d'une décision.
     fn of(self, action: NodeActionId) -> (&'static str, SharedString, Option<&'static str>) {
         use NodeActionId as A;
-        let review = self.kind == NodeKind::Review;
+        let review = self.kind.is_review();
         match action {
             A::Fix => {
                 let label = match self.mode {
