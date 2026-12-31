@@ -270,6 +270,14 @@
                 "type": "boolean",
                 "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier."
               },
+              "verify": {
+                "type": "string",
+                "enum": [
+                  "final",
+                  "each"
+                ],
+                "description": "Vérifications : final (nouveaux graphes) : chaque agent vérifie ce qu'il touche pendant son tour, IDEuh ne relance rien derrière lui ni à l'intégration, la suite complète va dans un nœud de vérification final ; each : IDEuh vérifie chaque nœud puis l'état intégré."
+              },
               "pauseAt": {
                 "type": "integer",
                 "minimum": 0,
@@ -537,6 +545,14 @@
               "escalate": {
                 "type": "boolean",
                 "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier."
+              },
+              "verify": {
+                "type": "string",
+                "enum": [
+                  "final",
+                  "each"
+                ],
+                "description": "Vérifications : final (nouveaux graphes) : chaque agent vérifie ce qu'il touche pendant son tour, IDEuh ne relance rien derrière lui ni à l'intégration, la suite complète va dans un nœud de vérification final ; each : IDEuh vérifie chaque nœud puis l'état intégré."
               },
               "pauseAt": {
                 "type": "integer",

@@ -243,6 +243,28 @@ pub(crate) fn cancel_and_wait(ids: &[String], timeout: Duration) -> bool {
 /// Vérifications simultanées, toutes tâches confondues.
 pub(crate) static SLOTS: Slots = Slots::new();
 
+/// Ce qu'une vérification réussie a prouvé : repris à l'intégration si rien n'a bougé. En
+/// mémoire seulement : après un redémarrage, les gates sont relancées.
+#[derive(Clone)]
+pub(crate) struct Verified {
+    /// [`fingerprint`] du worktree, identique avant et après les gates.
+    pub(crate) fingerprint: String,
+    /// Gates du projet lancées (telles que lues dans gates.toml).
+    pub(crate) gates: Vec<gates::Gate>,
+    pub(crate) results: Vec<GateResult>,
+}
+
+type VerifiedTasks = HashMap<(PathBuf, String), Verified>;
+static VERIFIED: LazyLock<Mutex<VerifiedTasks>> = LazyLock::new(Default::default);
+
+pub(crate) fn verified(root: &Path, id: &str) -> Option<Verified> {
+    VERIFIED
+        .lock()
+        .unwrap()
+        .get(&(root.to_path_buf(), id.to_string()))
+        .cloned()
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifyOptions {
@@ -337,14 +359,19 @@ pub fn verify_with(
     let vars = task_vars(root, &row, &task);
     let dir = super::repo_dir(root, &row.repo);
     super::ensure_prepared(&dir, &worktree, Path::new(&task.cwd), &vars, cfg)?;
-    let mut all = gates::load(&dir)?.gates;
+    let project = gates::load(&dir)?.gates;
+    let mut all = project.clone();
     all.extend_from_slice(extra);
     // Attend la fin de la vérification précédente de la tâche (annulée ou non).
     let reg = Registration::new(id);
+    let proof = (root.to_path_buf(), id.to_string());
+    VERIFIED.lock().unwrap().remove(&proof);
     let cancel = reg.cancel.clone();
     let base = super::baseline::baseline_sha(root, &row.repo, &row.base_sha);
     let live = super::live_log(root, &format!("task-{id}"));
     gates::live_phase(Some(&live), "verify");
+    // État réellement vérifié : la préparation et l'attente ont pu passer depuis la première lecture.
+    let mut checked = None;
     let results = {
         let mut progress = progress;
         // Annulée pendant l'attente d'une place : elle renonce sans prendre la file.
@@ -363,17 +390,20 @@ pub fn verify_with(
             },
             || cancel.requested(),
         ) {
-            Some(_slot) => super::baseline::run_gates(
-                root,
-                Path::new(&task.cwd),
-                &all,
-                &vars,
-                cfg,
-                &cancel,
-                &base,
-                Some(&live),
-                progress,
-            ),
+            Some(_slot) => {
+                checked = fingerprint(&worktree);
+                super::baseline::run_gates(
+                    root,
+                    Path::new(&task.cwd),
+                    &all,
+                    &vars,
+                    cfg,
+                    &cancel,
+                    &base,
+                    Some(&live),
+                    progress,
+                )
+            }
             None => {
                 cancel.finished();
                 Err(Error::Cancelled)
@@ -384,6 +414,20 @@ pub fn verify_with(
     let results = results?;
     let passed = results.iter().all(|r| r.passed);
     let env_error = results.iter().any(|r| r.env_error);
+    // Gates qui ont modifié le worktree : on ne sait plus quel état a réussi.
+    if passed
+        && let Some(checked) = checked
+        && fingerprint(&worktree).as_ref() == Some(&checked)
+    {
+        VERIFIED.lock().unwrap().insert(
+            proof,
+            Verified {
+                fingerprint: checked,
+                gates: project,
+                results: results.clone(),
+            },
+        );
+    }
     db.execute(
         "INSERT INTO verifications (task_id, at, fingerprint, passed, results) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![

@@ -239,6 +239,7 @@ fn config_schema() -> Value {
             "plannerModel": { "type": "string", "description": "Modèle du Planner (replanification) : alias (opus, sonnet, haiku) ou identifiant complet." },
             "plannerExecutor": { "type": "string", "enum": executors(), "description": "Assistant du Planner (replanification)." },
             "escalate": { "type": "boolean", "description": "Escalade : un agent qui bute passe le relais à un nœud greffé sur le palier suivant de l'échelle de modèles (Préférences > Assistants), la dernière montée attend l'accord de l'utilisateur. Laisse le modèle des nœuds vide pour qu'ils commencent au premier palier." },
+            "verify": { "type": "string", "enum": ["final", "each"], "description": "Vérifications : final (nouveaux graphes) : chaque agent vérifie ce qu'il touche pendant son tour, IDEuh ne relance rien derrière lui ni à l'intégration, la suite complète va dans un nœud de vérification final ; each : IDEuh vérifie chaque nœud puis l'état intégré." },
             "pauseAt": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Pause automatique à ce pourcentage du quota (Claude ou Codex, selon les assistants du graphe ; 0 = jamais)." },
             "readOnlyPaths": { "type": "array", "items": { "type": "string" }, "description": "Dossiers absolus (ou ~/…) que tous les agents du graphe peuvent lire mais jamais modifier (code d'un autre projet, documentation). Remplace la liste actuelle ; [] la vide. Un dossier absent est refusé." }
         }
@@ -1461,6 +1462,7 @@ fn merged_config(root: &Path, current: &GraphConfig, patch: &Value) -> Result<Gr
                 "plannerModel",
                 "plannerExecutor",
                 "escalate",
+                "verify",
                 "readOnlyPaths",
             ]
             .contains(&k.as_str())

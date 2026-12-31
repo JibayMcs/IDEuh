@@ -10,6 +10,7 @@ use super::stall::{self, Stall};
 use super::*;
 use crate::assistants::{AssistantRegistry, Chat, ChatEntry, LogEntry, TurnEvent};
 use crate::gates::Gate;
+use crate::orchestrator::VerifyMode;
 use crate::platform::Oom;
 use crate::platform::Slash;
 use crate::settings::ReviewMode;
@@ -19,8 +20,9 @@ use crate::turns::{Outcome, Turn, TurnKind, Usage};
 const TURN_TIMEOUT: Duration = Duration::from_secs(3 * 3600);
 
 /// Consigne complète de l'agent : objectif, critères, fichiers prévus, vérifications, et les
-/// rapports d'exploration qui le précèdent.
-fn first_prompt(graph: &Graph, node: &GraphNode) -> String {
+/// rapports d'exploration qui le précèdent. `vars` : variables du worktree remplacées dans les
+/// commandes, une fois la tâche créée.
+fn first_prompt(graph: &Graph, node: &GraphNode, vars: Option<&crate::tasks::WorktreeVars>) -> String {
     let mut p = node.goal.trim().to_string();
     for (title, report) in explorations(graph, node) {
         p += &format!("\n\n## Exploration préalable : {title}\n{report}");
@@ -32,21 +34,46 @@ fn first_prompt(graph: &Graph, node: &GraphNode) -> String {
         p += &format!("\n\nFichiers prévus : {}", node.paths.join(", "));
     }
     if !node.checks.is_empty() {
-        p += &format!("\n\nVérifications propres à la tâche : {}", node.checks.join(" ; "));
+        let checks: Vec<String> = node
+            .checks
+            .iter()
+            .map(|c| vars.map_or_else(|| c.clone(), |v| v.expand(c)))
+            .collect();
+        p += &match graph.config.verify {
+            VerifyMode::Each => format!("\n\nVérifications propres à la tâche : {}", checks.join(" ; ")),
+            VerifyMode::Final => format!(
+                "\n\nCommandes à lancer et à faire passer avant de finir (IDEuh ne les lancera pas) :\n- {}",
+                checks.join("\n- ")
+            ),
+        };
     }
     p
 }
 
 fn system_extra(graph: &Graph, cfg: &crate::settings::Tasks) -> String {
+    let checked = match graph.config.verify {
+        VerifyMode::Each => {
+            "Les vérifications du projet sont lancées après ton tour ; en cas d'échec, tu recevras \
+             leur rapport."
+        }
+        VerifyMode::Final => {
+            "IDEuh ne relance aucune vérification après ton tour ni à l'intégration : avant de \
+             finir, compile ce que tu as touché et lance tes propres tests, jusqu'à ce qu'ils \
+             passent. La suite complète du projet tourne une seule fois, dans un nœud final : ne \
+             la lance pas toi-même."
+        }
+    };
     let mut extra = format!(
         "Cette tâche fait partie du graphe « {} », exécuté par l'orchestrateur d'IDEuh sans \
-         interface : personne ne répondra à tes questions pendant ton tour, avance seul. Les \
-         vérifications du projet sont lancées après ton tour ; en cas d'échec, tu recevras leur \
-         rapport. Les fichiers verrouillés par d'autres tâches en cours te sont interdits en \
-         écriture. Ne committe pas : IDEuh committe lui-même ton travail avant de l'intégrer.",
+         interface : personne ne répondra à tes questions pendant ton tour, avance seul. {checked} \
+         Les fichiers verrouillés par d'autres tâches en cours te sont interdits en écriture. Ne \
+         committe pas : IDEuh committe lui-même ton travail avant de l'intégrer.",
         graph.title
     );
-    if cfg.serial_tests {
+    if cfg.serial_tests && graph.config.verify == VerifyMode::Final {
+        extra += " D'autres agents travaillent en même temps sur cette machine : limite-toi à la \
+                   compilation et à tes tests ciblés, sans suite complète.";
+    } else if cfg.serial_tests {
         extra += " D'autres agents travaillent en même temps sur cette machine : ne lance pas \
                    toi-même de suite de tests (dotnet test, cargo test, npm test, pytest, tests \
                    d'intégration ou end-to-end…). IDEuh lance les tests un par un, après ton \
@@ -97,7 +124,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                 &ctx.root,
                 NewTask {
                     title: node.title.clone(),
-                    prompt: first_prompt(graph, node),
+                    prompt: first_prompt(graph, node, None),
                     base: Some(branch),
                     model,
                     autonomy: graph.config.autonomy,
@@ -164,7 +191,7 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
             .then(|| crate::orchestrator::read_only_warning(graph.config.autonomy))
             .flatten();
         ctx.set(&node.id, NodeState::Running, warning)?;
-        let mut prompt = first_prompt(graph, node);
+        let mut prompt = first_prompt(graph, node, Some(&vars));
         if !absent.is_empty() {
             prompt += &format!(
                 "\n\n## Checkout partiel\nDossiers versionnés non extraits dans ce worktree : {}. \
@@ -233,9 +260,14 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
         key: None,
     };
     let live = crate::tasks::live_log(&ctx.root, &format!("task-{task_id}"));
+    // Reprise d'un nœud déjà en file : il n'occupe pas de place d'agent.
+    if in_queue {
+        ctx.set(&node.id, NodeState::Queued, None)?;
+    }
     loop {
-        if !std::mem::take(&mut in_queue) {
-            // Gates (et vérifications propres au nœud) dans le worktree de la tâche.
+        // Gates (et vérifications propres au nœud) dans le worktree de la tâche. En vérification
+        // finale, l'agent les a lancées lui-même.
+        if !in_queue && graph.config.verify == VerifyMode::Each {
             ctx.set(&node.id, NodeState::Verifying, None)?;
             let opts = crate::tasks::VerifyOptions {
                 auto: std::mem::take(&mut reuse),
@@ -302,7 +334,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
                     }
                 }
             }
+        }
 
+        if !std::mem::take(&mut in_queue) {
             // Relecture.
             if matches!(review, ReviewMode::Advisory | ReviewMode::Blocking) {
                 ctx.set(&node.id, NodeState::Reviewing, None)?;
@@ -407,7 +441,7 @@ fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<String>
             params![row.attempts, ctx.graph, node],
         )
         .map_err(sql)?;
-    ctx.set(node, NodeState::Repairing, Some(message))?;
+    ctx.take_slot(node, NodeState::Repairing, message)?;
     agent_turn(ctx, node, task_id, message, TurnKind::Repair)
 }
 
@@ -944,7 +978,7 @@ mod tests {
             nodes: vec![ex, mid, leaf.clone()],
         };
         assert_eq!(explorations(&graph, &leaf), [("ex".to_string(), "rapport".to_string())]);
-        assert!(first_prompt(&graph, &leaf).contains("## Exploration préalable : ex\nrapport"));
+        assert!(first_prompt(&graph, &leaf, None).contains("## Exploration préalable : ex\nrapport"));
     }
 
     #[test]
