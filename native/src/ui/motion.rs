@@ -56,6 +56,11 @@ pub fn window_changed(window: WindowId, active: bool, cx: &mut App) {
     }
 }
 
+/// Aucune fenêtre n'a le focus : rien n'est à redessiner pour avancer.
+pub fn quiet(cx: &App) -> bool {
+    cx.try_global::<Focus>().is_some_and(|focus| focus.quiet)
+}
+
 /// Animation sans fin de `seconds`, au pas commun.
 pub fn steady(seconds: u16) -> Animation {
     Animation::new(Duration::from_secs(seconds.into()))

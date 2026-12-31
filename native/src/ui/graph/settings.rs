@@ -1,81 +1,38 @@
-//! Panneau secondaire d'un graphe, par-dessus le canevas : ses réglages d'exécution, ses
-//! statistiques et ses outils, ou la liste filtrable des décisions en attente. Un seul des deux à la
-//! fois ; Échap le ferme et rend le focus à ce qui l'avait.
+//! Réglages d'exécution, dans la barre du graphe : un contrôle compact par réglage, qui ouvre son
+//! menu. Quand la place manque, ils perdent leur texte puis passent dans le menu « ... », qui porte
+//! aussi les outils du graphe. La barre ne passe jamais à la ligne.
+//!
+//! Ajouter un réglage : un [`Control`] de plus dans [`GraphView::controls`].
+
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, div, px,
+    Anchor, AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Escape, Input, InputState, MoveDown, MoveUp};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
-use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_component::{Disableable, Icon, Selectable, Sizable, WindowExt, h_flex};
 use ideuh_core::assistants::AssistantId;
-use ideuh_core::orchestrator::{GraphConfig, GraphNode, GraphStatus};
+use ideuh_core::orchestrator::{GraphConfig, GraphStatus};
 use ideuh_core::tasks::Autonomy;
 
-use super::header::{AUTONOMIES, autonomy_key, waiting};
+use super::GraphView;
+use super::header::{AUTONOMIES, autonomy_key};
+use super::models::model_entries;
 use super::state::Board;
 use super::sync::Action;
-use super::{GraphView, kind_key, model_menu, one_line};
-use crate::ui::i18n::t;
+use crate::ui::i18n::{t, t_with};
 use crate::ui::icons::IconName;
 use crate::ui::settings::assistant_name;
-use crate::ui::state_style;
-use crate::ui::style::{SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
+use crate::ui::style::SPACE_XS;
 use crate::ui::tasks::confirm;
 
 const MAX_PARALLELISM: u32 = 8;
 /// Seuils de pause proposés, en pourcentage du quota (0 : jamais).
 const PAUSES: [u32; 8] = [0, 50, 60, 70, 80, 90, 95, 100];
-const WIDTH: f32 = 360.;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shown {
-    Settings,
-    Decisions,
-}
-
-pub struct Aside {
-    shown: Option<Shown>,
-    focus: FocusHandle,
-    /// Ce qui avait le focus à l'ouverture.
-    back: Option<FocusHandle>,
-    /// Filtre des décisions.
-    pub filter: Entity<InputState>,
-    /// Décision choisie au clavier, parmi celles qui passent le filtre.
-    picked: usize,
-    scroll: ScrollHandle,
-}
-
-impl Aside {
-    pub fn new(window: &mut Window, cx: &mut Context<GraphView>) -> Self {
-        Self {
-            shown: None,
-            focus: cx.focus_handle(),
-            back: None,
-            filter: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(t("native.graph.decisionsFilter"))
-            }),
-            picked: 0,
-            scroll: ScrollHandle::new(),
-        }
-    }
-
-    pub fn shows(&self, shown: Shown) -> bool {
-        self.shown == Some(shown)
-    }
-
-    /// Se referme sans toucher au focus : il va ailleurs.
-    pub fn dismiss(&mut self) {
-        self.shown = None;
-        self.back = None;
-    }
-}
 
 /// Réglages qui ne se changent pas dans cet état du graphe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,55 +63,165 @@ impl Frozen {
     }
 }
 
-/// Tous les mots du filtre sont dans l'un des textes, sans tenir compte de la casse.
-fn matches(filter: &str, texts: &[&str]) -> bool {
-    let texts: Vec<String> = texts.iter().map(|text| text.to_lowercase()).collect();
-    let filter = filter.to_lowercase();
-    let mut words = filter.split_whitespace();
-    words.all(|word| texts.iter().any(|text| text.contains(word)))
+/// Entrées du menu d'un réglage.
+type Entries = Rc<dyn Fn(PopupMenu) -> PopupMenu>;
+
+#[derive(Clone)]
+enum Input {
+    Menu(Entries),
+    /// Bascule : un clic l'inverse.
+    Switch(bool),
 }
 
-/// Une ligne de menu : son texte, si elle est cochée, et ce qu'elle change.
-type Choice = (SharedString, bool, Box<dyn Fn(&mut GraphConfig)>);
-
-/// Une ligne de réglage : son nom, puis son contrôle.
-fn setting(label: SharedString, control: impl IntoElement) -> gpui::Div {
-    h_flex()
-        .justify_between()
-        .gap(SPACE_MD)
-        .child(div().min_w_0().child(label))
-        .child(div().flex_none().child(control))
-}
-
-/// Réglage choisi dans un menu. `launch` : seulement avant de lancer.
-fn choice(
+#[derive(Clone)]
+pub(super) struct Control {
     id: &'static str,
-    label: &str,
+    icon: IconName,
+    /// Clé du nom du réglage.
+    name: &'static str,
     hint: SharedString,
     value: SharedString,
-    (launch, disabled): (bool, bool),
-    view: WeakEntity<GraphView>,
-    choices: impl Fn() -> Vec<Choice> + 'static,
-) -> impl IntoElement {
-    let button = Button::new(id)
-        .small()
-        .outline()
-        .label(value)
-        .tooltip(hint)
-        .disabled(disabled)
-        .dropdown_menu(move |menu, _, _| {
-            choices()
-                .into_iter()
-                .fold(menu, |menu, (label, checked, set)| {
-                    let view = view.clone();
-                    menu.item(PopupMenuItem::new(label).checked(checked).on_click(
-                        move |_, _, cx| {
-                            let _ = view.update(cx, |this, cx| this.configure(launch, &set, cx));
-                        },
-                    ))
-                })
-        });
-    setting(t(label), button)
+    /// Utilité : le plus petit cède sa place en premier.
+    pub(super) keep: u8,
+    /// Clé de ce qui le fige.
+    frozen: Option<&'static str>,
+    input: Input,
+}
+
+impl Control {
+    /// « Nom : valeur ».
+    fn title(&self) -> SharedString {
+        let name = t(self.name);
+        t_with(
+            "native.graph.setting",
+            &[("name", &name), ("value", &self.value)],
+        )
+    }
+
+    /// Texte dans la barre : la bascule se lit à son état enfoncé, son texte la nomme.
+    pub(super) fn label(&self) -> SharedString {
+        match self.input {
+            Input::Switch(_) => t(self.name),
+            Input::Menu(_) => self.value.clone(),
+        }
+    }
+
+    fn tooltip(&self) -> SharedString {
+        let mut text = format!("{}\n{}", self.title(), self.hint);
+        if let Some(reason) = self.frozen {
+            text = format!("{text}\n{}", t(reason));
+        }
+        text.into()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ce qui tient dans la barre
+// ---------------------------------------------------------------------------
+
+/// Forme d'un contrôle selon la place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shape {
+    Full,
+    Icon,
+    Menu,
+}
+
+/// Largeurs estimées d'un contrôle, en pixels, et son utilité.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Width {
+    pub full: f32,
+    pub icon: f32,
+    pub keep: u8,
+}
+
+/// Largeurs estimées de la seconde ligne de la barre.
+#[derive(Debug)]
+pub(super) struct Widths {
+    pub room: f32,
+    /// Avancement, tâches actives et durée.
+    pub left: f32,
+    /// Barre d'avancement et coût, cédés avant qu'un réglage ne quitte la barre.
+    pub bar: f32,
+    pub cost: f32,
+    /// Bouton « ... ».
+    pub menu: f32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Layout {
+    pub bar: bool,
+    pub cost: bool,
+    pub shapes: Vec<Shape>,
+}
+
+pub(super) fn layout(widths: &Widths, controls: &[Width]) -> Layout {
+    let gap = SPACE_XS.as_f32();
+    let needed = |shapes: &[Shape]| {
+        let each = shapes
+            .iter()
+            .zip(controls)
+            .map(|(shape, width)| match shape {
+                Shape::Full => width.full + gap,
+                Shape::Icon => width.icon + gap,
+                Shape::Menu => 0.,
+            });
+        widths.menu + each.sum::<f32>()
+    };
+    let mut order: Vec<usize> = (0..controls.len()).collect();
+    order.sort_by_key(|&index| controls[index].keep);
+    // La barre puis le coût restent tant que les icônes seules leur laissent la place.
+    let icons = needed(&vec![Shape::Icon; controls.len()]);
+    let bar = widths.left + widths.bar + icons <= widths.room;
+    let left = widths.left + if bar { widths.bar } else { 0. };
+    let cost = widths.cost > 0. && left + widths.cost + icons <= widths.room;
+    let room = widths.room - left - if cost { widths.cost } else { 0. };
+    let mut shapes = vec![Shape::Full; controls.len()];
+    for shape in [Shape::Icon, Shape::Menu] {
+        for &index in &order {
+            if needed(&shapes) <= room {
+                return Layout { bar, cost, shapes };
+            }
+            shapes[index] = shape;
+        }
+    }
+    Layout { bar, cost, shapes }
+}
+
+// ---------------------------------------------------------------------------
+// Contrôles et menu
+// ---------------------------------------------------------------------------
+
+/// Ce que le menu « ... » montre, pris au dessin.
+struct Tools {
+    hidden: Vec<Control>,
+    objective: bool,
+    /// Annulation proposée, et si elle est refusée pour le moment.
+    cancel: Option<bool>,
+}
+
+/// Une ligne par choix : son texte, s'il est coché, et la valeur qu'il donne.
+fn picks<T: Copy + 'static>(
+    view: &WeakEntity<GraphView>,
+    launch: bool,
+    choices: Vec<(SharedString, bool, T)>,
+    set: fn(&mut GraphConfig, T),
+) -> Input {
+    let view = view.clone();
+    Input::Menu(Rc::new(move |menu| {
+        choices.iter().fold(menu, |menu, (label, checked, value)| {
+            let (view, value) = (view.clone(), *value);
+            menu.item(
+                PopupMenuItem::new(label.clone())
+                    .checked(*checked)
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.configure(launch, |config| set(config, value), cx);
+                        });
+                    }),
+            )
+        })
+    }))
 }
 
 impl GraphView {
@@ -179,302 +246,318 @@ impl GraphView {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Ouverture et clavier
-    // -----------------------------------------------------------------------
+    fn flip_escalate(&mut self, cx: &mut Context<Self>) {
+        self.configure(false, |config| config.escalate = !config.escalate, cx);
+    }
 
-    pub(super) fn toggle_aside(
-        &mut self,
-        shown: Shown,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.aside.shows(shown) {
-            self.close_aside(window, cx);
-            return;
-        }
-        // De l'un à l'autre, le focus reviendra toujours à ce qui l'avait au départ.
-        if self.aside.shown.is_none() {
-            self.aside.back = window.focused(cx);
-        }
-        self.aside.shown = Some(shown);
-        match shown {
-            Shown::Settings => self.aside.focus.clone().focus(window, cx),
-            Shown::Decisions => {
-                self.aside.picked = 0;
-                self.aside.filter.update(cx, |input, cx| {
-                    input.set_value("", window, cx);
-                    input.focus(window, cx);
+    fn assistant_label(&self, id: AssistantId) -> SharedString {
+        let info = self.assistants.iter().find(|a| a.id == id.as_str());
+        assistant_name(id.as_str(), info.map_or(id.as_str(), |a| &a.name))
+    }
+
+    /// Les réglages d'exécution, dans l'ordre de la barre.
+    pub(super) fn controls(&self, board: &Board, cx: &mut Context<Self>) -> Vec<Control> {
+        let config = board.graph().config.clone();
+        let frozen = frozen(board.graph().status, board.read_only());
+        let launch = frozen.reason().filter(|_| frozen.launch);
+        let live = frozen.reason().filter(|_| frozen.live);
+        let view = cx.weak_entity();
+
+        let executors = self
+            .assistants
+            .iter()
+            .filter(|a| a.problem.is_none())
+            .filter_map(|a| AssistantId::parse(&a.id))
+            .map(|id| (self.assistant_label(id), id == config.executor, id))
+            .collect();
+        let models = self
+            .assistants
+            .iter()
+            .find(|a| a.id == config.executor.as_str())
+            .map(|a| a.models.clone())
+            .unwrap_or_default();
+        let model = config.agent_model.clone();
+        let model_value = match model.trim() {
+            "" => t("native.graph.modelDefault"),
+            model => model.to_string().into(),
+        };
+        let model_input = {
+            let view = view.clone();
+            let set = Rc::new(move |model: String, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.configure(true, |config| config.agent_model = model, cx);
                 });
+            });
+            let title = t("orchestrator.config.agentModel");
+            Input::Menu(Rc::new(move |menu| {
+                model_entries(menu, &title, &models, &model, set.clone())
+            }))
+        };
+
+        let counts = (1..=MAX_PARALLELISM)
+            .map(|n| (n.to_string().into(), n == config.parallelism, n))
+            .collect();
+        let autonomy_label = |autonomy| t(&format!("tasks.autonomy.{}", autonomy_key(autonomy)));
+        let autonomies = AUTONOMIES
+            .into_iter()
+            .map(|a| (autonomy_label(a), a == config.autonomy, a))
+            .collect();
+        let mut pauses = PAUSES.to_vec();
+        if !pauses.contains(&config.pause_at) {
+            pauses.push(config.pause_at);
+            pauses.sort_unstable();
+        }
+        let percent = |value: u32| SharedString::from(format!("{value} %"));
+        let pauses = pauses
+            .into_iter()
+            .map(|n| (percent(n), n == config.pause_at, n))
+            .collect();
+        let escalate = t(if config.escalate {
+            "native.graph.on"
+        } else {
+            "native.graph.off"
+        });
+
+        vec![
+            Control {
+                id: "reglage-executeur",
+                icon: IconName::SquareTerminal,
+                name: "orchestrator.executor.label",
+                hint: t("orchestrator.executor.hint"),
+                value: self.assistant_label(config.executor),
+                keep: 2,
+                frozen: launch,
+                input: picks(&view, true, executors, |c, id| c.executor = id),
+            },
+            Control {
+                id: "reglage-modele",
+                icon: IconName::Bot,
+                name: "orchestrator.config.agentModel",
+                hint: t("orchestrator.config.agentModelHint"),
+                value: model_value,
+                keep: 5,
+                frozen: launch,
+                input: model_input,
+            },
+            Control {
+                id: "reglage-parallelisme",
+                icon: IconName::GitFork,
+                name: "orchestrator.config.parallelism",
+                hint: t("orchestrator.config.parallelismHint"),
+                value: config.parallelism.to_string().into(),
+                keep: 4,
+                frozen: live,
+                input: picks(&view, false, counts, |c, n| c.parallelism = n),
+            },
+            Control {
+                id: "reglage-autonomie",
+                icon: match config.autonomy {
+                    Autonomy::Bypass => IconName::ShieldOff,
+                    _ => IconName::ShieldCheck,
+                },
+                name: "orchestrator.config.autonomy",
+                hint: t(&format!(
+                    "orchestrator.autonomy.{}",
+                    autonomy_key(config.autonomy)
+                )),
+                value: autonomy_label(config.autonomy),
+                keep: 3,
+                frozen: live,
+                input: picks(&view, false, autonomies, |c, a| c.autonomy = a),
+            },
+            Control {
+                id: "reglage-pause",
+                icon: IconName::Gauge,
+                name: "orchestrator.config.pauseAt",
+                hint: t("orchestrator.config.pauseAtHint"),
+                value: percent(config.pause_at),
+                keep: 1,
+                frozen: live,
+                input: picks(&view, false, pauses, |c, n| c.pause_at = n),
+            },
+            Control {
+                id: "reglage-escalade",
+                icon: IconName::TrendingUp,
+                name: "orchestrator.config.escalate",
+                hint: t("orchestrator.config.escalateHint"),
+                value: escalate,
+                keep: 0,
+                frozen: live,
+                input: Input::Switch(config.escalate),
+            },
+        ]
+    }
+
+    /// Un contrôle de la barre, avec ou sans son texte.
+    fn control(control: Control, full: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (id, label) = (control.id, control.label());
+        let button = Button::new(id)
+            .debug_selector(move || id.into())
+            .ghost()
+            .small()
+            .icon(control.icon)
+            .tooltip(control.tooltip())
+            .disabled(control.frozen.is_some())
+            .when(full, |button| button.label(label));
+        match control.input {
+            Input::Switch(on) => button
+                .selected(on)
+                .on_click(cx.listener(|this, _, _, cx| this.flip_escalate(cx)))
+                .into_any_element(),
+            // Figé : pas de menu du tout.
+            Input::Menu(_) if control.frozen.is_some() => button.into_any_element(),
+            Input::Menu(entries) => button
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| entries(menu))
+                .into_any_element(),
+        }
+    }
+
+    /// Les réglages qui tiennent, puis le menu « ... ».
+    pub(super) fn settings_bar(
+        &self,
+        board: &Board,
+        controls: Vec<Control>,
+        shapes: &[Shape],
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut shown = Vec::new();
+        let mut hidden = Vec::new();
+        for (control, shape) in controls.into_iter().zip(shapes) {
+            match shape {
+                Shape::Menu => hidden.push(control),
+                // Un parent par contrôle : l'état de chaque menu a son propre identifiant.
+                shape => shown.push(div().id(control.id).flex_none().child(Self::control(
+                    control,
+                    *shape == Shape::Full,
+                    cx,
+                ))),
             }
         }
-        cx.notify();
-    }
-
-    pub(super) fn close_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let back = self.aside.back.take();
-        self.aside.dismiss();
-        back.unwrap_or_else(|| self.focus.clone()).focus(window, cx);
-        cx.notify();
-    }
-
-    /// Le filtre a changé : le choix repart du début.
-    pub(super) fn filtered(&mut self, cx: &mut Context<Self>) {
-        self.aside.picked = 0;
-        cx.notify();
-    }
-
-    /// Décisions qui passent le filtre.
-    fn listed(&self, cx: &gpui::App) -> Vec<&GraphNode> {
-        let filter = self.aside.filter.read(cx).value();
-        let nodes = self.board.as_ref().map(waiting).unwrap_or_default();
-        let keep = |node: &&GraphNode| {
-            let kind = t(&format!("orchestrator.kind.{}", kind_key(node.kind)));
-            let message = node.message.as_deref().unwrap_or_default();
-            matches(&filter, &[&node.id, &node.title, &kind, message])
-        };
-        nodes.into_iter().filter(keep).collect()
-    }
-
-    fn step_decision(&mut self, down: bool, cx: &mut Context<Self>) {
-        let count = self.listed(cx).len();
-        if count > 0 {
-            let picked = self.aside.picked.min(count - 1);
-            self.aside.picked = (picked + if down { 1 } else { count - 1 }) % count;
-            self.aside.scroll.scroll_to_item(self.aside.picked);
-            cx.notify();
-        }
-    }
-
-    /// Entrée dans le filtre : va au nœud choisi.
-    pub(super) fn accept_decision(&mut self, cx: &mut Context<Self>) {
-        let listed = self.listed(cx);
-        let picked = listed.get(self.aside.picked).or(listed.last());
-        if let Some(id) = picked.map(|node| node.id.clone()) {
-            self.reveal(&id, cx);
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Affichage
-    // -----------------------------------------------------------------------
-
-    pub(super) fn aside(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let board = self.board.as_ref()?;
-        let shown = self.aside.shown?;
-        let (title, body) = match shown {
-            Shown::Settings => ("native.graph.settings", self.settings(board, cx)),
-            Shown::Decisions => ("native.graph.decisions", self.decisions(cx)),
-        };
-        let theme = cx.theme();
-        // La place du canevas au dernier dessin : le panneau n'en déborde pas.
-        let room = (self.area.size.height - SPACE_LG).max(px(160.));
-        Some(
-            v_flex()
-                .id("panneau-graphe")
-                .debug_selector(|| "panneau-graphe".into())
-                .track_focus(&self.aside.focus)
-                .absolute()
-                .top(SPACE_SM)
-                .right(SPACE_SM)
-                .w(px(WIDTH))
-                .max_w_full()
-                .max_h(room)
-                .occlude()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .text_color(theme.popover_foreground)
-                .shadow_lg()
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    let key = &event.keystroke;
-                    if key.key == "escape" && !key.modifiers.modified() {
-                        cx.stop_propagation();
-                        this.close_aside(window, cx);
-                    }
-                }))
-                // Avant le champ du filtre, qui garderait ces touches.
-                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                    cx.stop_propagation();
-                    this.close_aside(window, cx);
-                }))
-                .when(shown == Shown::Decisions, |panel| {
-                    panel
-                        .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                            cx.stop_propagation();
-                            this.step_decision(false, cx);
-                        }))
-                        .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                            cx.stop_propagation();
-                            this.step_decision(true, cx);
-                        }))
-                })
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .justify_between()
-                        .px(SPACE_LG)
-                        .py(SPACE_SM)
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(t(title)),
-                        )
-                        .child(
-                            Button::new("fermer-panneau-graphe")
-                                .ghost()
-                                .small()
-                                .icon(IconName::X)
-                                .tooltip(t("common.actions.close"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_aside(window, cx);
-                                })),
-                        ),
-                )
-                .child(body)
-                .into_any_element(),
+        h_flex().flex_none().gap(SPACE_XS).children(shown).child(
+            div()
+                .id("plus-graphe")
+                .flex_none()
+                .child(self.more_menu(board, hidden, cx)),
         )
     }
 
-    fn decisions(&self, cx: &mut Context<Self>) -> AnyElement {
-        let listed = self.listed(cx);
-        let picked = self.aside.picked.min(listed.len().saturating_sub(1));
-        let theme = cx.theme();
-        let (accent, muted) = (theme.accent, theme.muted_foreground);
-        let empty = listed.is_empty().then(|| {
-            let none = div().px(SPACE_LG).pb(SPACE_MD).text_color(muted);
-            none.child(t("native.graph.decisionsNone"))
-        });
-        let rows = listed.into_iter().enumerate().map(|(index, node)| {
-            let state = state_style::node_of(node.kind, node.state);
-            let kind = t(&format!("orchestrator.kind.{}", kind_key(node.kind)));
-            let title = one_line(&node.title);
-            let title = if title.is_empty() {
-                kind.clone()
-            } else {
-                title
-            };
-            let id = node.id.clone();
-            v_flex()
-                .id(("decision", index))
-                .px(SPACE_LG)
-                .py(SPACE_SM)
-                .cursor_pointer()
-                .hover(|row| row.bg(accent.opacity(0.5)))
-                .when(index == picked, |row| row.bg(accent))
-                .child(
-                    h_flex()
-                        .gap(SPACE_SM)
-                        .child(state.mark(gpui_component::Size::Small, cx))
-                        .child(div().flex_1().min_w_0().truncate().child(title)),
-                )
-                .child(div().truncate().text_xs().text_color(muted).child(format!(
-                    "{} · {kind} · {}",
-                    node.id,
-                    state.label()
-                )))
-                .on_click(cx.listener(move |this, _, _, cx| this.reveal(&id, cx)))
-        });
-        let rows: Vec<_> = rows.collect();
-        v_flex()
-            .min_h_0()
-            .child(
-                div()
-                    .flex_none()
-                    .px(SPACE_LG)
-                    .py(SPACE_SM)
-                    .child(Input::new(&self.aside.filter)),
-            )
-            .children(empty)
-            .child(
-                v_flex()
-                    .id("liste-decisions")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.aside.scroll)
-                    .children(rows),
-            )
-            .into_any_element()
-    }
-
-    /// Objectif, réglages d'exécution, statistiques et outils.
-    fn settings(&self, board: &Board, cx: &mut Context<Self>) -> AnyElement {
+    /// Le menu « ... » : les réglages sans place, les outils, puis l'annulation.
+    fn more_menu(
+        &self,
+        board: &Board,
+        hidden: Vec<Control>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let graph = board.graph();
-        let muted = cx.theme().muted_foreground;
-        let section = |key: &str| {
-            let title = div().text_xs().text_color(muted).child(t(key));
-            v_flex().gap(SPACE_SM).child(title)
-        };
-        let objective = graph.objective.trim().to_string();
-        let objective = (!objective.is_empty())
-            .then(|| section("orchestrator.objective").child(SharedString::from(objective)));
-        let frozen = frozen(graph.status, board.read_only());
-        let reason = frozen.reason().map(|key| {
-            h_flex()
-                .items_start()
-                .gap(SPACE_SM)
-                .text_xs()
-                .text_color(muted)
-                .child(Icon::new(IconName::LockKeyhole).small())
-                .child(div().flex_1().min_w_0().child(t(key)))
-        });
         let stoppable = matches!(graph.status, GraphStatus::Running | GraphStatus::Paused);
-        let stop = stoppable.then(|| {
-            Button::new("annuler")
-                .small()
-                .danger()
-                .outline()
-                .icon(IconName::CircleX)
-                .label(t("orchestrator.cancel"))
-                .disabled(board.read_only() || self.sync.acting())
-                .on_click(cx.listener(|_, _, window, cx| {
-                    confirm(
-                        t("orchestrator.cancelConfirm"),
-                        t("orchestrator.cancel"),
-                        cx.weak_entity(),
-                        window,
-                        cx,
-                        |this, _, cx| this.cancel_run(cx),
-                    );
-                }))
-        });
-        let fit = Button::new("cadrer")
+        let tools = Tools {
+            hidden,
+            objective: !graph.objective.trim().is_empty(),
+            cancel: stoppable.then(|| board.read_only() || self.sync.acting()),
+        };
+        let look = self.look_menu(board, cx);
+        let revision = self.revision_menu(board, cx);
+        let view = cx.weak_entity();
+        Button::new("menu-graphe")
+            .debug_selector(|| "menu-graphe".into())
             .ghost()
             .small()
-            .icon(IconName::Maximize)
-            .tooltip(t("orchestrator.fit"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(board) = &mut this.board {
-                    board.fit();
-                    cx.notify();
+            .icon(IconName::Ellipsis)
+            .tooltip(t("native.graph.more"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
+                for control in &tools.hidden {
+                    let title = control.title();
+                    let icon = Icon::new(control.icon);
+                    menu = match (&control.input, control.frozen) {
+                        (Input::Switch(on), frozen) => {
+                            let view = view.clone();
+                            menu.item(
+                                PopupMenuItem::new(t(control.name))
+                                    .checked(*on)
+                                    .disabled(frozen.is_some())
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view.update(cx, Self::flip_escalate);
+                                    }),
+                            )
+                        }
+                        (Input::Menu(_), Some(reason)) => menu
+                            .item(PopupMenuItem::new(title).icon(icon).disabled(true))
+                            .item(PopupMenuItem::label(t(reason))),
+                        (Input::Menu(entries), None) => {
+                            let entries = entries.clone();
+                            menu.submenu_with_icon(
+                                Some(icon),
+                                title,
+                                window,
+                                cx,
+                                move |sub, _, _| entries(sub),
+                            )
+                        }
+                    };
                 }
-            }));
-        let tools = h_flex()
-            .flex_wrap()
-            .gap(SPACE_XS)
-            .child(fit)
-            .children(self.look_buttons(board, cx))
-            .children(self.revision_buttons(board, cx));
-        v_flex()
-            .id("reglages-du-graphe")
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap(SPACE_LG)
-            .px(SPACE_LG)
-            .py(SPACE_MD)
-            .children(objective)
-            .child(
-                section("orchestrator.stats.running")
-                    .children(reason)
-                    .children(self.config_rows(board, frozen, cx))
-                    .children(stop.map(|stop| h_flex().child(stop))),
+                menu = menu.separator();
+                if tools.objective {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t("orchestrator.objective"))
+                            .icon(IconName::Target)
+                            .on_click(move |_, window, cx| {
+                                let view = view.clone();
+                                // Le menu se ferme d'abord, et rend le focus.
+                                window.defer(cx, move |window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.show_objective(window, cx);
+                                    });
+                                });
+                            }),
+                    );
+                }
+                menu = look(menu, window, cx);
+                menu = revision(menu);
+                if let Some(refused) = tools.cancel {
+                    let view = view.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new(t("orchestrator.cancel"))
+                            .icon(IconName::CircleX)
+                            .danger()
+                            .disabled(refused)
+                            .on_click(move |_, window, cx| {
+                                let view = view.clone();
+                                window.defer(cx, move |window, cx| {
+                                    confirm(
+                                        t("orchestrator.cancelConfirm"),
+                                        t("orchestrator.cancel"),
+                                        view.clone(),
+                                        window,
+                                        cx,
+                                        |this: &mut Self, _, cx| this.cancel_run(cx),
+                                    );
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
+    /// L'objectif, consultable hors édition.
+    pub(super) fn show_objective(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = &self.board else { return };
+        let graph = board.graph();
+        let title = SharedString::from(graph.title.clone());
+        let objective = SharedString::from(graph.objective.trim().to_string());
+        if objective.is_empty() {
+            return;
+        }
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert.title(title.clone()).child(
+                div()
+                    .id("objectif-graphe")
+                    .max_h(px(360.))
+                    .overflow_y_scroll()
+                    .child(objective.clone()),
             )
-            .children(self.stats_rows(board, cx))
-            .child(section("native.graph.tools").child(tools))
-            .into_any_element()
+        });
     }
 
     /// Annulation confirmée : le graphe a pu finir pendant la question.
@@ -490,169 +573,17 @@ impl GraphView {
         }
     }
 
-    fn assistant_label(&self, id: AssistantId) -> SharedString {
-        let info = self.assistants.iter().find(|a| a.id == id.as_str());
-        assistant_name(id.as_str(), info.map_or(id.as_str(), |a| &a.name))
-    }
-
-    /// Exécuteur et modèle des agents ; le modèle par défaut de l'exécuteur ne se nomme pas.
-    pub(super) fn executor_summary(&self, config: &GraphConfig) -> SharedString {
-        let executor = self.assistant_label(config.executor);
-        match config.agent_model.trim() {
-            "" => executor,
-            model => format!("{executor} · {model}").into(),
-        }
-    }
-
-    /// Les six réglages d'exécution.
-    fn config_rows(
+    /// Identifiant et raison du gel de chaque réglage.
+    #[cfg(all(test, unix))]
+    pub(super) fn settings_for_test(
         &self,
-        board: &Board,
-        frozen: Frozen,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let config = board.graph().config.clone();
-        let view = cx.weak_entity();
-        let executors: Vec<(AssistantId, SharedString)> = self
-            .assistants
-            .iter()
-            .filter(|a| a.problem.is_none())
-            .filter_map(|a| AssistantId::parse(&a.id))
-            .map(|id| (id, self.assistant_label(id)))
-            .collect();
-        let models = self
-            .assistants
-            .iter()
-            .find(|a| a.id == config.executor.as_str())
-            .map(|a| a.models.clone())
-            .unwrap_or_default();
-        let percent = |value: u32| SharedString::from(format!("{value} %"));
-        vec![
-            choice(
-                "executeur",
-                "orchestrator.executor.label",
-                t("orchestrator.executor.hint"),
-                self.assistant_label(config.executor),
-                (true, frozen.launch),
-                view.clone(),
-                {
-                    let current = config.executor;
-                    move || {
-                        let one = |(id, name): &(AssistantId, SharedString)| -> Choice {
-                            let id = *id;
-                            let set = move |config: &mut GraphConfig| config.executor = id;
-                            (name.clone(), id == current, Box::new(set))
-                        };
-                        executors.iter().map(one).collect()
-                    }
-                },
-            )
-            .into_any_element(),
-            self.model_choice(&config, models, frozen.launch, cx)
-                .into_any_element(),
-            choice(
-                "parallelisme",
-                "orchestrator.config.parallelism",
-                t("orchestrator.config.parallelismHint"),
-                config.parallelism.to_string().into(),
-                (false, frozen.live),
-                view.clone(),
-                {
-                    let current = config.parallelism;
-                    move || {
-                        let one = |count: u32| -> Choice {
-                            let set = move |config: &mut GraphConfig| config.parallelism = count;
-                            (count.to_string().into(), count == current, Box::new(set))
-                        };
-                        (1..=MAX_PARALLELISM).map(one).collect()
-                    }
-                },
-            )
-            .into_any_element(),
-            choice(
-                "autonomie",
-                "orchestrator.config.autonomy",
-                t(&format!(
-                    "orchestrator.autonomy.{}",
-                    autonomy_key(config.autonomy)
-                )),
-                t(&format!("tasks.autonomy.{}", autonomy_key(config.autonomy))),
-                (false, frozen.live),
-                view.clone(),
-                {
-                    let current = config.autonomy;
-                    move || {
-                        let one = |autonomy: Autonomy| -> Choice {
-                            let label = t(&format!("tasks.autonomy.{}", autonomy_key(autonomy)));
-                            let set = move |config: &mut GraphConfig| config.autonomy = autonomy;
-                            (label, autonomy == current, Box::new(set))
-                        };
-                        AUTONOMIES.map(one).into()
-                    }
-                },
-            )
-            .into_any_element(),
-            choice(
-                "pause-quota",
-                "orchestrator.config.pauseAt",
-                t("orchestrator.config.pauseAtHint"),
-                percent(config.pause_at),
-                (false, frozen.live),
-                view,
-                {
-                    let current = config.pause_at;
-                    move || {
-                        let mut values = PAUSES.to_vec();
-                        if !values.contains(&current) {
-                            values.push(current);
-                            values.sort_unstable();
-                        }
-                        let one = |value: u32| -> Choice {
-                            let set = move |config: &mut GraphConfig| config.pause_at = value;
-                            (format!("{value} %").into(), value == current, Box::new(set))
-                        };
-                        values.into_iter().map(one).collect()
-                    }
-                },
-            )
-            .into_any_element(),
-            setting(
-                t("orchestrator.config.escalate"),
-                Switch::new("escalade")
-                    .checked(config.escalate)
-                    .disabled(frozen.live)
-                    .tooltip(t("orchestrator.config.escalateHint"))
-                    .on_click(cx.listener(|this, escalate: &bool, _, cx| {
-                        let escalate = *escalate;
-                        this.configure(false, move |config| config.escalate = escalate, cx);
-                    })),
-            )
-            .into_any_element(),
-        ]
-    }
-
-    /// Modèle des agents : ceux que l'assistant propose, ou un autre à saisir.
-    fn model_choice(
-        &self,
-        config: &GraphConfig,
-        models: Vec<String>,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let label = t("orchestrator.config.agentModel");
-        let view = cx.weak_entity();
-        setting(
-            label.clone(),
-            model_menu("modele", label, models, &config.agent_model, true, {
-                move |model, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.configure(true, |config| config.agent_model = model, cx);
-                    });
-                }
-            })
-            .tooltip(t("orchestrator.config.agentModelHint"))
-            .disabled(disabled),
-        )
+    ) -> Vec<(&'static str, Option<&'static str>)> {
+        let Some(board) = &self.board else {
+            return Vec::new();
+        };
+        let controls = self.controls(board, cx);
+        controls.iter().map(|c| (c.id, c.frozen)).collect()
     }
 }
 
@@ -679,11 +610,33 @@ mod tests {
     }
 
     #[test]
-    fn the_filter_looks_for_every_word() {
-        let texts = ["n12", "Qualité des résultats", "validation"];
-        for filter in ["", "  ", "qualité", "RÉSULTATS validation", "n12"] {
-            assert!(matches(filter, &texts), "{filter}");
-        }
-        assert!(!matches("qualité tests", &texts));
+    fn controls_lose_their_text_then_leave_the_bar() {
+        use Shape::{Full as F, Icon as I, Menu as M};
+        let controls = [1, 0, 2].map(|keep| Width {
+            full: 96.,
+            icon: 20.,
+            keep,
+        });
+        // Menu 24, chaque contrôle avec son écart : 100 avec son texte, 24 sans.
+        let shown = |room| {
+            let widths = Widths {
+                room,
+                left: 200.,
+                bar: 90.,
+                cost: 40.,
+                menu: 24.,
+            };
+            let layout = layout(&widths, &controls);
+            (layout.bar, layout.cost, layout.shapes)
+        };
+        assert_eq!(shown(654.), (true, true, vec![F, F, F]));
+        assert_eq!(shown(653.), (true, true, vec![F, I, F]));
+        assert_eq!(shown(502.), (true, true, vec![I, I, F]));
+        assert_eq!(shown(426.), (true, true, vec![I, I, I]));
+        // Le coût cède, puis la barre, et enfin les contrôles eux-mêmes.
+        assert_eq!(shown(425.), (true, false, vec![I, I, I]));
+        assert_eq!(shown(385.), (false, true, vec![I, I, I]));
+        assert_eq!(shown(295.), (false, false, vec![I, M, I]));
+        assert_eq!(shown(100.), (false, false, vec![M, M, M]));
     }
 }

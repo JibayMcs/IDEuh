@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Task, Window, div, px,
+    App, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, Task, WeakEntity, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use ideuh_core::core::Core;
 use ideuh_core::local_store;
 
@@ -111,6 +111,53 @@ impl Views {
     }
 }
 
+/// Sens, forme des liens, espacement et fichiers partagés.
+fn layout_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<GraphView>,
+    look: Look,
+    read_only: bool,
+    shares: bool,
+) -> PopupMenu {
+    let item = |key: &str, checked: bool, wanted: Look| {
+        let view = view.clone();
+        PopupMenuItem::new(t(&format!("orchestrator.look.{key}")))
+            .checked(checked)
+            .on_click(move |_, _, cx| {
+                let _ = view.update(cx, |this, cx| this.set_look(wanted, cx));
+            })
+    };
+    let turned = |vertical| Look { vertical, ..look };
+    let shaped = |step| Look { step, ..look };
+    let spaced = |wide| Look { wide, ..look };
+    let files = Look {
+        files: !look.files,
+        ..look
+    };
+    let relayout = view.clone();
+    // Changer de sens oublie les positions : une modification du graphe.
+    menu.item(item("horizontal", !look.vertical, turned(false)).disabled(read_only))
+        .item(item("vertical", look.vertical, turned(true)).disabled(read_only))
+        .separator()
+        .item(item("curve", !look.step, shaped(false)))
+        .item(item("step", look.step, shaped(true)))
+        .separator()
+        .item(item("normal", !look.wide, spaced(false)))
+        .item(item("wide", look.wide, spaced(true)))
+        .separator()
+        .item(item("showFiles", look.files, files).disabled(!shares))
+        .separator()
+        .item(
+            PopupMenuItem::new(t("orchestrator.relayout"))
+                .disabled(read_only)
+                .on_click(move |_, _, cx| {
+                    let _ = relayout.update(cx, |this, cx| {
+                        this.change(|board| Ok(board.reset_layout()), cx);
+                    });
+                }),
+        )
+}
+
 impl GraphView {
     // -----------------------------------------------------------------------
     // Vue gardée
@@ -177,74 +224,53 @@ impl GraphView {
             }))
     }
 
-    /// Disposition, tailles des cartes et export.
-    pub(super) fn look_buttons(&self, board: &Board, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Disposition, tailles des cartes et export, pour le menu « ... » de la barre.
+    pub(super) fn look_menu(
+        &self,
+        board: &Board,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let (look, read_only) = (board.look(), board.read_only());
-        let shares = board.shares_files();
+        let (shares, exporting) = (board.shares_files(), self.exporting);
         let view = cx.weak_entity();
-        let layout = Button::new("disposition")
-            .ghost()
-            .small()
-            .icon(IconName::Network)
-            .tooltip(t("orchestrator.look.hint"))
-            .dropdown_menu(move |menu, _, _| {
-                let item = |key: &str, checked: bool, wanted: Look| {
-                    let view = view.clone();
-                    PopupMenuItem::new(t(&format!("orchestrator.look.{key}")))
-                        .checked(checked)
-                        .on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |this, cx| this.set_look(wanted, cx));
-                        })
-                };
-                let turned = |vertical| Look { vertical, ..look };
-                let shaped = |step| Look { step, ..look };
-                let spaced = |wide| Look { wide, ..look };
-                let files = Look {
-                    files: !look.files,
-                    ..look
-                };
-                let relayout = view.clone();
-                // Changer de sens oublie les positions : une modification du graphe.
-                menu.item(item("horizontal", !look.vertical, turned(false)).disabled(read_only))
-                    .item(item("vertical", look.vertical, turned(true)).disabled(read_only))
-                    .separator()
-                    .item(item("curve", !look.step, shaped(false)))
-                    .item(item("step", look.step, shaped(true)))
-                    .separator()
-                    .item(item("normal", !look.wide, spaced(false)))
-                    .item(item("wide", look.wide, spaced(true)))
-                    .separator()
-                    .item(item("showFiles", look.files, files).disabled(!shares))
-                    .separator()
-                    .item(
-                        PopupMenuItem::new(t("orchestrator.relayout"))
-                            .disabled(read_only)
-                            .on_click(move |_, _, cx| {
-                                let _ = relayout.update(cx, |this, cx| {
-                                    this.change(|board| Ok(board.reset_layout()), cx);
-                                });
-                            }),
-                    )
-            });
-        let fit = Button::new("ajuster-cartes")
-            .ghost()
-            .small()
-            .icon(IconName::Scaling)
-            .tooltip(t("orchestrator.look.fitCardsHint"))
-            .on_click(cx.listener(|this, _, window, cx| this.fit_cards(window, cx)));
-        let export = Button::new("exporter-png")
-            .ghost()
-            .small()
-            .icon(IconName::ImageDown)
-            .tooltip(t("orchestrator.look.exportPngHint"))
-            .loading(self.exporting)
-            .disabled(self.exporting)
-            .on_click(cx.listener(|this, _, window, cx| this.export_png(window, cx)));
-        vec![
-            layout.into_any_element(),
-            fit.into_any_element(),
-            export.into_any_element(),
-        ]
+        move |menu, window, cx| {
+            let (fit, cards) = (view.clone(), view.clone());
+            let (export, layout) = (view.clone(), view.clone());
+            menu.item(
+                PopupMenuItem::new(t("orchestrator.fit"))
+                    .icon(IconName::Maximize)
+                    .on_click(move |_, _, cx| {
+                        let _ = fit.update(cx, |this, cx| {
+                            if let Some(board) = &mut this.board {
+                                board.fit();
+                                cx.notify();
+                            }
+                        });
+                    }),
+            )
+            .submenu_with_icon(
+                Some(Icon::new(IconName::Network)),
+                t("orchestrator.look.title"),
+                window,
+                cx,
+                move |menu, _, _| layout_menu(menu, &layout, look, read_only, shares),
+            )
+            .item(
+                PopupMenuItem::new(t("orchestrator.look.fitCards"))
+                    .icon(IconName::Scaling)
+                    .on_click(move |_, window, cx| {
+                        let _ = cards.update(cx, |this, cx| this.fit_cards(window, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(t("orchestrator.look.exportPng"))
+                    .icon(IconName::ImageDown)
+                    .disabled(exporting)
+                    .on_click(move |_, window, cx| {
+                        let _ = export.update(cx, |this, cx| this.export_png(window, cx));
+                    }),
+            )
+        }
     }
 
     pub(super) fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
