@@ -799,6 +799,23 @@ fn the_bar_holds_the_settings_and_the_run_time(cx: &mut TestAppContext) {
         (stored().graph.config.parallelism == parallelism + 1).then_some(())
     });
 
+    // Les explications du menu des vérifications passent à la ligne, sans être coupées.
+    let button = bounds(cx, "reglage-verification");
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    for name in ["explication-verification", "explication-securite"] {
+        let text = bounds(cx, name);
+        assert!(text.size.height > px(40.), "{name} : {text:?}");
+        assert!(text.right() <= px(1600.), "{name} : {text:?}");
+        assert!(text.size.width <= px(400.), "{name} : {text:?}");
+    }
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
     // La barre garde sa hauteur quand la largeur diminue, et ne déborde pas.
     let height = bounds(cx, "barre-graphe").size.height;
     for width in [1600., 1200., 1000., 850., 700.] {

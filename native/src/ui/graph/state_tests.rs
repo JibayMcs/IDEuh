@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use ideuh_core::graph_model::edit::{LinkRefusal, blank_node};
-use ideuh_core::graph_model::layout::{MERGE, NODE_H, NODE_W, OBJECTIVE};
+use ideuh_core::graph_model::layout::{
+    LayoutInput, LayoutOptions, MERGE, NODE_H, NODE_W, OBJECTIVE, layout_graph,
+};
 use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::media::MediaItem;
 use ideuh_core::orchestrator::store::create_graph;
@@ -579,6 +581,134 @@ fn copies_never_cover_another_card() {
                 a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
             assert!(apart, "{a:?} {b:?}");
         }
+    }
+}
+
+/// Un graphe placé à la main (`code` puis `rep`), et ce qu'IDEuh y ajoute, sans position : la
+/// relecture de sécurité, la vérification finale, deux corrections de `rep`, une de la
+/// vérification et un relais de `code`.
+fn with_added_nodes(vertical: bool, positions: bool) -> Board {
+    let base = tempfile::tempdir().unwrap();
+    let mut planned = planned(base.path());
+    let model = planned.graph.nodes[0].clone();
+    let node = |id: &str, kind: NodeKind, depends: &[&str]| {
+        let mut node = model.clone();
+        node.task = task(id, depends);
+        node.task.kind = kind;
+        (node.x, node.y) = (None, None);
+        node
+    };
+    let mut nodes = vec![
+        node("code", NodeKind::Agent, &[]),
+        node(
+            "rep",
+            NodeKind::Review,
+            &["code", "rep-correction-1", "rep-correction-2"],
+        ),
+        node("relecture-securite", NodeKind::Security, &["code"]),
+        node(
+            "verification-finale",
+            NodeKind::Check,
+            &[
+                "rep",
+                "relecture-securite",
+                "verification-finale-correction-1",
+            ],
+        ),
+        node("rep-correction-1", NodeKind::Agent, &[]),
+        node("rep-correction-2", NodeKind::Agent, &[]),
+        node("verification-finale-correction-1", NodeKind::Agent, &[]),
+        node("code-palier-2", NodeKind::Agent, &["code"]),
+    ];
+    nodes.last_mut().unwrap().task.climb = Some(ideuh_core::orchestrator::Climb {
+        rung: 1,
+        from: "code".into(),
+        reason: "vérifications".into(),
+    });
+    if positions {
+        (nodes[0].x, nodes[0].y) = (Some(0.), Some(0.));
+        let (x, y) = if vertical { (0., 160.) } else { (480., 0.) };
+        (nodes[1].x, nodes[1].y) = (Some(x), Some(y));
+    }
+    planned.graph.nodes = nodes;
+    let mut board = Board::new(copy(&planned));
+    board.set_look(Look {
+        vertical,
+        ..Look::default()
+    });
+    // Le changement de sens a oublié les positions.
+    board.apply(planned);
+    board
+}
+
+fn assert_apart(board: &Board) {
+    let cards = board.cards();
+    for (i, a) in cards.iter().enumerate() {
+        for b in cards.iter().skip(i + 1) {
+            let apart =
+                a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+            assert!(apart, "{a:?} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn nodes_added_by_ideuh_follow_what_they_await_and_cover_nothing() {
+    for vertical in [true, false] {
+        let mut board = with_added_nodes(vertical, true);
+        let check = |board: &Board| {
+            assert_apart(board);
+            let card = |id: &str| board.cards().iter().find(|c| c.id == id).unwrap();
+            for card_of in board.cards() {
+                let Some(node) = board.node(&card_of.id) else {
+                    continue;
+                };
+                for dep in &node.depends {
+                    let dep = card(dep);
+                    let after = if vertical {
+                        card_of.y >= dep.y + dep.h
+                    } else {
+                        card_of.x >= dep.x + dep.w
+                    };
+                    assert!(after, "{vertical} : {} avant {}", card_of.id, dep.id);
+                }
+            }
+        };
+        check(&board);
+        // Les cartes placées par l'utilisateur ne bougent pas, les autres restent sans position.
+        let rep = if vertical { (0., 160.) } else { (480., 0.) };
+        assert_eq!(corner(&board, "code"), (0., 0.));
+        assert_eq!(corner(&board, "rep"), rep);
+        assert_eq!(board.node("relecture-securite").unwrap().x, None);
+
+        // Cartes agrandies à la main : elles ne sont pas recouvertes non plus.
+        board.resize_cards([
+            ("code".to_string(), (400., 120.)),
+            ("rep-correction-1".to_string(), (320., 120.)),
+        ]);
+        assert_apart(&board);
+    }
+}
+
+#[test]
+fn a_graph_without_positions_keeps_its_automatic_layout() {
+    let board = with_added_nodes(false, false);
+    let nodes = board.graph().nodes.iter().map(|n| LayoutInput {
+        id: n.id.clone(),
+        depends: n.depends.clone(),
+        ..LayoutInput::default()
+    });
+    let auto = layout_graph(&nodes.collect::<Vec<_>>(), &LayoutOptions::default());
+    // À partir de « code » : la largeur de l'objectif décale l'ensemble.
+    let (from, start) = (corner(&board, "code"), &auto.nodes["code"]);
+    for card in board.cards().iter().filter(|c| board.node(&c.id).is_some()) {
+        let place = &auto.nodes[&card.id];
+        let there = (card.x - from.0, card.y - from.1);
+        assert!(
+            near(there, (place.x - start.x, place.y - start.y)),
+            "{}",
+            card.id
+        );
     }
 }
 

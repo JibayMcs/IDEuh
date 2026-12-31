@@ -878,7 +878,7 @@ pub use crate::assistants::{ChatEntry, LogEntry};
 pub(crate) use agent::logs_dir as logs_path;
 pub use agent::{cleanup_logs, node_log};
 pub(crate) use escalate::relay_chain;
-pub use interact::{FixRequest, fix, instruct};
+pub use interact::{FixRequest, added_by_ideuh, corrected_node, fix, instruct};
 
 // ---------------------------------------------------------------------------
 // Boucle d'ordonnancement

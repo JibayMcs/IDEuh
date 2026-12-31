@@ -276,22 +276,11 @@ fn insert(db: &Connection, graph: i64, nodes: &[GraphNode], repo: &str, kind: No
         power_off: Default::default(),
         risk: Risk::Low,
     };
-    // Sous les autres quand ils ont tous une position choisie.
-    let places: Option<Vec<(f64, f64)>> = nodes.iter().map(|n| n.x.zip(n.y)).collect();
-    let place = places.filter(|p| !p.is_empty()).map(|p| {
-        let x = p.iter().map(|(x, _)| x).sum::<f64>() / p.len() as f64;
-        (x, p.iter().map(|(_, y)| *y).fold(f64::MIN, f64::max) + 140.0)
-    });
+    // Sans position : l'interface la place après ses dépendances, connues plus tard.
     db.execute(
-        "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, x, y)
-         VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM graph_nodes WHERE graph_id = ?1), ?3, 'pending', ?4, ?5)",
-        params![
-            graph,
-            id,
-            serde_json::to_string(&task)?,
-            place.map(|p| p.0),
-            place.map(|p| p.1)
-        ],
+        "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state)
+         VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM graph_nodes WHERE graph_id = ?1), ?3, 'pending')",
+        params![graph, id, serde_json::to_string(&task)?],
     )
     .map_err(sql)?;
     log_event(db, graph, Some(&id), "added", added)
@@ -565,6 +554,11 @@ mod tests {
         // Derniers nœuds de code, en parallèle de la relecture.
         assert_eq!(security.depends, ["b", "c"]);
         assert_eq!(plan.node(FINAL).depends, ["relecture", "relecture-securite"]);
+        // Sans position, et reconnus par l'interface, qui les placera.
+        for id in ["relecture-securite", FINAL] {
+            let node = plan.node(id);
+            assert!(node.x.is_none() && super::super::added_by_ideuh(&node.task), "{id}");
+        }
 
         // Correction demandée par la sécurité : elle repasse, et la vérification finale après elle.
         for n in ["a", "b", "c", "relecture", "relecture-securite", FINAL] {

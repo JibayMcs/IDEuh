@@ -9,7 +9,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Anchor, AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
@@ -31,6 +31,8 @@ use crate::ui::style::SPACE_XS;
 use crate::ui::tasks::confirm;
 
 const MAX_PARALLELISM: u32 = 8;
+/// Largeur, en rem, d'une phrase d'explication dans un menu, où elle passe à la ligne.
+const HINT_WIDTH: f32 = 20.;
 /// Seuils de pause proposés, en pourcentage du quota (0 : jamais).
 const PAUSES: [u32; 8] = [0, 50, 60, 70, 80, 90, 95, 100];
 
@@ -232,6 +234,21 @@ fn verify_hint(mode: VerifyMode) -> &'static str {
     }
 }
 
+/// Phrase d'explication dans un menu : le texte d'un [`PopupMenuItem::label`] ne passe pas à la
+/// ligne et serait coupé.
+fn explanation(id: &'static str, key: &'static str) -> PopupMenuItem {
+    let text = t(key);
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .debug_selector(move || id.into())
+            .w(rems(HINT_WIDTH))
+            .py_1()
+            .whitespace_normal()
+            .child(text.clone())
+    })
+    .disabled(true)
+}
+
 /// Ajoute au menu des vérifications l'explication du mode choisi, puis la relecture de sécurité :
 /// une case, et sa phrase.
 fn with_security(
@@ -247,7 +264,7 @@ fn with_security(
                 let view = view.clone();
                 entries(menu)
                     .separator()
-                    .item(PopupMenuItem::label(t(verify_hint(verify))))
+                    .item(explanation("explication-verification", verify_hint(verify)))
                     .separator()
                     .item(
                         PopupMenuItem::new(t("orchestrator.config.security"))
@@ -258,7 +275,10 @@ fn with_security(
                                 });
                             }),
                     )
-                    .item(PopupMenuItem::label(t("orchestrator.config.securityHint")))
+                    .item(explanation(
+                        "explication-securite",
+                        "orchestrator.config.securityHint",
+                    ))
             }))
         }
         other => other,
@@ -365,11 +385,12 @@ impl GraphView {
         .into_iter()
         .map(|(mode, key)| (t(key), config.verify == mode, mode))
         .collect();
+        // La barre montre un libellé court ; le long reste dans le menu.
         let verify_value = {
-            let mode = verifies
-                .iter()
-                .find(|(_, checked, _)| *checked)
-                .map_or_else(SharedString::default, |(label, _, _)| label.clone());
+            let mode = t(match config.verify {
+                VerifyMode::Final => "orchestrator.config.verifyFinalShort",
+                VerifyMode::Each => "orchestrator.config.verifyEachShort",
+            });
             if config.security_review {
                 t_with(
                     "orchestrator.config.verifyWithSecurity",

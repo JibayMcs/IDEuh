@@ -127,6 +127,8 @@
     "verify": "Checks",
     "verifyFinal": "Once, at the end (recommended)",
     "verifyEach": "After each node",
+    "verifyFinalShort": "At the end",
+    "verifyEachShort": "Each node",
     "verifyFinalHint": "Each agent checks what it touches during its turn; the full suite runs once, in a final check node. Faster and cheaper.",
     "verifyEachHint": "IDEuh checks each node then the integrated state: an error shows up at once, but the suite runs far more often (slower, costlier).",
     "verifyWithSecurity": "{verify} + security",
