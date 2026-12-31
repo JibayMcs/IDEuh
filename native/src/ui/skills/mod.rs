@@ -350,7 +350,12 @@ impl SkillsPage {
     fn show_text(&mut self, text: SkillText, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
         let path = file_of(&open.entry);
+        // Un rechargement garde la position de lecture ; l'éditeur, lui, la remet au début.
+        let scroll = open.text.state.read(cx).scroll_offset();
         open.text.set_text(&path, text.content.clone(), window, cx);
+        open.text
+            .state
+            .update(cx, |state, cx| state.set_scroll_offset(scroll, cx));
         open.clean = open.text.state.read(cx).value();
         open.base = text;
         open.disk = None;
@@ -665,6 +670,44 @@ impl SkillsPage {
             other => open.disk = other,
         }
         cx.notify();
+    }
+
+    /// Nouvelle version livrée : garde le texte de l'utilisateur, et retire le repère jusqu'à la
+    /// suivante.
+    pub(crate) fn keep_shipped_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some((core, root)), Some(open)) = (self.project(cx), &self.open) else {
+            return;
+        };
+        if self.saving {
+            return;
+        }
+        let id = open.entry.id.clone();
+        self.saving = true;
+        self.ticket += 1;
+        cx.notify();
+        let asked = id.clone();
+        let keeping = executor::spawn(async move { skills::keep_mine(&core, &root, asked).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let kept = match keeping.await {
+                Ok(kept) => kept.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                match kept {
+                    Ok(()) => {
+                        if let Some(open) = this.open.as_mut().filter(|o| o.entry.id == id) {
+                            open.shipped = None;
+                        }
+                    }
+                    Err(e) => window.push_notification(Notification::error(e), cx),
+                }
+                this.again = false;
+                this.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Skill d'IDEuh : revient à la version livrée, après confirmation.
