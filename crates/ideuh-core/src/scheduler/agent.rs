@@ -343,7 +343,9 @@ pub(super) fn run_agent(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()
         if !std::mem::take(&mut in_queue) {
             // Relecture.
             if matches!(review, ReviewMode::Advisory | ReviewMode::Blocking) {
-                ctx.set(&node.id, NodeState::Reviewing, None)?;
+                // La relecture est un tour d'agent : elle reprend sa place, que les vérifications
+                // venaient de rendre (`holds_slot` ne la compte pas en `Verifying`).
+                ctx.take_slot(&node.id, NodeState::Reviewing, None)?;
                 crate::gates::live_phase(Some(&live), "review");
                 let opts = crate::reviewer::ReviewOptions {
                     auto: true,
@@ -445,7 +447,7 @@ fn repair(ctx: &Ctx, node: &str, task_id: &str, message: &str) -> Result<String>
             params![row.attempts, ctx.graph, node],
         )
         .map_err(sql)?;
-    ctx.take_slot(node, NodeState::Repairing, message)?;
+    ctx.take_slot(node, NodeState::Repairing, Some(message))?;
     agent_turn(ctx, node, task_id, message, TurnKind::Repair)
 }
 

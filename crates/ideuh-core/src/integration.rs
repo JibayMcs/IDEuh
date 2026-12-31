@@ -556,16 +556,29 @@ fn process_item(
     // Arbre vérifié noté pour la fusion du run. Sans incidence sur la tâche : au pire, la fusion
     // demandera une vérification.
     let merged = verified::Snapshot::take(run.id, &run_wt);
-    let note_verified = |results: &[GateResult]| {
-        if let Err(e) = merged.and_then(|m| m.prove(db, &config.gates, results)) {
-            eprintln!("[ideuh] {} : arbre vérifié non noté : {e}", run.branch);
+    // Vrai si l'arbre du run est noté comme vérifié. Sinon (gate qui modifie un fichier suivi, par
+    // exemple), les résultats ne valent pas pour l'arbre fusionné : ils ne sont pas gardés, pour que
+    // le repli de la fusion ne les prenne pas.
+    let note_verified = |results: &[GateResult]| -> bool {
+        match merged.and_then(|m| m.prove(db, &config.gates, results)) {
+            Ok(None) => true,
+            Ok(Some(why)) => {
+                eprintln!("[ideuh] {} : arbre vérifié non noté : {why}", run.branch);
+                false
+            }
+            Err(e) => {
+                eprintln!("[ideuh] {} : arbre vérifié non noté : {e}", run.branch);
+                false
+            }
         }
     };
     if let Some(results) = verified.and_then(|v| reused_results(v, &config.gates, task_wt, &run_wt)) {
-        note_verified(&results);
+        let kept = note_verified(&results)
+            .then(|| serde_json::to_string(&results))
+            .transpose()?;
         db.execute(
             "UPDATE run_items SET results = ?1 WHERE run_id = ?2 AND task_id = ?3",
-            params![serde_json::to_string(&results)?, run.id, task_id],
+            params![kept, run.id, task_id],
         )
         .map_err(sql)?;
         return integrated(root, db, run.id, task_id, &run_wt);
@@ -617,19 +630,25 @@ fn process_item(
             return Err(e);
         }
     };
-    let json = serde_json::to_string(&results)?;
-    db.execute(
-        "UPDATE run_items SET results = ?1 WHERE run_id = ?2 AND task_id = ?3",
-        params![json, run.id, task_id],
-    )
-    .map_err(sql)?;
     if !results.iter().all(|r| r.passed) {
+        db.execute(
+            "UPDATE run_items SET results = ?1 WHERE run_id = ?2 AND task_id = ?3",
+            params![serde_json::to_string(&results)?, run.id, task_id],
+        )
+        .map_err(sql)?;
         let _ = git(&run_wt, &["reset", "--hard", &before], LOCAL_TIMEOUT);
         let msg = format!("gates en échec après fusion : {}", gates::failed_summary(&results));
         set_item(db, run.id, task_id, ItemStatus::Failed, Some(&msg))?;
         return Ok(());
     }
-    note_verified(&results);
+    let kept = note_verified(&results)
+        .then(|| serde_json::to_string(&results))
+        .transpose()?;
+    db.execute(
+        "UPDATE run_items SET results = ?1 WHERE run_id = ?2 AND task_id = ?3",
+        params![kept, run.id, task_id],
+    )
+    .map_err(sql)?;
     integrated(root, db, run.id, task_id, &run_wt)
 }
 
@@ -2030,6 +2049,32 @@ mod tests {
         db.execute("UPDATE run_items SET results = NULL", []).unwrap();
         assert!(merge_blocker(&root, "").unwrap().is_some());
         drop(db);
+        crate::test_util::remove_dir(root);
+    }
+
+    /// Gate qui modifie un fichier suivi du run : l'arbre testé n'est pas celui fusionné. Ses
+    /// résultats, même réussis, ne valent pas la preuve : la fusion reste refusée, comme en mode
+    /// `final`.
+    #[test]
+    fn a_gate_editing_a_tracked_file_does_not_prove_the_run() {
+        let root = repo();
+        std::fs::create_dir_all(root.join(".ideuh")).unwrap();
+        std::fs::write(
+            root.join(".ideuh/gates.toml"),
+            "[[gate]]\nname = \"genere\"\ncommand = \"echo gen >> a.txt\"\n",
+        )
+        .unwrap();
+        git(&root, &["add", ".ideuh/gates.toml"], LOCAL_TIMEOUT).unwrap();
+        git(&root, &["commit", "-qm", "gates"], LOCAL_TIMEOUT).unwrap();
+        let mut settings = Settings::default();
+        settings.tasks.review = ReviewMode::Off;
+        let t = task(&root, "Modifier b", "b.txt", "x\n");
+        enqueue(&root, &t.id).unwrap();
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        assert_eq!(status(&root, &t.id), ItemStatus::Integrated);
+        let blocker = merge_blocker(&root, "").unwrap();
+        assert!(blocker.as_deref().is_some_and(|b| b.contains("genere")), "{blocker:?}");
+        assert!(merge_run(&root, "", true, false).is_err());
         crate::test_util::remove_dir(root);
     }
 

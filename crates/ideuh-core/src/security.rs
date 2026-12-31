@@ -19,6 +19,15 @@ const CLONE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Lecture seule : tout autre outil est refusé (`dontAsk`).
 const ALLOWED_TOOLS: &str = "Read,Grep,Glob,Bash(git diff:*),Bash(git status:*),Bash(git log:*),Bash(git show:*),Task";
 
+/// Bac à sable de Claude Code, imposé par IDEuh à cette commande (les réglages de l'utilisateur
+/// ne sont pas lus) : son Bash passe par bubblewrap, qui n'écrit que dans le dossier courant, le
+/// clone jetable. Ainsi `git diff --output=<chemin>` ne peut écrire ailleurs, quelle que soit la
+/// forme donnée à l'option, et une commande hors bac à sable n'est pas permise.
+const SANDBOX: &str = r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false}}"#;
+
+/// Début du nom des clones : `ideuh-security-<pid d'IDEuh>-<identifiant>`.
+const CLONE_PREFIX: &str = "ideuh-security-";
+
 /// Titre du point qui porte un rapport illisible (jamais filtré par les points écartés).
 pub(crate) const UNREADABLE: &str = "Rapport de sécurité illisible";
 
@@ -46,9 +55,10 @@ impl Drop for RunClone {
 
 /// Clone la branche `branch` du dépôt `source`, avec `origin/HEAD` sur `base`.
 pub(crate) fn clone_run(source: &Path, branch: &str, base: &str) -> Result<RunClone> {
-    // Créé avant le clone : un clone interrompu est supprimé aussi.
+    // Créé avant le clone : un clone interrompu est supprimé aussi. Le processus d'IDEuh dans le nom
+    // dit à qui il appartient, si IDEuh s'arrête avant de le supprimer (voir `sweep_orphans`).
     let clone = RunClone {
-        dir: std::env::temp_dir().join(format!("ideuh-security-{}", uuid::Uuid::new_v4())),
+        dir: std::env::temp_dir().join(format!("{CLONE_PREFIX}{}-{}", std::process::id(), uuid::Uuid::new_v4())),
     };
     let from = source.to_string_lossy();
     let to = clone.dir.to_string_lossy();
@@ -72,6 +82,39 @@ pub(crate) fn clone_run(source: &Path, branch: &str, base: &str) -> Result<RunCl
     Ok(clone)
 }
 
+/// Au démarrage : retire les clones des instances d'IDEuh disparues (fermées pendant une relecture,
+/// ou plantées avant leur suppression). Ceux d'une instance encore en cours restent.
+pub fn sweep_orphans() {
+    sweep_in(&std::env::temp_dir(), std::process::id(), crate::platform::alive);
+}
+
+/// [`sweep_orphans`] dans `dir`, pour IDEuh de pid `own` ; `alive` dit si un pid vit encore.
+fn sweep_in(dir: &Path, own: u32, alive: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let pid = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_prefix(CLONE_PREFIX))
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok());
+        let Some(pid) = pid else { continue };
+        if pid == own || alive(pid) || !entry.path().is_dir() {
+            continue;
+        }
+        match std::fs::remove_dir_all(entry.path()) {
+            Ok(()) => eprintln!(
+                "[ideuh] clone de relecture orphelin supprimé ({})",
+                entry.path().display()
+            ),
+            Err(e) => eprintln!(
+                "[ideuh] clone de relecture orphelin non supprimé ({}) : {e}",
+                entry.path().display()
+            ),
+        }
+    }
+}
+
 /// Un lancement de `/security-review`.
 pub(crate) struct Call<'a> {
     pub binary: &'a str,
@@ -82,24 +125,40 @@ pub(crate) struct Call<'a> {
     pub cancel: &'a Cancel,
 }
 
-/// Lance la commande dans `cwd`, entrée standard fermée ; rend la réponse JSON brute.
-pub(crate) fn run(call: &Call, cwd: &Path) -> Result<String> {
-    let mut cmd = crate::claude_cli::claude_command(call.binary, cwd);
-    cmd.args(["-p", "/security-review", "--output-format", "json"]);
-    cmd.args(["--permission-mode", "dontAsk", "--allowedTools", ALLOWED_TOOLS]);
-    cmd.args([
+/// Arguments de la commande : lecture seule, bac à sable imposé ([`SANDBOX`]).
+fn arguments(call: &Call) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "/security-review",
+        "--output-format",
+        "json",
+        "--permission-mode",
+        "dontAsk",
+        "--allowedTools",
+        ALLOWED_TOOLS,
         "--no-session-persistence",
         "--strict-mcp-config",
         "--setting-sources",
         "",
-    ]);
+        "--settings",
+        SANDBOX,
+    ]
+    .map(String::from)
+    .to_vec();
     if !call.model.trim().is_empty() {
-        cmd.args(["--model", call.model.trim()]);
+        args.extend(["--model".into(), call.model.trim().into()]);
     }
     if !call.effort.trim().is_empty() {
-        cmd.args(["--effort", call.effort.trim()]);
+        args.extend(["--effort".into(), call.effort.trim().into()]);
     }
-    cmd.args(["--append-system-prompt", call.system]);
+    args.extend(["--append-system-prompt".into(), call.system.into()]);
+    args
+}
+
+/// Lance la commande dans `cwd`, entrée standard fermée ; rend la réponse JSON brute.
+pub(crate) fn run(call: &Call, cwd: &Path) -> Result<String> {
+    let mut cmd = crate::claude_cli::claude_command(call.binary, cwd);
+    cmd.args(arguments(call));
     Run::new("relecture de sécurité", TIMEOUT)
         .cancel(call.cancel)
         .exec(cmd)
@@ -277,8 +336,11 @@ pub(crate) fn review(report: &str) -> Review {
             finding(n + 1, rest, &lines[at + 1..end])
         })
         .collect();
+    // Un en-tête qui ne se lit pas (« Vulnerability 2: ») laisse sa section dans la précédente : une
+    // sévérité de plus que de points lus, et le rapport n'est pas celui qu'on croit.
+    let severities = lines.iter().filter(|l| field(l, "Severity").is_some()).count();
     match findings {
-        Some(findings) if !findings.is_empty() => {
+        Some(findings) if !findings.is_empty() && severities == findings.len() => {
             let mut review = Review {
                 verdict: "approve".into(),
                 summary: format!("{} faille(s) signalée(s) par /security-review.", findings.len()),
@@ -361,6 +423,50 @@ mod tests {
             assert_eq!(r.findings[0].title, UNREADABLE);
             assert_eq!(r.findings[0].detail, text.trim());
         }
+    }
+
+    #[test]
+    fn a_heading_that_does_not_read_makes_the_report_unreadable() {
+        // « Vulnerability 2 » ne s'ouvre pas : sa sévérité resterait dans la section précédente.
+        let r =
+            review("# Vuln 1: XSS: `a.py:1`\n* Severity: Low\n\n# Vulnerability 2: SQLi: `b.py:2`\n* Severity: High\n");
+        assert!(!r.approved());
+        assert_eq!(r.findings.len(), 1);
+        assert_eq!(r.findings[0].title, UNREADABLE);
+    }
+
+    #[test]
+    fn the_review_command_runs_in_a_sandbox() {
+        let cancel = Cancel::new();
+        let call = Call {
+            binary: "claude",
+            model: "",
+            effort: "",
+            system: "consigne",
+            cancel: &cancel,
+        };
+        let args = arguments(&call);
+        let at = args.iter().position(|a| a == "--settings").expect("--settings absent");
+        let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(settings["sandbox"]["enabled"], true);
+        assert_eq!(settings["sandbox"]["failIfUnavailable"], true);
+        assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
+    }
+
+    #[test]
+    fn only_clones_of_gone_instances_are_swept() {
+        let dir = std::env::temp_dir().join(format!("ideuh-sweep-{}", uuid::Uuid::new_v4()));
+        let clone = |pid: u32| dir.join(format!("{CLONE_PREFIX}{pid}-{}", uuid::Uuid::new_v4()));
+        let (gone, running, own) = (clone(111), clone(222), clone(333));
+        let other = dir.join("autre-dossier");
+        for d in [&gone, &running, &own, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        sweep_in(&dir, 333, |pid| pid == 222);
+        assert!(!gone.exists(), "clone d'une instance disparue gardé");
+        assert!(running.exists(), "clone d'une instance en cours supprimé");
+        assert!(own.exists() && other.exists());
+        crate::test_util::remove_dir(dir);
     }
 
     #[test]

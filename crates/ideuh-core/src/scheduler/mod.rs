@@ -465,8 +465,8 @@ impl Ctx {
     }
 
     /// Reprend une place d'agent avant de relancer celui de `node`, et le passe à `state` : un
-    /// nœud qui attendait ses gates ou la file d'intégration l'avait rendue.
-    fn take_slot(&self, node: &str, state: NodeState, message: &str) -> Result<()> {
+    /// nœud qui attendait ses gates, sa relecture ou la file d'intégration l'avait rendue.
+    fn take_slot(&self, node: &str, state: NodeState, message: Option<&str>) -> Result<()> {
         loop {
             self.wait_running()?;
             let taken = with_plan(&self.root, self.graph, || -> Result<bool> {
@@ -489,7 +489,7 @@ impl Ctx {
                     return Ok(false);
                 }
                 self.runner.resuming.lock().unwrap().remove(node);
-                self.set(node, state, Some(message))?;
+                self.set(node, state, message)?;
                 Ok(true)
             })?;
             if taken {
@@ -595,6 +595,19 @@ impl Ctx {
         self.db()?
             .execute(
                 "UPDATE graph_nodes SET output = NULL WHERE graph_id = ?1 AND node_id = ?2",
+                params![self.graph, node],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Points de la relecture précédente effacés au départ d'une nouvelle relecture : un échec
+    /// ensuite ne peut pas valider des points qui ne concernent plus le code (les écartés restent
+    /// dans le graphe).
+    fn clear_review(&self, node: &str) -> Result<()> {
+        self.db()?
+            .execute(
+                "UPDATE graph_nodes SET review = NULL WHERE graph_id = ?1 AND node_id = ?2",
                 params![self.graph, node],
             )
             .map_err(sql)?;
@@ -1554,6 +1567,23 @@ pub fn shutdown() {
         for pid in runner.pids.lock().unwrap().values() {
             crate::platform::stop_agent(*pid);
         }
+        cancel_reviews(root, *id);
+    }
+}
+
+/// Relectures de sécurité en cours dans le graphe : annulées, leur `claude` tuée. Non inscrites
+/// parmi les pids du nœud, elles ne le seraient pas sans cela.
+fn cancel_reviews(root: &Path, id: i64) {
+    let Ok(db) = open_db(root) else { return };
+    let Ok(mut stmt) = db.prepare("SELECT node_id FROM graph_nodes WHERE graph_id = ?1 AND state = 'reviewing'") else {
+        return;
+    };
+    let nodes: Vec<String> = stmt
+        .query_map([id], |r| r.get(0))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+    for node in nodes {
+        crate::tasks::verify::task_verify_cancel(crate::tasks::verify::node_gate_key(root, id, &node));
     }
 }
 
@@ -2579,6 +2609,12 @@ mod tests {
     #[cfg(unix)]
     const BREAKS: &str = "case \"$0\" in *'en échec : '*) echo x > repare;; *) echo x > casse;; esac;";
 
+    /// Relecteur qui note chacun de ses appels dans `reviews`, attend le fichier `release`, puis
+    /// approuve (`OUT` est le dossier de sortie du test).
+    #[cfg(unix)]
+    const REVIEW_WAITS: &str = "echo relecture >> 'OUT/reviews'; while [ ! -e 'OUT/release' ]; do sleep 0.1; done; \
+        echo '{\"verdict\":\"approve\",\"summary\":\"ok\",\"findings\":[]}'";
+
     #[cfg(unix)]
     impl Fake {
         fn start(
@@ -2599,6 +2635,34 @@ mod tests {
             nodes: &[&str],
             gates: &[(&str, &str)],
             work: &str,
+        ) -> (
+            Self,
+            crate::gates::SlotGuard<'static>,
+            std::sync::MutexGuard<'static, ()>,
+        ) {
+            Self::harness(verify, nodes, gates, work, None)
+        }
+
+        /// Relecture activée (`REVIEW_WAITS`), gates du projet `projet` seul.
+        fn reviewed(
+            verify: VerifyMode,
+            nodes: &[&str],
+        ) -> (
+            Self,
+            crate::gates::SlotGuard<'static>,
+            std::sync::MutexGuard<'static, ()>,
+        ) {
+            Self::harness(verify, nodes, &[("projet", "true")], "", Some(REVIEW_WAITS))
+        }
+
+        /// [`Fake::with`], et `review` : script du relecteur déclaré (`OUT` : dossier de sortie) ;
+        /// sans lui, la relecture est désactivée.
+        fn harness(
+            verify: VerifyMode,
+            nodes: &[&str],
+            gates: &[(&str, &str)],
+            work: &str,
+            review: Option<&str>,
         ) -> (
             Self,
             crate::gates::SlotGuard<'static>,
@@ -2635,17 +2699,27 @@ mod tests {
                 out.display()
             );
             let mut settings = Settings::default();
-            settings.tasks.review = crate::settings::ReviewMode::Off;
+            settings.tasks.review = if review.is_some() {
+                crate::settings::ReviewMode::Advisory
+            } else {
+                crate::settings::ReviewMode::Off
+            };
             settings.tasks.serial_tests = true;
             settings.tasks.memory_max = String::new();
             settings.assistants.escalation = false;
             settings.assistants.correction_rungs = vec![0, 1];
+            if review.is_some() {
+                settings.assistants.review = AssistantId::stored("essai-verif").unwrap();
+            }
             settings.assistants.custom = vec![crate::assistants::Declaration {
                 id: "essai-verif".into(),
                 name: "Essai".into(),
                 binary: "/bin/sh".into(),
                 stream: "text".into(),
                 command: vec!["-c".into(), script, "{prompt}".into()],
+                oneshot_command: review
+                    .map(|s| vec!["-c".into(), s.replace("OUT", &out.display().to_string())])
+                    .unwrap_or_default(),
                 ..Default::default()
             }];
             let (core, _) = core_in(&root);
@@ -2893,6 +2967,32 @@ mod tests {
         drop(held);
         fake.wait_all(NodeState::Merged);
         assert!(fake.read("gates").contains("check-b"));
+        fake.end();
+    }
+
+    /// Relecture activée, parallélisme 1 : le nœud relu garde sa place pendant la relecture. Le
+    /// second nœud ne part pas, et ne relit pas à côté ; tous deux finissent une fois la relecture
+    /// rendue.
+    #[cfg(unix)]
+    #[test]
+    fn a_node_being_reviewed_keeps_its_place() {
+        let (fake, held, _registry) = Fake::reviewed(VerifyMode::Each, &["a", "b"]);
+        // Les deux nœuds vérifient, sans tenir de place : le second est parti pendant les gates du
+        // premier. Quand elles réussissent, le premier relit ; le second, prêt, attend sa place.
+        fake.wait_all(NodeState::Verifying);
+        drop(held);
+        assert!(
+            wait_until(|| fake.read("reviews").lines().count() == 1),
+            "{:?}",
+            fake.states()
+        );
+        // Laisse le second nœud le temps de relire s'il le peut.
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(fake.read("reviews").lines().count(), 1, "deux relectures à la fois");
+        assert_eq!(fake.node("b").state, NodeState::Verifying);
+        std::fs::write(fake.out.join("release"), "").unwrap();
+        fake.wait_all(NodeState::Merged);
+        assert_eq!(fake.read("reviews").lines().count(), 2);
         fake.end();
     }
 
@@ -3532,6 +3632,105 @@ mod tests {
             }
             crate::test_util::remove_dir(base);
         }
+    }
+
+    /// Relecture (de sécurité, ou de tout le travail) : des points, puis un échec de la relecture
+    /// suivante, puis un point écarté. L'échec n'hérite pas des anciens points : il ne se valide
+    /// pas, le nœud reste arrêté sans point à écarter.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_review_keeps_no_old_points() {
+        use std::os::unix::fs::PermissionsExt;
+        let security = r##"{"type":"result","subtype":"success","is_error":false,"num_turns":4,"result":"# Vuln 1: XSS: `gen.txt:1`\n\n* Severity: High\n* Description: x"}"##;
+        let review = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":4,"result":"{\"verdict\":\"changes\",\"summary\":\"s\",\"findings\":[{\"severity\":\"blocker\",\"file\":\"gen.txt\",\"line\":1,\"title\":\"XSS\",\"detail\":\"x\"}]}"}"#;
+        let failure =
+            r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"fatal: bad revision"}"#;
+        for (kind, points) in [(NodeKind::Security, security), (NodeKind::Review, review)] {
+            let nodes = [
+                small_node("gen", NodeKind::Shell, Some("echo produit > gen.txt"), &[]),
+                small_node("rel", kind, None, &["gen"]),
+            ];
+            let (root, id, core, _) = project_with_core("relecture-echec", &nodes);
+            let base = root.parent().unwrap();
+            std::fs::write(base.join("reponse"), points).unwrap();
+            std::fs::write(base.join("reponse-echec"), failure).unwrap();
+            // Faux `claude` : des points, puis un échec une fois le fichier `echec` posé.
+            let claude = base.join("claude");
+            std::fs::write(
+                &claude,
+                format!(
+                    "#!/bin/sh\nif [ -e '{}' ]; then cat '{}'; else cat '{}'; fi\n",
+                    base.join("echec").display(),
+                    base.join("reponse-echec").display(),
+                    base.join("reponse").display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut settings = Settings::default();
+            settings.claude.binary = claude.slash();
+
+            start(&core, &root, id, &settings).unwrap();
+            assert!(
+                wait_until(|| matches!(node_row(&root, id, "rel").0.as_str(), "merged" | "blocked" | "failed")),
+                "{:?}",
+                node_row(&root, id, "rel")
+            );
+            let first = node_of(&load_graph(&open_db(&root).unwrap(), id).unwrap(), "rel").unwrap();
+            assert_eq!(first.review.map(|r| r.findings.len()), Some(1), "{:?}", kind);
+
+            std::fs::write(base.join("echec"), "").unwrap();
+            set_state(&open_db(&root).unwrap(), id, "rel", NodeState::Ready, None).unwrap();
+            start(&core, &root, id, &settings).unwrap();
+            assert!(
+                wait_until(|| matches!(node_row(&root, id, "rel").0.as_str(), "merged" | "blocked" | "failed")),
+                "{:?}",
+                node_row(&root, id, "rel")
+            );
+            let (state, message) = node_row(&root, id, "rel");
+            assert_ne!(state, "merged", "{message:?}");
+            let node = node_of(&load_graph(&open_db(&root).unwrap(), id).unwrap(), "rel").unwrap();
+            assert!(node.review.is_none(), "anciens points gardés : {:?}", node.review);
+
+            // Un point écarté : il n'y en a plus, le nœud ne se valide pas sur les anciens.
+            let request = crate::scheduler::interact::FixRequest {
+                dismiss: vec![(0, "hors sujet".into())],
+                ..Default::default()
+            };
+            let _ = crate::scheduler::interact::fix(&root, id, "rel", &request, &[]);
+            assert_ne!(node_row(&root, id, "rel").0, "merged", "{kind:?}");
+            crate::test_util::remove_dir(base);
+        }
+    }
+
+    /// Fermeture d'IDEuh pendant une relecture de sécurité : sa commande, lancée sous la clé du
+    /// nœud, est tuée. Sans cela elle continuerait seule.
+    #[cfg(unix)]
+    #[test]
+    fn closing_cancels_a_running_review() {
+        let nodes = [small_node("rel", NodeKind::Security, None, &[])];
+        let (root, id, _core, _) = project_with_core("fermeture-relecture", &nodes);
+        set_state(&open_db(&root).unwrap(), id, "rel", NodeState::Reviewing, None).unwrap();
+        let registration = crate::tasks::verify::Registration::with(
+            &crate::tasks::verify::node_gate_key(&root, id, "rel"),
+            crate::process::Cancel::new(),
+        );
+        let cancel = registration.cancel.clone();
+        let started = Instant::now();
+        let worker = std::thread::spawn(move || {
+            let mut cmd = std::process::Command::new("sleep");
+            cmd.arg("60");
+            crate::process::Run::new("relecture de test", Duration::from_secs(120))
+                .cancel(&cancel)
+                .exec(cmd)
+                .is_err()
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        cancel_reviews(&root, id);
+        assert!(worker.join().unwrap(), "la commande a continué");
+        assert!(started.elapsed() < Duration::from_secs(30));
+        drop(registration);
+        crate::test_util::remove_dir(root.parent().unwrap());
     }
 
     /// Un petit graphe, lancé comme le fait l'interface, va jusqu'au bout avec un contexte sans

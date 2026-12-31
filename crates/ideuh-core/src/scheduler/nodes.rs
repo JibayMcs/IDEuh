@@ -237,6 +237,7 @@ fn run_review(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     ctx.set(&node.id, NodeState::Reviewing, None)?;
     ctx.clear_output(&node.id)?;
+    ctx.clear_review(&node.id)?;
     crate::integration::open_or_create(&ctx.root, &node.repo)?;
     let run = crate::integration::run_info(&ctx.root, &node.repo)?.ok_or_else(|| Error::msg("aucun run ouvert"))?;
     let (diff, truncated) = crate::reviewer::task_diff(Path::new(&run.worktree), &run.base_sha)?;
@@ -339,6 +340,7 @@ fn run_security(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     let cancel = registration.cancel.clone();
     ctx.set(&node.id, NodeState::Reviewing, None)?;
     ctx.clear_output(&node.id)?;
+    ctx.clear_review(&node.id)?;
     let engine = node.executor_in(&graph.config);
     if engine != crate::assistants::AssistantId::CLAUDE {
         let message = format!(
