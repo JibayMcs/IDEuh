@@ -6,6 +6,7 @@ use super::*;
 use crate::gates::Gate;
 use crate::orchestrator::VerifyMode;
 use crate::reviewer::{Finding, Review, Severity};
+use crate::tasks::NO_TRACKING_RULE;
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -367,7 +368,7 @@ fn run_security(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
         ctx.set_output(&node.id, "Rien à relire : aucun changement intégré pour l'instant.")?;
         return ctx.set(&node.id, NodeState::Merged, None);
     }
-    let mut system = crate::security::FORMAT.to_string();
+    let mut system = format!("{}\n\n{NO_TRACKING_RULE}", crate::security::FORMAT);
     if !node.goal.trim().is_empty() {
         system += &format!("\n\nLook first at: {}", node.goal.trim());
     }
@@ -608,6 +609,8 @@ tâches « {} ». D'autres agents feront le travail ensuite : ton rapport leur s
 Réponds par un rapport Markdown concis et factuel : fichiers et fonctions concernés (chemins \
 relatifs), comportements actuels, contraintes, pièges, et ce qu'il faudra modifier. Pas de code \
 complet, pas de spéculation.
+
+{NO_TRACKING_RULE}
 
 ## Question
 {question}
