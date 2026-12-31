@@ -335,7 +335,15 @@
     "fold": "Fold the card",
     "unfold": "Unfold the card (goal, activity)",
     "resize": "Resize",
-    "attempts": "Attempts"
+    "attempts": "Attempts",
+    "shutdown": {
+      "when": "Turns off {when}",
+      "at": "on {at}",
+      "notBefore": "not before {at}",
+      "afterMerge": "after the merge",
+      "afterLinks": "after its links",
+      "and": " and "
+    }
   },
   "panel": {
     "compact": "Fold the panel",

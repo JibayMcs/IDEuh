@@ -1024,11 +1024,12 @@ impl Scene<'_> {
                 dash: None,
             });
         }
-        if self.board.editing() && !end {
+        if self.board.editing() {
             // L'entrée est plus petite : la sortie reste le geste principal.
             let entry = (self.board.entry_at(card), HANDLE_R - 1.5);
-            let entry = self.board.node_editable(&card.id).then_some(entry);
-            let exit = Some((self.board.handle_at(card), HANDLE_R));
+            let entry = (!end && self.board.node_editable(&card.id)).then_some(entry);
+            let exit = (self.board.handle_at(card), HANDLE_R);
+            let exit = self.board.has_exit(&card.id).then_some(exit);
             for ((x, y), side) in entry.into_iter().chain(exit) {
                 out.push(Item::Rect {
                     area: Area::new(x, y, 0., 0.).grown(side),

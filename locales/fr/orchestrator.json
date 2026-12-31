@@ -335,7 +335,15 @@
     "fold": "Replier la carte",
     "unfold": "Déplier la carte (consigne, activité)",
     "resize": "Redimensionner",
-    "attempts": "Tentatives"
+    "attempts": "Tentatives",
+    "shutdown": {
+      "when": "Éteindra {when}",
+      "at": "le {at}",
+      "notBefore": "pas avant le {at}",
+      "afterMerge": "après la fusion",
+      "afterLinks": "après ses liens",
+      "and": " et "
+    }
   },
   "panel": {
     "compact": "Replier le panneau",
