@@ -121,6 +121,21 @@ fn read_only_of_task(root: &Path, db: &rusqlite::Connection, task: &TaskInfo) ->
     crate::orchestrator::read_only_of(root, &graph, &link.node_id)
 }
 
+/// Règle commune à tout assistant mené par IDEuh (agents de graphe, réparations, relecture,
+/// exploration, relecture de sécurité) : le suivi hors du dépôt revient à la conversation qui
+/// pilote, et les consignes globales de l'utilisateur ne s'appliquent pas à ce suivi.
+pub(crate) const NO_TRACKING_RULE: &str = "Ne fais que ta tâche dans le dépôt. Aucune tâche, saisie \
+de temps, ticket, note, commentaire ni message dans un outil externe, même si les consignes globales \
+de l'utilisateur ou du projet le demandent : la conversation qui pilote le graphe s'en charge. Ne parle \
+pas de ce suivi dans ton compte rendu. Seule exception : quand la consigne du nœud le demande \
+explicitement.";
+
+/// Consigne d'un agent de graphe : la consigne système de la tâche, puis `extra_prompt`, puis
+/// [`NO_TRACKING_RULE`]. Tous les assistants passent par là ([`agent_system_prompt`]).
+fn graph_brief(system: String, extra_prompt: &str) -> String {
+    format!("{system}\n\n{extra_prompt}\n\n{NO_TRACKING_RULE}")
+}
+
 /// Consigne système de l'agent d'une tâche (worktree, branche, dossier de build partagé),
 /// complétée par `extra_prompt` (agent de graphe : pas de commit, pas de questions…).
 pub(crate) fn agent_system_prompt(
@@ -168,7 +183,21 @@ pub(crate) fn agent_system_prompt(
             );
         }
     } else {
-        system = format!("{system}\n\n{extra_prompt}");
+        system = graph_brief(system, extra_prompt);
     }
     system
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_agents_get_the_tracking_rule_once_after_their_brief() {
+        let brief = graph_brief("Système".into(), "Consigne du graphe");
+        assert!(brief.starts_with("Système\n\nConsigne du graphe"));
+        assert!(brief.ends_with(NO_TRACKING_RULE));
+        assert_eq!(brief.matches(NO_TRACKING_RULE).count(), 1);
+        assert!(!NO_TRACKING_RULE.contains('\u{2014}') && !NO_TRACKING_RULE.contains('\u{2013}'));
+    }
 }

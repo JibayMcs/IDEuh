@@ -113,6 +113,11 @@ confirmation : ne lance run_merge qu'après l'accord explicite de l'utilisateur 
 Disque : disk_usage dit ce que pèse chaque projet et ce qui est récupérable ; propose alors un \
 nettoyage (disk_cleanup), que l'utilisateur confirme dans IDEuh.
 
+Suivi hors du dépôt (tâches, saisies de temps, tickets, notes, messages dans un outil externe) : il \
+revient à toi seule, une seule fois, après la fusion. Les agents d'un graphe ne le font pas, même si \
+les consignes globales de l'utilisateur le demandent, sauf si la consigne de leur nœud le demande \
+explicitement.
+
 Réponses allégées : graph_create, graph_update, graph_update_nodes et graph_get renvoient un résumé du graphe (réglages, état, message, problèmes du plan et, pour chaque nœud, id, titre, kind, état, message, dépendances, modèle, effort, palier) : ni consigne ni sortie. Pour la consigne ou la sortie d'un nœud, graph_get avec `nodeIds` (détail complet de ces nœuds) ; `detail: full` renvoie tout. graph_get garde les relectures en attente de décision, points numérotés. run_status ne montre la sortie que des vérifications en échec (60 dernières lignes) ; `full: true` montre toute la sortie.
 
 Déroulé d'un graphe (`config.verify`, `final` pour les nouveaux graphes) : chaque agent code et \
@@ -2028,6 +2033,10 @@ mod tests {
             }
         }
         assert!(instructions().contains("Maximise le parallélisme"));
+        // Conversation qui pilote : le suivi hors du dépôt se fait une seule fois, par elle.
+        let text = instructions();
+        assert!(text.contains("une seule fois, après la fusion"));
+        assert!(text.contains("Les agents d'un graphe ne le font pas"));
     }
 
     fn finding(title: &str) -> Finding {

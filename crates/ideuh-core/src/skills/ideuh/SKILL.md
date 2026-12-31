@@ -56,6 +56,11 @@ ci-dessous vise à l'économiser sans dégrader le résultat.
   d'office. Avec l'escalade, elle démarre au premier palier : fixe un `model` plus fort sur ce nœud
   pour un projet sensible.
 - Nœud `shutdown` (extinction du PC) : seulement si l'utilisateur l'a demandé.
+- **Les agents ne font que leur tâche dans le dépôt.** Le suivi (tâches, saisies de temps, tickets,
+  notes, messages) revient à la conversation qui pilote, une seule fois, après la fusion. Les agents
+  lisent pourtant les consignes globales de l'utilisateur (`CLAUDE.md`), qui peuvent leur demander ce
+  suivi : écris dans chaque `goal` « Aucune tâche, saisie de temps, note ni message dans un outil
+  externe : la conversation qui pilote s'en charge. »
 - Ce qui se fait hors du dépôt (compte, déploiement, note, décision produit) est un nœud
   `human`. Une validation des changements avant la suite est un nœud `approval`.
 - Identifiants courts (`t1`, `t2`…), titres et consignes dans la langue de l'utilisateur.
@@ -132,6 +137,7 @@ Règle d'or : **ne fixe jamais un modèle cher par défaut.**
 ## 6. À ne pas faire
 
 - Lancer un graphe sans gates qui vérifient vraiment quelque chose.
+- Laisser un agent créer des tâches ou saisir du temps dans un outil de suivi.
 - Ajouter des vérifications intermédiaires, ou demander à un agent de lancer la suite complète.
 - Mettre `model` sur tous les nœuds, ou le modèle le plus cher « pour être sûr ».
 - Multiplier les petits nœuds pour des modifications de quelques lignes.
