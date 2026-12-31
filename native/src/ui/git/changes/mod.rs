@@ -11,7 +11,7 @@ mod filter;
 pub(in crate::ui) mod render;
 mod stash;
 #[cfg(test)]
-pub(super) mod tests;
+pub(in crate::ui) mod tests;
 
 use std::collections::BTreeSet;
 use std::time::Duration;

@@ -389,6 +389,15 @@ principal. `client_for(path)` donne le client prêt d'un fichier, à appeler dep
 Dans les tests, aucun serveur de la machine n'est lancé (`ui/lsp/tests.rs` en fournit un factice).
 Avec les vrais, s'ils sont installés : `cargo test --lib real_servers -- --ignored --nocapture`.
 
+### Skills
+
+`ui/skills/` est une page du centre, une par projet (commande `view.skills` : barre d'activité, palette,
+menu Affichage ; lien dans Préférences > plugin Claude). Elle liste les skills d'`ideuh_core::skills`
+et les montre avec le texte et l'aperçu de l'éditeur ; ceux des plugins sont en lecture seule. Un texte
+pas enregistré est déclaré à la fermeture protégée (`Workspace::set_draft`), et un fichier changé sur
+le disque n'est jamais écrasé sans choix. Les skills hors du projet n'étant pas surveillés, la page
+relit le disque toutes les 2 s tant qu'elle est affichée.
+
 ### Recherche et remplacement
 
 Ctrl+Maj+F (la sélection de l'éditeur, sur une ligne, devient la recherche) : texte ou expression

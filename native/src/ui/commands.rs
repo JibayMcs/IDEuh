@@ -60,6 +60,8 @@ actions!(
         MarkdownSource,
         MarkdownSplit,
         MarkdownPreview,
+        ShowSkills,
+        ShowPluginSettings,
         OpenUrl,
         CloseAllTabs,
         NewTask,

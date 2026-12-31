@@ -58,11 +58,32 @@ impl Shipped {
     }
 }
 
+/// En-tête d'un `SKILL.md`, et le texte qui le suit (la fin de celui donné).
+pub struct Header<'a> {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub body: &'a str,
+}
+
+impl Header<'_> {
+    /// Sans `name` ou `description`, Claude ne sait pas quand se servir du skill.
+    pub fn is_valid(&self) -> bool {
+        self.name.is_some() && self.description.is_some()
+    }
+}
+
+pub fn header(text: &str) -> Header<'_> {
+    let (mut meta, body) = frontmatter(text);
+    let mut take = |key| meta.remove(key).filter(|v| !v.is_empty());
+    Header {
+        name: take("name"),
+        description: take("description"),
+        body,
+    }
+}
+
 fn valid_header(text: &str) -> bool {
-    let (meta, _) = frontmatter(text);
-    ["name", "description"]
-        .iter()
-        .all(|key| meta.get(*key).is_some_and(|v| !v.is_empty()))
+    header(text).is_valid()
 }
 
 /// Empreinte d'un contenu (SHA-256).
@@ -95,7 +116,7 @@ pub enum SkillOrigin {
     Plugin { name: String },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillEntry {
     pub id: String,

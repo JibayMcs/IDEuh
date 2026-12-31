@@ -545,5 +545,82 @@
     "cost": "Coût des graphes du projet : {cost} (équivalent API, distinct des quotas)",
     "costShort": "Coût des graphes : {cost}",
     "more": "Autres informations"
+  },
+  "skills": {
+    "title": "Skills",
+    "titleDirty": "Skills (non enregistré)",
+    "searchPlaceholder": "Chercher un skill",
+    "fromSettings": "Lire et modifier les skills",
+    "newConversations": "Les changements valent pour les nouvelles conversations.",
+    "pluginDisabled": "Le plugin intégré d’IDEuh est désactivé : Claude ne reçoit pas les skills livrés avec IDEuh.",
+    "enablePlugin": "Activer dans les Préférences",
+    "group": {
+      "ideuh": "IDEuh",
+      "user": "Utilisateur",
+      "project": "Projet",
+      "plugins": "Plugins"
+    },
+    "origin": {
+      "plugin": "Plugin {name}"
+    },
+    "none": "Aucun skill",
+    "noMatch": "Aucun skill ne correspond",
+    "choose": "Choisissez un skill dans la liste.",
+    "loading": "Chargement...",
+    "mark": {
+      "modified": "Modifié",
+      "update": "Nouvelle version",
+      "readonly": "Lecture seule",
+      "error": "Fichier en erreur",
+      "duplicate": "Doublon"
+    },
+    "duplicate": "Un skill livré avec IDEuh porte le même nom : Claude verra les deux.",
+    "listFailed": "Lecture des skills impossible : {error}",
+    "readFailed": "Lecture du skill impossible : {error}",
+    "gone": "Ce skill n’existe plus.",
+    "fileError": "Fichier en erreur : {error}",
+    "readonly": {
+      "plugin": "Lecture seule : ce skill est fourni par le plugin {name}, une modification serait perdue à sa mise à jour.",
+      "project": "Lecture seule : le fichier ne peut pas être écrit (lien qui sort du projet, ou fichier illisible).",
+      "other": "Lecture seule : le fichier ne peut pas être écrit."
+    },
+    "unsaved": "Non enregistré",
+    "discard": {
+      "switch": "Le skill affiché a des modifications non enregistrées. Les abandonner pour en ouvrir un autre ?",
+      "close": "La page Skills a des modifications non enregistrées. Fermer l’onglet sans les enregistrer ?"
+    },
+    "disk": {
+      "changed": "Ce fichier a changé sur le disque depuis sa lecture.",
+      "reload": "Recharger",
+      "keep": "Garder mon texte",
+      "gone": "Ce skill a disparu du disque. Votre texte est encore là : copiez-le si vous voulez le garder.",
+      "discard": "Abandonner mon texte"
+    },
+    "resolveFirst": "Le fichier a changé sur le disque : rechargez-le ou gardez votre texte avant d’enregistrer.",
+    "stale": "Rien n’a été écrit : le skill a changé sur le disque.",
+    "saveFailed": "Enregistrement impossible : {error}",
+    "invalidHeader": {
+      "title": "En-tête incomplet",
+      "message": "Sans name et description dans l’en-tête, Claude ne sait pas quand utiliser ce skill. Enregistrer quand même ?",
+      "shipped": "Sans name et description dans l’en-tête, Claude recevra la version livrée à la place de la vôtre. Enregistrer quand même ?",
+      "ok": "Enregistrer quand même"
+    },
+    "header": {
+      "name": "Nom",
+      "description": "Description",
+      "missing": "Absent de l’en-tête"
+    },
+    "revert": {
+      "button": "Version livrée",
+      "title": "Revenir à la version livrée ?",
+      "message": "Votre version de ce skill sera supprimée, ainsi que le texte non enregistré.",
+      "ok": "Revenir"
+    },
+    "shipped": {
+      "button": "Comparer",
+      "available": "Une nouvelle version de ce skill est livrée avec IDEuh. La vôtre reste utilisée.",
+      "mine": "Votre version",
+      "theirs": "Version livrée (lecture seule)"
+    }
   }
 }

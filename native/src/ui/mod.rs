@@ -28,6 +28,7 @@ pub mod refactor;
 pub mod run;
 pub mod search;
 pub mod settings;
+pub mod skills;
 pub mod state_style;
 pub mod status;
 pub mod statusbar;

@@ -237,27 +237,11 @@ impl EditorView {
     pub(super) fn mode_switch(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.active_state()?;
         self.path().filter(|path| is_markdown(path))?;
-        let current = markdown::mode(cx);
-        let modes = [
-            (Mode::Source, "markdown-source", IconName::CodeXml, "source"),
-            (Mode::Split, "markdown-split", IconName::Columns2, "split"),
-            (Mode::Preview, "markdown-preview", IconName::Eye, "preview"),
-        ];
-        let buttons = modes.map(|(mode, id, icon, key)| {
-            let button = Button::new(id)
-                .ghost()
-                .small()
-                .icon(icon)
-                .label(t(&format!("editor.markdown.{key}Label")))
-                .selected(mode == current)
-                .tooltip(t(&format!("editor.markdown.{key}")))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_markdown_mode(mode, cx);
-                    this.focus_active(window, cx);
-                }));
-            div().debug_selector(move || id.to_string()).child(button)
-        });
-        Some(h_flex().flex_none().gap_0p5().children(buttons))
+        let choose = |this: &mut Self, mode, window: &mut Window, cx: &mut Context<Self>| {
+            this.set_markdown_mode(mode, cx);
+            this.focus_active(window, cx);
+        };
+        Some(mode_buttons(markdown::mode(cx), choose, cx))
     }
 
     /// Commandes de palette, proposées sur un fichier Markdown seulement.
@@ -378,6 +362,31 @@ impl EditorView {
             }
         }
     }
+}
+
+/// La bascule Source, Côte à côte, Aperçu : celle de l'éditeur et de la page Skills.
+pub fn mode_buttons<V: 'static>(
+    current: Mode,
+    choose: fn(&mut V, Mode, &mut Window, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> impl IntoElement + use<V> {
+    let modes = [
+        (Mode::Source, "markdown-source", IconName::CodeXml, "source"),
+        (Mode::Split, "markdown-split", IconName::Columns2, "split"),
+        (Mode::Preview, "markdown-preview", IconName::Eye, "preview"),
+    ];
+    let buttons = modes.map(|(mode, id, icon, key)| {
+        let button = Button::new(id)
+            .ghost()
+            .small()
+            .icon(icon)
+            .label(t(&format!("editor.markdown.{key}Label")))
+            .selected(mode == current)
+            .tooltip(t(&format!("editor.markdown.{key}")))
+            .on_click(cx.listener(move |this, _, window, cx| choose(this, mode, window, cx)));
+        div().debug_selector(move || id.to_string()).child(button)
+    });
+    h_flex().flex_none().gap_0p5().children(buttons)
 }
 
 /// Met une ligne (fractionnaire, à partir de 0) en haut de l'éditeur.
