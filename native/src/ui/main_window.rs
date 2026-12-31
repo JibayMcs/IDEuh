@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme, WindowExt};
 use ideuh_core::core::{CoreEvent, WorkspaceId, executor};
 use ideuh_core::graph_model::tab_status::GraphTabState;
 use ideuh_core::orchestrator::activity;
-use ideuh_core::power::{self, Countdown};
+use ideuh_core::power::{self, Countdown, Interrupted};
 use ideuh_core::sysmon::NodeUsage;
 
 use super::activity_bar::activity_bar;
@@ -49,8 +49,13 @@ fn power_off_notice(countdown: &Countdown) -> Notification {
         &[("graph", countdown.graph.as_str()), ("at", at.as_str())],
     )
     .to_string();
-    if countdown.interrupts_conversation {
-        message = format!("{message} {}", t("native.powerOff.conversation"));
+    for what in &countdown.interrupts {
+        let what = match what {
+            Interrupted::Conversation => t("native.powerOff.conversation"),
+            Interrupted::Planning => t("native.powerOff.planning"),
+            Interrupted::Verification => t("native.powerOff.verification"),
+        };
+        message = format!("{message} {what}");
     }
     Notification::warning(message)
         .title(t("native.powerOff.title"))

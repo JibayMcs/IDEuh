@@ -278,12 +278,41 @@ pub(crate) fn active_roots() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Projets dont un nœud travaille dans cette instance : un graphe qui n'attend que l'utilisateur
-/// n'en est pas.
-pub(crate) fn working_roots() -> Vec<PathBuf> {
-    let runners = RUNNERS.lock().unwrap();
-    let working = runners.iter().filter(|(_, run)| !run.active.lock().unwrap().is_empty());
-    working.map(|((root, _), _)| root.clone()).collect()
+/// Le graphe avance-t-il sans l'utilisateur dans cette instance ? Un de ses nœuds travaille, ou une
+/// pause de quota retient un nœud prêt : elle se lève seule. Un graphe en pause manuelle, ou qui
+/// n'attend que l'utilisateur, n'avance pas ; une pause de quota sans rien à lancer non plus, car
+/// [`check_quota`] ne la lèverait jamais.
+pub(crate) fn advances_alone(root: &Path, id: i64) -> bool {
+    let Some(run) = existing_runner(root, id) else {
+        return false;
+    };
+    if !run.active.lock().unwrap().is_empty() {
+        return true;
+    }
+    if !run.scheduling.load(Ordering::SeqCst) || !run.quota_paused.load(Ordering::SeqCst) {
+        return false;
+    }
+    let to_launch =
+        |n: &GraphNode| n.state == NodeState::Ready && !matches!(n.kind, NodeKind::Human | NodeKind::Shutdown);
+    // Base occupée : le graphe compte, il est relu au passage suivant.
+    open_db(root).and_then(|db| load_graph(&db, id)).map_or(true, |graph| {
+        graph.config.pause_at > 0 && graph.nodes.iter().any(to_launch)
+    })
+}
+
+/// Test : le graphe est en pause de quota, sa boucle en vie, tant que le garde vit.
+#[cfg(test)]
+pub(crate) fn test_quota_pause(root: &Path, id: i64) -> impl Drop + use<> {
+    let run = runner(root, id);
+    run.scheduling.store(true, Ordering::SeqCst);
+    run.quota_paused.store(true, Ordering::SeqCst);
+    struct Quota(PathBuf, i64);
+    impl Drop for Quota {
+        fn drop(&mut self) {
+            RUNNERS.lock().unwrap().remove(&(self.0.clone(), self.1));
+        }
+    }
+    Quota(root.to_path_buf(), id)
 }
 
 /// Test : un nœud « travaille » dans ce projet tant que le garde vit.
@@ -2276,6 +2305,10 @@ fn node_action_held(
             NodeState::Ready
         }
     };
+    if n.kind == NodeKind::Shutdown && state == NodeState::Ready {
+        // Avant l'écriture : la surveillance ne voit jamais le nœud prêt sans qu'il compte.
+        crate::power::arm_node(root, id, node);
+    }
     db.execute(
         "UPDATE graph_nodes SET state = ?1, message = ?2 WHERE graph_id = ?3 AND node_id = ?4",
         params![state, message, id, node],

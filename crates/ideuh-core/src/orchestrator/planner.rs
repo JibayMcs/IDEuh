@@ -261,6 +261,12 @@ impl Drop for Planning {
     }
 }
 
+/// Test : le Planner travaille pour ce projet tant que le garde vit.
+#[cfg(test)]
+pub(crate) fn test_planning(root: &Path) -> impl Drop + use<> {
+    Planning::start(root)
+}
+
 fn jobs() -> MutexGuard<'static, Vec<Arc<Job>>> {
     PLANNING.lock().unwrap_or_else(PoisonError::into_inner)
 }

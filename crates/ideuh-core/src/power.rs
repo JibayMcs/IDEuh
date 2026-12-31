@@ -13,11 +13,13 @@
 //! veille pendant le compte à rebours ou les attentes qui le suivent ([`Clock`]) fait ignorer une
 //! extinction à heure dite ; sans heure, le compte à rebours est annoncé de nouveau, en entier.
 //!
-//! Sans heure, elle attend aussi que le reste du travail d'IDEuh soit fini. Un graphe qui n'attend
-//! que l'utilisateur (validation, décision) ne la retient pas : c'est voulu. Avec une heure, elle a
-//! lieu à l'heure dite : les graphes en cours sont mis en pause et reprendront où ils en étaient.
-//! Une conversation qui travaille encore ne la retient pas : elle est interrompue (elle se reprend
-//! ensuite), et le compte à rebours le dit.
+//! Sans heure, elle attend aussi que le reste du travail d'IDEuh soit fini : tout ce qui retient la
+//! fermeture de l'application ([`activity::working`]), et les conversations. Un graphe qui n'attend
+//! que l'utilisateur (validation, décision, pause manuelle) ne la retient pas : c'est voulu. Un
+//! graphe en pause de quota, qui reprendra seul, la retient. Avec une heure, elle a lieu à l'heure
+//! dite : les graphes en cours sont mis en pause et reprendront où ils en étaient. Une conversation,
+//! une planification ou la vérification d'une tâche hors graphe ne la retient pas : elle est coupée,
+//! et le compte à rebours le dit ([`Interrupted`]).
 //!
 //! Chaque arrêt doit être confirmé avant l'extinction (voir [`UNCONFIRMED_WAIT`]) ; sinon la
 //! machine reste allumée et le nœud dit pourquoi. Machine restée allumée, quelle qu'en soit la
@@ -41,6 +43,7 @@ use crate::error::{Error, Result};
 use crate::handoff::Activity;
 use crate::i18n::Lang;
 use crate::integration::RunStatus;
+use crate::orchestrator::activity::{self, ProjectActivity};
 use crate::orchestrator::{Graph, GraphNode, GraphStatus, NodeKind, NodeState, load_graph};
 use crate::tasks::{open_db, sql};
 
@@ -161,8 +164,27 @@ pub struct Countdown {
     /// Titre du graphe.
     pub graph: String,
     pub delay: Duration,
-    /// Une conversation travaille encore : l'extinction l'interrompra.
-    pub interrupts_conversation: bool,
+    /// Travail encore en cours, que l'extinction coupera.
+    pub interrupts: Vec<Interrupted>,
+}
+
+/// Travail qui ne se met pas en pause : l'extinction le coupe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interrupted {
+    Conversation,
+    Planning,
+    /// Vérification d'une tâche hors graphe.
+    Verification,
+}
+
+impl Interrupted {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Conversation => "Une conversation travaille encore, elle sera interrompue.",
+            Self::Planning => "Une planification est en cours, elle sera perdue.",
+            Self::Verification => "La vérification d'une tâche est en cours, elle sera interrompue.",
+        }
+    }
 }
 
 /// Projet, graphe et nœud.
@@ -207,6 +229,12 @@ pub(crate) fn arm(root: &Path, graph: &Graph) {
     armed().extend(keys.map(|n| (root.to_path_buf(), graph.id, n.id.clone())));
 }
 
+/// Extinction relancée par l'utilisateur : elle compte, même si IDEuh a redémarré depuis son échec ou
+/// si son heure est passée.
+pub(crate) fn arm_node(root: &Path, graph: i64, node: &str) {
+    armed().insert((root.to_path_buf(), graph, node.to_string()));
+}
+
 /// Extinction à faire.
 struct Due {
     key: Key,
@@ -217,18 +245,48 @@ struct Due {
 
 /// Ce qui travaille encore dans IDEuh, `None` si rien.
 fn busy(core: &Core) -> Option<String> {
-    let mut roots = crate::scheduler::working_roots();
-    roots.retain(|root| counted(root));
-    roots.sort();
-    if let Some(root) = roots.first() {
-        let titles = crate::scheduler::running_graphs(root);
-        return Some(
-            titles
-                .first()
-                .map_or_else(|| "un graphe".into(), |title| format!("le graphe « {title} »")),
-        );
+    let mut projects = activity::working(core);
+    projects.retain(|project| counted(&project.root));
+    projects.sort_by(|a, b| a.root.cmp(&b.root));
+    if let Some(project) = projects.first() {
+        return Some(work_of(project));
     }
     conversation_working(core).then(|| "une conversation".into())
+}
+
+/// Nomme un travail d'un projet occupé.
+fn work_of(project: &ProjectActivity) -> String {
+    if let Some(graph) = project.graphs.first() {
+        format!("le graphe « {} »", graph.title)
+    } else if project.planning {
+        "une planification".into()
+    } else if project.merge {
+        "la fusion d'un run".into()
+    } else if project.integration {
+        "une intégration".into()
+    } else if let Some(task) = project.verifications.first() {
+        format!("la vérification de « {task} »")
+    } else {
+        "un projet".into()
+    }
+}
+
+/// Ce que l'extinction coupera sans pouvoir le mettre en pause.
+fn interrupted(core: &Core) -> Vec<Interrupted> {
+    let mut projects = activity::running(core);
+    projects.retain(|project| counted(&project.root));
+    let planning = projects.iter().any(|project| project.planning);
+    let verifying = projects
+        .iter()
+        .any(|project| !project.verifications.is_empty() && activity::verifies_outside_graphs(&project.root));
+    [
+        (conversation_working(core), Interrupted::Conversation),
+        (planning, Interrupted::Planning),
+        (verifying, Interrupted::Verification),
+    ]
+    .into_iter()
+    .filter_map(|(working, what)| working.then_some(what))
+    .collect()
 }
 
 fn conversation_working(core: &Core) -> bool {
@@ -453,16 +511,17 @@ fn given_up(core: &Core, due: &Due, clock: &mut Clock) -> Option<Outcome> {
 fn count_down(core: &Core, due: &Due, tick: Duration, clock: &mut Clock) -> Result<()> {
     CANCEL.store(false, Ordering::SeqCst);
     let announce = |countdown| core.emit(CoreEvent::PowerOff(countdown));
-    let interrupts_conversation = conversation_working(core);
+    let interrupts = interrupted(core);
     announce(Some(Countdown {
         graph: due.title.clone(),
         delay: DELAY,
-        interrupts_conversation,
+        interrupts: interrupts.clone(),
     }));
     let minutes = DELAY.as_secs() / 60;
     let mut body = format!("Demandée par le graphe « {} ». Annulable dans IDEuh.", due.title);
-    if interrupts_conversation {
-        body.push_str(" Une conversation travaille encore, elle sera interrompue.");
+    for what in interrupts {
+        body.push(' ');
+        body.push_str(what.message());
     }
     alert(
         core,
@@ -896,6 +955,112 @@ mod tests {
         assert!(bench.scan("2026-12-31T01:59").is_none());
         let _running = crate::scheduler::test_working(&bench.root);
         assert!(bench.scan("2026-12-31T02:00").is_some_and(|due| due.timed));
+    }
+
+    /// Tâche hors graphe du projet, dont la vérification tourne tant que l'inscription vit.
+    fn verifying_task(bench: &Bench) -> crate::tasks::verify::Registration {
+        let id = uuid::Uuid::new_v4().to_string();
+        bench.sql(&format!(
+            "INSERT INTO tasks (id, slug, title, prompt, base_sha, autonomy, session_id, created_at)
+             VALUES ('{id}', 's', 'Seule', '', '', 'auto', '', 0)"
+        ));
+        crate::tasks::verify::Registration::with(&id, crate::process::Cancel::new())
+    }
+
+    #[test]
+    fn planning_and_lone_verifications_hold_it_without_hour() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let bench = Bench::new(PowerOff::default(), &["a"]);
+        assert!(bench.scan("2026-12-31T20:00").is_none());
+        bench.finish_a();
+
+        let planning = crate::orchestrator::planner::test_planning(&bench.root);
+        assert!(bench.scan("2026-12-31T20:01").is_none(), "le Planner travaille");
+        assert!(bench.off().1.unwrap().contains("une planification"));
+        drop(planning);
+
+        let verifying = verifying_task(&bench);
+        assert!(bench.scan("2026-12-31T20:02").is_none(), "une vérification tourne");
+        assert!(bench.off().1.unwrap().contains("« Seule »"));
+        drop(verifying);
+
+        // Une planification lancée avant la fin du compte à rebours l'abandonne.
+        let due = bench.scan("2026-12-31T20:03").unwrap();
+        let planning = crate::orchestrator::planner::test_planning(&bench.root);
+        count_down(&bench.core, &due, Duration::ZERO, &mut fixed("2026-12-31T20:03")).unwrap();
+        assert!(!bench.powered_off());
+        drop(planning);
+        assert!(bench.scan("2026-12-31T20:04").is_some());
+    }
+
+    #[test]
+    fn at_its_hour_it_announces_the_work_it_cuts() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let bench = Bench::new(timed("2026-12-31T02:00"), &[]);
+        bench.scan("2026-12-31T01:59");
+        let _planning = crate::orchestrator::planner::test_planning(&bench.root);
+        let _verifying = verifying_task(&bench);
+        let due = bench.scan("2026-12-31T02:00").unwrap();
+        bench.host.take_events();
+        count_down(&bench.core, &due, Duration::ZERO, &mut fixed("2026-12-31T02:00")).unwrap();
+        let cut = [Interrupted::Planning, Interrupted::Verification];
+        let announced = |e: &CoreEvent| matches!(e, CoreEvent::PowerOff(Some(c)) if c.interrupts == cut);
+        assert!(bench.host.take_events().iter().any(announced));
+        assert!(bench.powered_off());
+    }
+
+    #[test]
+    fn a_relaunched_power_off_counts_even_after_a_restart() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        for power_off in [PowerOff::default(), timed("2026-12-31T02:00")] {
+            let bench = Bench::new(power_off, &["a"]);
+            bench.finish_a();
+            bench.sql("UPDATE graph_nodes SET state = 'blocked' WHERE node_id = 'off'");
+            // IDEuh a redémarré : cette instance n'a pas vu l'extinction attendre.
+            let key: Key = (bench.root.clone(), bench.id, "off".into());
+            assert!(!armed().contains(&key));
+            let retry = crate::scheduler::NodeAction::Retry;
+            crate::scheduler::node_action(&bench.root, bench.id, "off", retry).unwrap();
+            assert!(bench.scan("2026-12-31T09:00").is_some());
+            assert_eq!(bench.off().0, NodeState::Ready);
+        }
+    }
+
+    /// Un autre graphe en pause de quota retient l'extinction s'il repartira seul ; un état qui dure
+    /// tant que l'utilisateur ne fait rien, jamais.
+    #[test]
+    fn only_a_graph_that_goes_on_alone_holds_it() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let bench = Bench::new(PowerOff::default(), &["a"]);
+        let nodes = [blank_node(NodeKind::Human, "b", "b", None, "").task];
+        let other = crate::orchestrator::create_graph(&bench.root, "Autre", "", &nodes).unwrap();
+        bench.status("paused");
+        assert!(bench.scan("2026-12-31T20:00").is_none());
+        bench.finish_a();
+        let b = |kind: &str, state: &str| {
+            bench.sql(&format!(
+                "UPDATE graph_nodes SET spec = json_set(spec, '$.kind', '{kind}'), state = '{state}'
+                 WHERE node_id = 'b'"
+            ));
+        };
+        let held = || bench.scan("2026-12-31T20:01").is_none();
+
+        let quota = crate::scheduler::test_quota_pause(&bench.root, other.graph.id);
+        b("agent", "ready");
+        assert!(held(), "reprendra seul");
+        assert!(bench.off().1.unwrap().contains("« Autre »"));
+        for (kind, state) in [("agent", "blocked"), ("agent", "failed"), ("human", "ready")] {
+            b(kind, state);
+            assert!(!held(), "n'attend que l'utilisateur : {kind} {state}");
+        }
+        drop(quota);
+
+        b("agent", "ready");
+        assert!(!held(), "pause manuelle");
+
+        // Graphe en cours, dont la boucle tourne sans aucun nœud au travail.
+        let _waiting = crate::scheduler::test_running(&bench.root);
+        assert!(!held(), "graphe en attente d'une décision");
     }
 
     #[test]
