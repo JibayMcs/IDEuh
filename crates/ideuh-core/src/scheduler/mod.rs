@@ -57,6 +57,8 @@ pub struct Runner {
     /// Parmi eux, ceux dont l'état d'arrivée est écrit : leur fil n'a plus qu'à se terminer
     /// ([`wait_finishing`]).
     finishing: Mutex<HashSet<String>>,
+    /// Nœuds qui attendent une place d'agent pour une réparation : servis avant les nœuds prêts.
+    resuming: Mutex<HashSet<String>>,
     /// Groupes de processus des agents en cours, par nœud.
     pids: Mutex<HashMap<String, u32>>,
     /// Nœuds dont l'utilisateur a pris la main : leur tour arrêté n'est pas une erreur.
@@ -100,6 +102,17 @@ impl Runner {
     fn ended(&self, node: &str) {
         self.active.lock().unwrap().remove(node);
         self.finishing.lock().unwrap().remove(node);
+        self.resuming.lock().unwrap().remove(node);
+    }
+
+    /// Places d'agent prises par les fils en cours, hors celui de `except`.
+    fn slots_taken(&self, graph: &Graph, except: Option<&str>) -> usize {
+        let running = self.active.lock().unwrap();
+        graph
+            .nodes
+            .iter()
+            .filter(|n| running.contains(&n.id) && Some(n.id.as_str()) != except && n.state.holds_slot())
+            .count()
     }
 
     /// Plus aucun nœud ne démarre dès maintenant, sans attendre l'arrêt des nœuds lancés. Sous le
@@ -449,6 +462,41 @@ impl Ctx {
 
     fn graph(&self) -> Result<Graph> {
         load_graph(&self.db()?, self.graph)
+    }
+
+    /// Reprend une place d'agent avant de relancer celui de `node`, et le passe à `state` : un
+    /// nœud qui attendait ses gates ou la file d'intégration l'avait rendue.
+    fn take_slot(&self, node: &str, state: NodeState, message: &str) -> Result<()> {
+        loop {
+            self.wait_running()?;
+            let taken = with_plan(&self.root, self.graph, || -> Result<bool> {
+                let graph = self.graph()?;
+                let parallelism = graph.config.parallelism.max(1) as usize;
+                let me = graph.nodes.iter().find(|n| n.id == node);
+                let held = me.is_some_and(|n| n.state.holds_slot());
+                if !held && self.runner.slots_taken(&graph, Some(node)) >= parallelism {
+                    self.runner.resuming.lock().unwrap().insert(node.to_string());
+                    let wait = format!("en attente : parallélisme {parallelism}/{parallelism}");
+                    if me.is_some_and(|n| n.message.as_deref() != Some(wait.as_str())) {
+                        self.db()?
+                            .execute(
+                                "UPDATE graph_nodes SET message = ?1 WHERE graph_id = ?2 AND node_id = ?3",
+                                params![wait, self.graph, node],
+                            )
+                            .map_err(sql)?;
+                        self.changed();
+                    }
+                    return Ok(false);
+                }
+                self.runner.resuming.lock().unwrap().remove(node);
+                self.set(node, state, Some(message))?;
+                Ok(true)
+            })?;
+            if taken {
+                return Ok(());
+            }
+            std::thread::sleep(TICK);
+        }
     }
 
     fn alert(&self, kind: AlertKind, title: &str, body: &str) {
@@ -1337,7 +1385,10 @@ fn launch(ctx: &Ctx) -> Result<()> {
         graph.nodes.iter().filter(|n| running.contains(&n.id)).collect()
     };
     let parallelism = graph.config.parallelism.max(1) as usize;
-    let mut slots = parallelism.saturating_sub(active.len());
+    // Un nœud qui attend ses gates ou la file d'intégration ne prend plus de place (ses verrous,
+    // eux, restent tenus) ; les réparations en attente passent d'abord.
+    let taken = ctx.runner.slots_taken(&graph, None) + ctx.runner.resuming.lock().unwrap().len();
+    let mut slots = parallelism.saturating_sub(taken);
     let mut started: Vec<&GraphNode> = Vec::new();
     let ready = |n: &&GraphNode| n.state == NodeState::Ready && n.kind != NodeKind::Shutdown;
     for n in graph.nodes.iter().filter(ready) {
@@ -2493,8 +2544,187 @@ mod tests {
     use super::*;
     use crate::assistants::AssistantId;
     use crate::core::testing::core_in;
-    use crate::orchestrator::{Lock, PlannedTask, Risk};
+    use crate::orchestrator::{Lock, PlannedTask, Risk, VerifyMode};
     use crate::platform::{Canonicalize, Slash};
+
+    /// Graphe de nœuds agent tenus par un faux assistant (un script, sans modèle), dont la seule
+    /// place de vérification est prise par « un autre projet » (rendue avec la valeur). La gate
+    /// du projet et les `checks` écrivent dans `gates` ; la consigne de chaque agent est gardée.
+    #[cfg(unix)]
+    struct Fake {
+        root: PathBuf,
+        out: PathBuf,
+        id: i64,
+    }
+
+    #[cfg(unix)]
+    impl Fake {
+        fn start(
+            verify: VerifyMode,
+            nodes: &[&str],
+        ) -> (
+            Self,
+            crate::gates::SlotGuard<'static>,
+            std::sync::MutexGuard<'static, ()>,
+        ) {
+            let registry = crate::assistants::registry_lock();
+            let root = std::env::temp_dir().join(format!("ideuh-verify-{}", uuid::Uuid::new_v4()));
+            let out = root.with_extension("out");
+            std::fs::create_dir_all(root.join(".ideuh")).unwrap();
+            std::fs::create_dir_all(&out).unwrap();
+            let lc = crate::git_cli::LOCAL_TIMEOUT;
+            std::fs::write(root.join("README.md"), "x\n").unwrap();
+            for a in [
+                &["init", "-q", "-b", "main"][..],
+                &["config", "user.email", "t@t"],
+                &["config", "user.name", "T"],
+                &["config", "commit.gpgsign", "false"],
+                &["add", "README.md"],
+                &["commit", "-qm", "init"],
+            ] {
+                crate::git_cli::git(&root, a, lc).unwrap();
+            }
+            std::fs::write(
+                root.join(".ideuh/gates.toml"),
+                format!(
+                    "[[gate]]\nname = \"projet\"\ncommand = \"echo projet >> '{}/gates'\"\n",
+                    out.display()
+                ),
+            )
+            .unwrap();
+            // $0 : la consigne ; chaque agent écrit un fichier au nom de son worktree.
+            let script = format!(
+                "printf '%s' \"$0\" > '{0}/'\"$(basename \"$PWD\")\".prompt; echo x > \"$(basename \"$PWD\")\".txt; echo fini",
+                out.display()
+            );
+            let mut settings = Settings::default();
+            settings.tasks.review = crate::settings::ReviewMode::Off;
+            settings.tasks.serial_tests = true;
+            settings.tasks.memory_max = String::new();
+            settings.assistants.escalation = false;
+            settings.assistants.custom = vec![crate::assistants::Declaration {
+                id: "essai-verif".into(),
+                name: "Essai".into(),
+                binary: "/bin/sh".into(),
+                stream: "text".into(),
+                command: vec!["-c".into(), script, "{prompt}".into()],
+                ..Default::default()
+            }];
+            let (core, _) = core_in(&root);
+            core.assistants.declare(&settings.assistants.custom);
+            let cfg = crate::orchestrator::GraphConfig {
+                pause_at: 0,
+                parallelism: 1,
+                verify,
+                executor: AssistantId::stored("essai-verif").unwrap(),
+                autonomy: crate::tasks::Autonomy::Bypass,
+                ..Default::default()
+            };
+            let db = open_db(&root).unwrap();
+            db.execute(
+                "INSERT INTO graphs (title, objective, summary, status, config, created_at) VALUES ('G', 'o', 's', 'draft', ?1, 0)",
+                [serde_json::to_string(&cfg).unwrap()],
+            )
+            .unwrap();
+            let id = db.last_insert_rowid();
+            for (i, n) in nodes.iter().enumerate() {
+                let task = PlannedTask {
+                    id: n.to_string(),
+                    title: n.to_string(),
+                    goal: format!("écrire {n}"),
+                    kind: NodeKind::Agent,
+                    repo: String::new(),
+                    climb: None,
+                    effort: None,
+                    tier: None,
+                    command: None,
+                    depends: vec![],
+                    paths: vec![],
+                    locks: vec![],
+                    acceptance: vec![],
+                    checks: vec![format!("echo check-{n} >> '{}/gates'", out.display())],
+                    read_only_paths: vec![],
+                    power_off: Default::default(),
+                    risk: Risk::Low,
+                };
+                db.execute(
+                    "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
+                    params![id, n, i as i64, serde_json::to_string(&task).unwrap()],
+                )
+                .unwrap();
+            }
+            let held = crate::tasks::SLOTS.acquire(1, crate::gates::Owner::what("autre projet"));
+            start(&core, &root, id, &settings).unwrap();
+            (Self { root, out, id }, held, registry)
+        }
+
+        fn states(&self) -> Vec<NodeState> {
+            let db = open_db(&self.root).unwrap();
+            let mut s = db
+                .prepare("SELECT state FROM graph_nodes WHERE graph_id = ?1 ORDER BY position")
+                .unwrap();
+            s.query_map([self.id], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        }
+
+        fn wait_all(&self, state: NodeState) {
+            let t0 = Instant::now();
+            while !self.states().iter().all(|s| *s == state) && t0.elapsed() < Duration::from_secs(90) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(self.states().iter().all(|s| *s == state), "{:?}", self.states());
+        }
+
+        fn read(&self, file_end: &str) -> String {
+            std::fs::read_dir(&self.out)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.to_string_lossy().ends_with(file_end))
+                .map(|p| std::fs::read_to_string(p).unwrap())
+                .collect()
+        }
+
+        fn end(self) {
+            let _ = cancel(&self.root, self.id, false);
+            let t0 = Instant::now();
+            while has_activity(&self.root) && t0.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            crate::test_util::remove_dir(self.root);
+            crate::test_util::remove_dir(self.out);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_final_graph_integrates_without_any_gate_or_queue() {
+        let (fake, held, _registry) = Fake::start(VerifyMode::Final, &["a"]);
+        // La seule place de vérification reste prise : le nœud s'intègre quand même.
+        fake.wait_all(NodeState::Merged);
+        assert_eq!(fake.read("gates"), "", "ni gate du projet ni check lancé par IDEuh");
+        let prompt = fake.read(".prompt");
+        assert!(
+            prompt.contains("à lancer et à faire passer") && prompt.contains("echo check-a"),
+            "{prompt}"
+        );
+        drop(held);
+        fake.end();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_node_being_verified_lets_the_next_one_start() {
+        // Parallélisme 1 : le second agent part pendant que le premier attend ses gates.
+        let (fake, held, _registry) = Fake::start(VerifyMode::Each, &["a", "b"]);
+        fake.wait_all(NodeState::Verifying);
+        assert_eq!(fake.read("gates"), "");
+        drop(held);
+        fake.wait_all(NodeState::Merged);
+        assert!(fake.read("gates").contains("check-b"));
+        fake.end();
+    }
 
     fn node(id: &str, locks: &[(&str, LockMode)]) -> GraphNode {
         GraphNode {

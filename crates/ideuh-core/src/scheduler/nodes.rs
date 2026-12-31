@@ -98,7 +98,6 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     let mut waited = false;
     let results = {
         let lock = crate::integration::run_lock(&ctx.root);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let owner = crate::gates::Owner {
             task: None,
             graph: Some(ctx.graph),
@@ -106,23 +105,36 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             what: None,
             key: Some(key),
         };
-        // Annulée pendant l'attente d'une place : elle renonce sans prendre la file.
-        let Some(_slot) = crate::tasks::SLOTS.acquire_unless(
-            ctx.settings.tasks.test_slots(),
-            owner,
-            || {
-                crate::gates::stop_unowned_scopes();
-            },
-            |holders| {
-                crate::gates::live_mark(
-                    Some(&live),
-                    serde_json::json!({ "note": "waiting", "resource": holders }),
-                );
-                ctx.activity(&node.id, crate::gates::waiting_message(holders))
-            },
-            || cancel.requested(),
-        ) else {
-            return Err(Error::Cancelled);
+        // La place d'abord, le run ensuite, sans l'attendre place en main : le run n'est jamais
+        // tenu pendant l'attente d'une place, les intégrations sans gate passent.
+        let (_slot, _guard) = loop {
+            // Annulée pendant l'attente d'une place : elle renonce sans prendre la file.
+            let Some(slot) = crate::tasks::SLOTS.acquire_unless(
+                ctx.settings.tasks.test_slots(),
+                owner.clone(),
+                || {
+                    crate::gates::stop_unowned_scopes();
+                },
+                |holders| {
+                    crate::gates::live_mark(
+                        Some(&live),
+                        serde_json::json!({ "note": "waiting", "resource": holders }),
+                    );
+                    ctx.activity(&node.id, crate::gates::waiting_message(holders))
+                },
+                || cancel.requested(),
+            ) else {
+                return Err(Error::Cancelled);
+            };
+            match lock.try_lock() {
+                Ok(guard) => break (slot, guard),
+                Err(std::sync::TryLockError::Poisoned(e)) => break (slot, e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => drop(slot),
+            }
+            if cancel.requested() {
+                return Err(Error::Cancelled);
+            }
+            std::thread::sleep(TICK);
         };
         crate::tasks::baseline::run_gates(
             &ctx.root,

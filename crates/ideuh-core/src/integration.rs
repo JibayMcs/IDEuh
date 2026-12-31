@@ -1,7 +1,8 @@
 //! File d'intégration des tâches (palier 2) : les tâches prêtes sont fusionnées une à une
 //! dans une branche `ideuh/run-N`, extraite dans son propre worktree
 //! (`.ideuh/worktrees/_run-N`). Après chaque fusion, les gates tournent sur l'état intégré :
-//! deux tâches correctes séparément mais incompatibles ensemble sont détectées ici. En cas de
+//! deux tâches correctes séparément mais incompatibles ensemble sont détectées ici (sauf graphe en
+//! vérification finale : la fusion seule, son nœud final vérifie tout). En cas de
 //! conflit ou d'échec, la branche du run revient à son état précédent ; les branches des
 //! tâches ne sont jamais réécrites. Rien ne touche la branche de l'utilisateur avant la
 //! relecture finale et la fusion du run, d'un clic.
@@ -25,6 +26,7 @@ use crate::gates::{self, GateResult};
 use crate::git::CommitFile;
 use crate::git_cli::{LOCAL_TIMEOUT, git};
 use crate::guard;
+use crate::orchestrator::{GraphConfig, VerifyMode};
 use crate::platform::Slash;
 use crate::process::Cancel;
 use crate::settings::{ReviewMode, Settings};
@@ -496,8 +498,16 @@ fn process_item(
         }
     }
 
-    // Travail en cours de la tâche : commité sur sa branche avant la fusion.
     let task_wt = Path::new(&task.worktree);
+    // Graphe : son mode de vérification. Hors graphe : les gates, sans reprise de résultats.
+    let mode = graph.map(|g| verify_mode(db, g)).transpose()?;
+    // Lue avant le commit, qui change HEAD : le travail est-il celui qui a été vérifié ?
+    let verified = (mode == Some(VerifyMode::Each))
+        .then(|| crate::tasks::verify::verified(root, task_id))
+        .flatten()
+        .filter(|v| crate::tasks::fingerprint(task_wt).as_ref() == Some(&v.fingerprint));
+
+    // Travail en cours de la tâche : commité sur sa branche avant la fusion.
     if task.uncommitted > 0 {
         let msg = format!("{} (travail en cours de la tâche)", task.title);
         if let WorkCommit::Unresolved(why) = commit_work(task_wt, &msg)? {
@@ -522,6 +532,11 @@ fn process_item(
         return Ok(());
     }
 
+    // Vérification finale : la fusion suffit, sans gate ni place dans la file des vérifications.
+    if mode == Some(VerifyMode::Final) {
+        return integrated(root, db, run.id, task_id, &run_wt);
+    }
+
     set_item(db, run.id, task_id, ItemStatus::Verifying, None)?;
     changed();
     let dir = crate::tasks::repo_dir(root, &run.repo);
@@ -532,6 +547,14 @@ fn process_item(
     // registre (inscription prise par l'appelant, avant `run_lock`) ; l'annulation du graphe les
     // annule et les attend, la pause le signale.
     let key = graph.map(|g| crate::tasks::verify::integration_key(root, g));
+    if let Some(results) = verified.and_then(|v| reused_results(v, &config.gates, task_wt, &run_wt)) {
+        db.execute(
+            "UPDATE run_items SET results = ?1 WHERE run_id = ?2 AND task_id = ?3",
+            params![serde_json::to_string(&results)?, run.id, task_id],
+        )
+        .map_err(sql)?;
+        return integrated(root, db, run.id, task_id, &run_wt);
+    }
     let results = crate::tasks::ensure_prepared(&dir, &run_wt, &cwd, &vars, &settings.tasks).and_then(|_| {
         // Annulée (file arrêtée, graphe annulé) pendant l'attente d'une place : elle renonce.
         let slot = cancel.wait(|give_up| {
@@ -591,15 +614,56 @@ fn process_item(
         set_item(db, run.id, task_id, ItemStatus::Failed, Some(&msg))?;
         return Ok(());
     }
-    let sha = git(&run_wt, &["rev-parse", "HEAD"], LOCAL_TIMEOUT)?.trim().to_string();
+    integrated(root, db, run.id, task_id, &run_wt)
+}
+
+/// La fusion est gardée : la tâche est intégrée à la tête du run.
+fn integrated(root: &Path, db: &Connection, run: i64, task_id: &str, run_wt: &Path) -> Result<()> {
+    let sha = git(run_wt, &["rev-parse", "HEAD"], LOCAL_TIMEOUT)?.trim().to_string();
     db.execute(
         "UPDATE run_items SET status = 'integrated', message = NULL, sha = ?1, updated_at = ?2 WHERE run_id = ?3 AND task_id = ?4",
-        params![sha, chrono::Utc::now().timestamp(), run.id, task_id],
+        params![sha, chrono::Utc::now().timestamp(), run, task_id],
     )
     .map_err(sql)?;
     // Tâche d'un graphe : son nœud n'est pas encore terminé, l'ordonnanceur s'en chargera.
     crate::tasks::lifecycle::release_builds(root, task_id);
     Ok(())
+}
+
+fn verify_mode(db: &Connection, graph: i64) -> Result<VerifyMode> {
+    let config: Option<String> = db
+        .query_row("SELECT config FROM graphs WHERE id = ?1", [graph], |r| r.get(0))
+        .optional()
+        .map_err(sql)?;
+    Ok(config
+        .and_then(|c| serde_json::from_str::<GraphConfig>(&c).ok())
+        .map_or(VerifyMode::Each, |c| c.verify))
+}
+
+/// Résultats de la tâche repris pour le run : seulement si l'arbre fusionné est exactement celui
+/// qu'elle a vérifié, avec les mêmes gates. `None` au moindre doute : on relance.
+fn reused_results(
+    verified: crate::tasks::verify::Verified,
+    gates: &[gates::Gate],
+    task_wt: &Path,
+    run_wt: &Path,
+) -> Option<Vec<GateResult>> {
+    // Aucun fichier modifié ni non suivi, d'un côté comme de l'autre.
+    let clean = |wt: &Path| git(wt, &["status", "--porcelain"], LOCAL_TIMEOUT).is_ok_and(|s| s.trim().is_empty());
+    let tree = |wt: &Path| git(wt, &["rev-parse", "HEAD^{tree}"], LOCAL_TIMEOUT).ok();
+    let merged = tree(run_wt)?;
+    if verified.gates != gates || !clean(task_wt) || !clean(run_wt) || tree(task_wt)? != merged {
+        return None;
+    }
+    gates
+        .iter()
+        .filter(|g| g.enabled)
+        .map(|g| {
+            let mut r = verified.results.iter().find(|r| r.name == g.name && r.passed)?.clone();
+            r.note = Some("repris de la vérification de la tâche (arbre identique)".into());
+            Some(r)
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1640,6 +1704,66 @@ mod tests {
             .find(|i| i.task_id == id)
             .unwrap()
             .status
+    }
+
+    /// En `each`, l'arbre que la tâche vient de faire vérifier n'est pas revérifié après la
+    /// fusion ; un arbre différent (le run a avancé) l'est.
+    #[test]
+    fn an_already_verified_tree_is_not_verified_again() {
+        let root = repo();
+        let mut settings = Settings::default();
+        settings.tasks.review = ReviewMode::Off;
+        let runs = root.with_extension("runs");
+        std::fs::write(
+            root.join(".ideuh/gates.toml"),
+            format!(
+                "[[gate]]\nname = \"compte\"\ncommand = \"echo x >> '{}'\"\n",
+                runs.display()
+            ),
+        )
+        .unwrap();
+        let count = || std::fs::read_to_string(&runs).map_or(0, |s| s.lines().count());
+        let first = task(&root, "Premier", "b.txt", "b\n");
+        let second = task(&root, "Second", "c.txt", "c\n");
+        let db = open_db(&root).unwrap();
+        db.execute(
+            "INSERT INTO graphs (id, title, objective, summary, status, config, created_at)
+             VALUES (7, 'G', '', '', 'running', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        for (i, t) in [&first, &second].into_iter().enumerate() {
+            db.execute(
+                "INSERT INTO graph_nodes (graph_id, node_id, position, spec, state, task_id)
+                 VALUES (7, ?1, ?2, '{}', 'queued', ?3)",
+                params![format!("n{i}"), i as i64, t.id],
+            )
+            .unwrap();
+            let opts = crate::tasks::VerifyOptions::default();
+            let out = crate::tasks::verify(&root, &t.id, &opts, &settings.tasks, |_| {}).unwrap();
+            assert!(out.passed, "{:?}", out.results);
+        }
+        assert_eq!(count(), 2);
+
+        // Le run n'a pas bougé : l'arbre fusionné est celui que la tâche a vérifié.
+        enqueue(&root, &first.id).unwrap();
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        assert_eq!(status(&root, &first.id), ItemStatus::Integrated);
+        assert_eq!(count(), 2);
+        let results: String = db
+            .query_row("SELECT results FROM run_items WHERE task_id = ?1", [&first.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(results.contains("arbre identique"), "{results}");
+
+        // Le run contient maintenant le premier travail : autre arbre, gates relancées.
+        enqueue(&root, &second.id).unwrap();
+        process(&root, &settings, &Worker::default(), &|| {}).unwrap();
+        assert_eq!(status(&root, &second.id), ItemStatus::Integrated);
+        assert_eq!(count(), 3);
+        let _ = std::fs::remove_file(runs);
+        crate::test_util::remove_dir(root);
     }
 
     #[test]
