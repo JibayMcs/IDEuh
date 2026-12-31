@@ -154,7 +154,9 @@ impl GraphView {
         };
         match board.gesture() {
             Some(Gesture::Pan { .. } | Gesture::Cards { .. }) => return CursorStyle::ClosedHand,
-            Some(Gesture::Band { .. } | Gesture::Link { .. }) => return CursorStyle::Crosshair,
+            Some(Gesture::Band { .. } | Gesture::Link { .. } | Gesture::Entry { .. }) => {
+                return CursorStyle::Crosshair;
+            }
             Some(Gesture::Size { .. }) => return CursorStyle::ResizeUpLeftDownRight,
             None => {}
         }
@@ -162,7 +164,7 @@ impl GraphView {
             return CursorStyle::Arrow;
         }
         match board.hit(local(window.mouse_position(), bounds)) {
-            Hit::Handle(_) => CursorStyle::Crosshair,
+            Hit::Handle(_) | Hit::Entry(_) => CursorStyle::Crosshair,
             Hit::Grip(_) => CursorStyle::ResizeUpLeftDownRight,
             Hit::Nothing => CursorStyle::OpenHand,
             _ => CursorStyle::PointingHand,

@@ -618,7 +618,7 @@ impl GraphView {
 
     fn edit_row(&self, board: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let nodes = !board.selected_nodes().is_empty();
-        let link = board.selected_link().is_some();
+        let link = board.removable_link().is_some();
         h_flex()
             .flex_wrap()
             .gap_1()

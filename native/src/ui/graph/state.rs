@@ -106,6 +106,8 @@ fn segment_distance(p: At, a: At, b: At) -> f64 {
 pub enum Hit {
     /// Poignée d'où se tire un lien.
     Handle(String),
+    /// Poignée d'entrée : le lien se tire à l'envers, jusqu'au nœud à attendre.
+    Entry(String),
     /// Vignette d'une carte, par son rang.
     Thumb(String, usize),
     /// Chevron qui déplie ou replie une carte.
@@ -123,6 +125,7 @@ impl Hit {
     fn card(self) -> Option<String> {
         match self {
             Self::Handle(id)
+            | Self::Entry(id)
             | Self::Thumb(id, _)
             | Self::Fold(id)
             | Self::Grip(id)
@@ -148,6 +151,8 @@ pub enum Gesture {
     Band { from: At, to: At, base: Vec<String> },
     /// Lien tiré depuis une poignée jusqu'au pointeur, dans le monde.
     Link { from: String, to: At },
+    /// Lien tiré à l'envers, depuis la poignée d'entrée de `node` jusqu'au pointeur.
+    Entry { node: String, to: At },
     /// Carte redimensionnée par son coin.
     Size {
         id: String,
@@ -280,6 +285,8 @@ pub struct Board {
     selected: Vec<String>,
     selected_link: Option<(String, String)>,
     gesture: Option<Gesture>,
+    /// Lien où la carte tenue s'intercale si elle est lâchée là.
+    target: Option<(String, String)>,
     editing: bool,
     /// Projet piloté par une autre instance : on regarde, sans rien changer.
     read_only: bool,
@@ -316,6 +323,7 @@ impl Board {
             selected: Vec::new(),
             selected_link: None,
             gesture: None,
+            target: None,
             editing: false,
             read_only: false,
         };
@@ -403,7 +411,7 @@ impl Board {
         self.selected.retain(|id| is_end(id) || ids.contains(id));
         let linked = |(from, to): &(String, String)| {
             let target = self.graph.nodes.iter().find(|n| n.id == *to);
-            target.is_some_and(|n| n.depends.contains(from))
+            is_end(from) || is_end(to) || target.is_some_and(|n| n.depends.contains(from))
         };
         self.selected_link = self.selected_link.take().filter(linked);
         self.editing &= self.can_edit();
@@ -413,6 +421,13 @@ impl Board {
             self.zones = zones;
         }
         self.relayout();
+        // Un lien de l'objectif ou de la fusion n'existe que dans la disposition.
+        let drawn = |(from, to): &(String, String)| {
+            self.links
+                .iter()
+                .any(|link| link.from == *from && link.to == *to)
+        };
+        self.selected_link = self.selected_link.take().filter(drawn);
     }
 
     fn relayout(&mut self) {
@@ -597,6 +612,17 @@ impl Board {
         self.selected_link.as_ref()
     }
 
+    /// Lien sélectionné qui peut se retirer : ceux de l'objectif et de la fusion suivent des autres.
+    pub fn removable_link(&self) -> Option<&(String, String)> {
+        let link = self.selected_link.as_ref();
+        link.filter(|(from, to)| !is_end(from) && !is_end(to))
+    }
+
+    /// Lien où la carte tenue va s'intercaler.
+    pub fn insertion(&self) -> Option<&(String, String)> {
+        self.target.as_ref()
+    }
+
     pub fn editing(&self) -> bool {
         self.editing
     }
@@ -754,6 +780,14 @@ impl Board {
         }
     }
 
+    /// Centre de la poignée d'entrée d'une carte, du côté où arrivent ses liens.
+    pub fn entry_at(&self, card: &CardBox) -> At {
+        match self.look.dir() {
+            Dir::Lr => (card.x, card.y + NODE_H / 2.),
+            Dir::Tb => (card.x + card.w / 2., card.y),
+        }
+    }
+
     pub fn hit(&self, at: At) -> Hit {
         let Some(camera) = self.camera else {
             return Hit::Nothing;
@@ -763,13 +797,15 @@ impl Board {
         if self.editing {
             // Une poignée reste facile à saisir quand le graphe est petit à l'écran.
             let reach = (HANDLE_R + 3.).max(8. / camera.zoom);
-            let near = |c: &&CardBox| {
-                let (hx, hy) = self.handle_at(c);
-                !is_end(&c.id) && (x - hx).hypot(y - hy) <= reach
-            };
-            let handle = cards.iter().rev().find(near);
-            if let Some(card) = handle {
+            let near = |(hx, hy): At| (x - hx).hypot(y - hy) <= reach;
+            let nodes = || cards.iter().rev().filter(|c| !is_end(&c.id));
+            if let Some(card) = nodes().find(|c| near(self.handle_at(c))) {
                 return Hit::Handle(card.id.clone());
+            }
+            // Un nœud démarré n'attend plus rien : il n'a pas d'entrée à changer.
+            let entry = nodes().find(|c| near(self.entry_at(c)) && self.node_editable(&c.id));
+            if let Some(card) = entry {
+                return Hit::Entry(card.id.clone());
             }
         }
         let inside = |c: &&CardBox| x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h;
@@ -807,10 +843,8 @@ impl Board {
         let reach = LINK_REACH / camera.zoom;
         let near = |link: &&Link| self.editing && link.distance((x, y)) <= reach;
         match self.links.iter().find(near) {
-            Some(link) if !is_end(&link.from) && !is_end(&link.to) => {
-                Hit::Link(link.from.clone(), link.to.clone())
-            }
-            _ => Hit::Nothing,
+            Some(link) => Hit::Link(link.from.clone(), link.to.clone()),
+            None => Hit::Nothing,
         }
     }
 
@@ -1132,6 +1166,7 @@ impl Board {
         };
         self.gesture = match self.hit(at) {
             Hit::Handle(from) => Some(Gesture::Link { from, to: world }),
+            Hit::Entry(node) => Some(Gesture::Entry { node, to: world }),
             Hit::Fold(id) => {
                 self.toggle_fold(&id);
                 None
@@ -1259,7 +1294,9 @@ impl Board {
                 }
                 self.select(selected);
             }
-            Some(Gesture::Link { to, .. }) => *to = camera.to_world(at),
+            Some(Gesture::Link { to, .. } | Gesture::Entry { to, .. }) => {
+                *to = camera.to_world(at);
+            }
         }
         // La disposition entière n'est refaite qu'au relâchement : seules bougent les cartes
         // tenues et leurs liens.
@@ -1271,8 +1308,33 @@ impl Board {
             }
             self.relink();
             self.recard();
+            self.target = self.aimed_link();
         }
         true
+    }
+
+    /// Lien sous le milieu de la carte tenue, si elle peut s'y intercaler : un nœud seul et sans
+    /// lien, pour que ranger des cartes ne change jamais le plan.
+    fn aimed_link(&self) -> Option<(String, String)> {
+        let Some(Gesture::Cards { starts, .. }) = &self.gesture else {
+            return None;
+        };
+        let [(id, ..)] = &starts[..] else {
+            return None;
+        };
+        let nodes = edit::editable(&self.graph.nodes);
+        if !self.editing || !self.node_editable(id) || !edit::is_unlinked(&nodes, id) {
+            return None;
+        }
+        let card = self.cards.iter().find(|card| card.id == *id)?;
+        let middle = (card.x + card.w / 2., card.y + card.h / 2.);
+        let free = |link: &&Link| {
+            link.from != *id && link.to != *id && (link.to == MERGE || self.node_editable(&link.to))
+        };
+        let links = self.links.iter().filter(free);
+        let near = links.map(|link| (link.distance(middle), link));
+        let (distance, link) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        (distance <= NODE_H / 2.).then(|| (link.from.clone(), link.to.clone()))
     }
 
     fn cards_unordered(&self) -> Vec<CardBox> {
@@ -1288,6 +1350,7 @@ impl Board {
 
     /// Bouton relâché : ce qu'il faut enregistrer, ou le refus à expliquer.
     pub fn release(&mut self, at: At) -> Result<Option<Change>, Refusal> {
+        let target = self.target.take();
         match self.gesture.take() {
             None | Some(Gesture::Band { .. }) => Ok(None),
             Some(Gesture::Pan { moved, .. }) => {
@@ -1306,7 +1369,18 @@ impl Board {
                 self.select(vec![grabbed]);
                 Ok(None)
             }
-            Some(Gesture::Cards { starts, .. }) => Ok(self.drop_cards(&starts)),
+            Some(Gesture::Cards {
+                grabbed, starts, ..
+            }) => {
+                let moved = self.drop_cards(&starts);
+                Ok(match target {
+                    // Le graphe entier s'enregistre, places comprises.
+                    Some((from, to)) => {
+                        Some(self.edit(|nodes| edit::insert_between(&nodes, &grabbed, &from, &to)))
+                    }
+                    None => moved,
+                })
+            }
             Some(Gesture::Size {
                 id, moved: false, ..
             }) => {
@@ -1326,6 +1400,14 @@ impl Board {
                     }
                     self.link(&from, &to).map(Some)
                 }
+                _ => Ok(None),
+            },
+            Some(Gesture::Entry { node, .. }) => match self.hit(at).card() {
+                // Jusqu'à l'objectif : le nœud n'attend plus rien.
+                Some(from) if from == OBJECTIVE => {
+                    self.update_node(&node, |n| n.task.depends.clear())
+                }
+                Some(from) if !is_end(&from) && from != node => self.link(&from, &node).map(Some),
                 _ => Ok(None),
             },
         }
@@ -1355,6 +1437,7 @@ impl Board {
     /// Abandonne le geste en cours : les cartes reviennent à leur place.
     pub fn abort(&mut self) -> bool {
         let gesture = self.gesture.take();
+        self.target = None;
         if let Some(Gesture::Size { id, before, .. }) = &gesture {
             self.views.insert(id.clone(), *before);
         }
@@ -1386,13 +1469,23 @@ impl Board {
         Change::Structure
     }
 
-    /// Nouveau nœud au milieu de la vue, sélectionné. `None` hors de l'édition.
+    /// Nouveau nœud au milieu de la vue, ou intercalé dans le lien sélectionné ; il devient la
+    /// sélection. `None` hors de l'édition.
     pub fn add(&mut self, kind: NodeKind, title: &str, repo: &str) -> Option<Change> {
         if !self.editing {
             return None;
         }
         let camera = self.camera?;
-        let (x, y) = camera.to_world((self.size.0 / 2., self.size.1 / 2.));
+        let editable = |(_, to): &(String, String)| to == MERGE || self.node_editable(to);
+        let between = self.selected_link.clone().filter(editable);
+        let middle = between.as_ref().and_then(|(from, to)| {
+            let mut links = self.links.iter();
+            let link = links.find(|link| link.from == *from && link.to == *to)?;
+            let ends = link.ends;
+            Some(((ends.x1 + ends.x2) / 2., (ends.y1 + ends.y2) / 2.))
+        });
+        let (x, y) =
+            middle.unwrap_or_else(|| camera.to_world((self.size.0 / 2., self.size.1 / 2.)));
         let mut at = (
             snap_to(x - NODE_W / 2., GRID),
             snap_to(y - NODE_H / 2., GRID),
@@ -1406,10 +1499,17 @@ impl Board {
             at = (at.0 + 3. * GRID, at.1 + 3. * GRID);
         }
         let id = edit::new_node_id(self.graph.nodes.iter().map(|n| n.id.as_str()));
-        let node = edit::blank_node(kind, &id, title, Some(at), repo);
+        let mut node = edit::blank_node(kind, &id, title, Some(at), repo);
+        if between.is_some() {
+            // Deux cartes liées sont trop proches pour une troisième : elle se pose dessous.
+            clear_of(&mut node, &mut self.cards.clone());
+        }
         let change = self.edit(|mut nodes| {
             nodes.push(node);
-            nodes
+            match &between {
+                Some((from, to)) => edit::insert_between(&nodes, &id, from, to),
+                None => nodes,
+            }
         });
         self.select(vec![id]);
         Some(change)
@@ -1504,7 +1604,7 @@ impl Board {
 
     /// Retire le lien sélectionné.
     pub fn unlink(&mut self) -> Result<Option<Change>, Refusal> {
-        let Some((from, to)) = self.selected_link.clone().filter(|_| self.editing) else {
+        let Some((from, to)) = self.removable_link().cloned().filter(|_| self.editing) else {
             return Ok(None);
         };
         self.editable(std::slice::from_ref(&to))?;

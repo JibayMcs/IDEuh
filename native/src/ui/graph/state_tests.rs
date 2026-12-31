@@ -814,3 +814,114 @@ fn a_saved_view_comes_back_only_on_its_graph() {
     board.resize((1600., 900.));
     assert!(board.camera().unwrap().x < 1e4);
 }
+
+/// Glisse une carte jusqu'à ce que son milieu soit en `to`, dans le monde.
+fn carry(board: &mut Board, id: &str, to: At) {
+    let from = middle(board, id);
+    let to = board.camera().unwrap().to_screen(to);
+    board.press(from, false, false);
+    assert!(board.drag(to));
+}
+
+/// Milieu d'un lien, dans le monde.
+fn halfway(board: &Board, from: &str, to: &str) -> At {
+    let mut links = board.links().iter();
+    let ends = links.find(|l| l.from == from && l.to == to).unwrap().ends;
+    ((ends.x1 + ends.x2) / 2., (ends.y1 + ends.y2) / 2.)
+}
+
+fn waits_for(board: &Board, id: &str) -> Vec<String> {
+    board.node(id).unwrap().depends.clone()
+}
+
+#[test]
+fn a_card_dropped_on_a_link_is_inserted_there() {
+    // Hors de l'édition, la carte ne fait que se déplacer.
+    let mut board = board();
+    let at = halfway(&board, "a", "b");
+    carry(&mut board, "d", at);
+    assert_eq!(board.insertion(), None);
+    board.abort();
+
+    board.set_editing(true);
+    carry(&mut board, "d", at);
+    assert_eq!(board.insertion(), Some(&("a".into(), "b".into())));
+    // Abandonné : rien ne change.
+    assert!(board.abort());
+    assert_eq!(board.insertion(), None);
+    assert_eq!(waits_for(&board, "b"), ["a"]);
+
+    carry(&mut board, "d", at);
+    let screen = board.camera().unwrap().to_screen(at);
+    assert_eq!(board.release(screen), Ok(Some(Change::Structure)));
+    assert_eq!(waits_for(&board, "d"), ["a"]);
+    assert_eq!(waits_for(&board, "b"), ["d"]);
+
+    // Elle a maintenant des liens : la ranger sur un autre n'y change rien.
+    let at = halfway(&board, "b", "c");
+    carry(&mut board, "d", at);
+    assert_eq!(board.insertion(), None);
+}
+
+#[test]
+fn a_card_goes_just_before_the_merge() {
+    let mut board = board();
+    board.set_editing(true);
+    let at = halfway(&board, "c", MERGE);
+    carry(&mut board, "d", at);
+    assert_eq!(board.insertion(), Some(&("c".into(), MERGE.into())));
+    let at = board.camera().unwrap().to_screen(at);
+    board.release(at).unwrap();
+    assert_eq!(waits_for(&board, "d"), ["c"]);
+    let last = |l: &&super::state::Link| l.to == MERGE;
+    let last: Vec<&str> = board
+        .links()
+        .iter()
+        .filter(last)
+        .map(|l| &*l.from)
+        .collect();
+    assert_eq!(last, ["d"]);
+}
+
+#[test]
+fn a_node_is_added_in_the_selected_link() {
+    let mut board = board();
+    board.set_editing(true);
+    let at = halfway(&board, "c", MERGE);
+    let at = board.camera().unwrap().to_screen(at);
+    click(&mut board, at, false);
+    assert_eq!(board.selected_link(), Some(&("c".into(), MERGE.into())));
+    // Ce lien suit des autres : il ne se retire pas.
+    assert_eq!(board.removable_link(), None);
+    assert_eq!(board.unlink(), Ok(None));
+    board.add(NodeKind::Notify, "Prévenir", "").unwrap();
+    let id = board.selected()[0].clone();
+    assert_eq!(waits_for(&board, &id), ["c"]);
+}
+
+#[test]
+fn a_link_is_drawn_backwards_from_the_entry() {
+    let mut board = board();
+    board.set_editing(true);
+    let entry = |board: &Board, id: &str| {
+        let (x, y) = corner(board, id);
+        board.camera().unwrap().to_screen((x, y + NODE_H / 2.))
+    };
+    let from = entry(&board, "d");
+    assert_eq!(board.hit(from), Hit::Entry("d".into()));
+    let to = middle(&board, "c");
+    board.press(from, false, false);
+    board.drag(to);
+    assert_eq!(board.release(to), Ok(Some(Change::Structure)));
+    assert_eq!(waits_for(&board, "d"), ["c"]);
+
+    // Jusqu'à l'objectif : le nœud repart du début.
+    let (from, to) = (entry(&board, "d"), board.cards());
+    let goal = to.iter().find(|c| c.id == OBJECTIVE).unwrap();
+    let to = (goal.x + goal.w / 2., goal.y + goal.h / 2.);
+    let to = board.camera().unwrap().to_screen(to);
+    board.press(from, false, false);
+    board.drag(to);
+    assert_eq!(board.release(to), Ok(Some(Change::Structure)));
+    assert!(waits_for(&board, "d").is_empty());
+}

@@ -528,7 +528,8 @@ impl Scene<'_> {
         let board = self.board;
         let chosen = |(from, to): &(String, String)| *from == link.from && *to == link.to;
         let ends = |id: &String| *id == link.from || *id == link.to;
-        if !self.still() && board.selected_link().is_some_and(chosen) {
+        let marked = board.insertion().or(board.selected_link());
+        if !self.still() && marked.is_some_and(chosen) {
             4
         } else if !self.still() && board.selected().iter().any(ends) {
             3
@@ -1024,17 +1025,22 @@ impl Scene<'_> {
             });
         }
         if self.board.editing() && !end {
-            let (x, y) = self.board.handle_at(card);
-            out.push(Item::Rect {
-                area: Area::new(x, y, 0., 0.).grown(HANDLE_R),
-                radius: HANDLE_R,
-                fill: colors.panel,
-                border: Some(Border {
-                    width: 1.5 / self.zoom,
-                    color: colors.accent,
-                    dashed: false,
-                }),
-            });
+            // L'entrée est plus petite : la sortie reste le geste principal.
+            let entry = (self.board.entry_at(card), HANDLE_R - 1.5);
+            let entry = Some(entry).filter(|_| self.board.node_editable(&card.id));
+            let exit = Some((self.board.handle_at(card), HANDLE_R));
+            for ((x, y), side) in entry.into_iter().chain(exit) {
+                out.push(Item::Rect {
+                    area: Area::new(x, y, 0., 0.).grown(side),
+                    radius: side,
+                    fill: colors.panel,
+                    border: Some(Border {
+                        width: 1.5 / self.zoom,
+                        color: colors.accent,
+                        dashed: false,
+                    }),
+                });
+            }
         }
     }
 }

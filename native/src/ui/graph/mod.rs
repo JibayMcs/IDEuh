@@ -720,7 +720,7 @@ impl GraphView {
         let Some(board) = self.board.as_ref().filter(|board| board.editing()) else {
             return;
         };
-        if board.selected_link().is_some() {
+        if board.removable_link().is_some() {
             self.change(Board::unlink, cx);
             return;
         }

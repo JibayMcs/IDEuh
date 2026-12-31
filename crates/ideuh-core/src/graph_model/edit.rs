@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use regex::Regex;
 
+use super::layout::{MERGE, OBJECTIVE};
 use crate::assistants::AssistantId;
 use crate::orchestrator::{
     GraphConfig, GraphNode, GraphStatus, Lock, LockMode, NodeKind, NodeState, PlannedTask, Risk,
@@ -133,6 +134,43 @@ pub fn remove_link(nodes: &[EditNode], from: &str, to: &str) -> Vec<EditNode> {
     let mut out = nodes.to_vec();
     for n in out.iter_mut().filter(|n| n.task.id == to) {
         n.task.depends.retain(|d| d != from);
+    }
+    out
+}
+
+/// Ce nœud n'a encore aucun lien : rien n'en dépend et il ne dépend de rien.
+pub fn is_unlinked(nodes: &[EditNode], id: &str) -> bool {
+    nodes
+        .iter()
+        .all(|n| !n.task.depends.iter().any(|d| d == id) && (n.task.id != id || n.task.depends.is_empty()))
+}
+
+/// Intercale un nœud sans lien au milieu de `from → to` : `to` dépend de lui, et lui de `from`.
+/// L'objectif et la fusion ne sont pas des nœuds : leur côté du lien vient de la disposition, qui
+/// les relie à ce qui n'a pas de dépendance ou pas de suite. Liste inchangée si le nœud a déjà des
+/// liens ou si le lien n'existe pas.
+pub fn insert_between(nodes: &[EditNode], id: &str, from: &str, to: &str) -> Vec<EditNode> {
+    let mut out = nodes.to_vec();
+    let known = |id: &str| nodes.iter().find(|n| n.task.id == id);
+    let linked = match (from == OBJECTIVE, to == MERGE) {
+        (true, true) => false,
+        (true, false) => known(to).is_some_and(|n| n.task.depends.is_empty()),
+        (false, true) => known(from).is_some() && !nodes.iter().any(|n| n.task.depends.iter().any(|d| d == from)),
+        (false, false) => known(to).is_some_and(|n| n.task.depends.iter().any(|d| d == from)),
+    };
+    if !linked || id == from || id == to || known(id).is_none() || !is_unlinked(nodes, id) {
+        return out;
+    }
+    for n in &mut out {
+        let depends = &mut n.task.depends;
+        if n.task.id == id && from != OBJECTIVE {
+            depends.push(from.into());
+        } else if n.task.id == to {
+            match depends.iter_mut().find(|d| *d == from) {
+                Some(d) => *d = id.into(),
+                None => depends.push(id.into()),
+            }
+        }
     }
     out
 }
@@ -416,6 +454,26 @@ mod tests {
 
     fn depends<'a>(nodes: &'a [EditNode], id: &str) -> &'a [String] {
         &nodes.iter().find(|n| n.task.id == id).unwrap().task.depends
+    }
+
+    #[test]
+    fn a_node_is_inserted_in_the_middle_of_a_link() {
+        let nodes = [node("a", &[]), node("x", &[]), node("b", &["x", "a"]), node("n", &[])];
+        let out = insert_between(&nodes, "n", "a", "b");
+        assert_eq!(depends(&out, "n"), ["a"]);
+        assert_eq!(depends(&out, "b"), ["x", "n"], "les autres dépendances restent");
+        // Entre l'objectif et une première tâche.
+        let out = insert_between(&nodes, "n", OBJECTIVE, "a");
+        assert!(depends(&out, "n").is_empty());
+        assert_eq!(depends(&out, "a"), ["n"]);
+        // Juste avant la fusion.
+        let out = insert_between(&nodes, "n", "b", MERGE);
+        assert_eq!(depends(&out, "n"), ["b"]);
+        assert_eq!(depends(&out, "b"), ["x", "a"]);
+        // Lien absent, ou nœud déjà lié : rien ne change.
+        assert_eq!(insert_between(&nodes, "n", "b", "a"), nodes);
+        assert_eq!(insert_between(&nodes, "n", "a", MERGE), nodes);
+        assert_eq!(insert_between(&nodes, "x", "a", "b"), nodes);
     }
 
     #[test]

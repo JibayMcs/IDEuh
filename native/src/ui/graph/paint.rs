@@ -470,31 +470,38 @@ fn gesture(board: &Board, brush: &Brush, window: &mut Window) {
             window.paint_quad(quad(area, px(2.), veil, px(1.), accent, BorderStyle::Solid));
         }
         Some(Gesture::Link { from, to }) => {
-            let cards = board.cards();
-            let Some(card) = cards.iter().find(|c| c.id == *from) else {
-                return;
-            };
-            let from = board.handle_at(card);
-            let (start, end) = (brush.at(from.0, from.1), brush.at(to.0, to.1));
-            let least = brush.len(30.);
-            let (first, last) = match board.look().dir() {
-                Dir::Lr => {
-                    let reach = ((end.x - start.x) / 2.).max(least);
-                    (point(start.x + reach, start.y), point(end.x - reach, end.y))
-                }
-                Dir::Tb => {
-                    let reach = ((end.y - start.y) / 2.).max(least);
-                    (point(start.x, start.y + reach), point(end.x, end.y - reach))
-                }
-            };
-            let dash = [px(5.), px(4.)];
-            let mut line = PathBuilder::stroke(px(1.5)).dash_array(&dash);
-            line.move_to(start);
-            line.cubic_bezier_to(end, first, last);
-            stroke(line, accent, window);
+            if let Some(card) = board.cards().iter().find(|c| c.id == *from) {
+                pulled(board, brush, board.handle_at(card), *to, window);
+            }
+        }
+        Some(Gesture::Entry { node, to }) => {
+            if let Some(card) = board.cards().iter().find(|c| c.id == *node) {
+                pulled(board, brush, *to, board.entry_at(card), window);
+            }
         }
         _ => {}
     }
+}
+
+/// Lien en cours de tracé, dans le sens des dépendances.
+fn pulled(board: &Board, brush: &Brush, from: At, to: At, window: &mut Window) {
+    let (start, end) = (brush.at(from.0, from.1), brush.at(to.0, to.1));
+    let least = brush.len(30.);
+    let (first, last) = match board.look().dir() {
+        Dir::Lr => {
+            let reach = ((end.x - start.x) / 2.).max(least);
+            (point(start.x + reach, start.y), point(end.x - reach, end.y))
+        }
+        Dir::Tb => {
+            let reach = ((end.y - start.y) / 2.).max(least);
+            (point(start.x, start.y + reach), point(end.x, end.y - reach))
+        }
+    };
+    let dash = [px(5.), px(4.)];
+    let mut line = PathBuilder::stroke(px(1.5)).dash_array(&dash);
+    line.move_to(start);
+    line.cubic_bezier_to(end, first, last);
+    stroke(line, brush.colors.accent, window);
 }
 
 /// Icône de la carte de la fusion et de celle de l'objectif, pour qui les nomme ailleurs.
