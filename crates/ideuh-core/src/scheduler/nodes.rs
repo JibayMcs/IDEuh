@@ -4,6 +4,7 @@
 use super::agent::run_agent;
 use super::*;
 use crate::gates::Gate;
+use crate::orchestrator::VerifyMode;
 use crate::reviewer::{Finding, Review, Severity};
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -48,7 +49,7 @@ pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
         // Jamais lancé : l'extinction est décidée hors du graphe (power.rs).
         NodeKind::Shutdown => Ok(()),
         NodeKind::Shell => run_shell(ctx, &node),
-        NodeKind::Check | NodeKind::Test => run_check(ctx, &node),
+        NodeKind::Check | NodeKind::Test => run_check(ctx, &graph, &node),
         NodeKind::Review => run_review(ctx, &graph, &node),
         NodeKind::Explore => run_explore(ctx, &graph, &node),
         NodeKind::Agent => run_agent(ctx, &graph, &node),
@@ -56,8 +57,9 @@ pub(super) fn run_node(ctx: &Ctx, id: &str) -> Result<()> {
 }
 
 /// Jalon de vérification ou nœud de tests : commandes du nœud (sinon gates du projet) sur
-/// l'état intégré, dans la file des vérifications.
-fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
+/// l'état intégré, dans la file des vérifications. Graphe en vérification finale : un échec se
+/// corrige tout seul (final_check.rs) avant d'attendre l'utilisateur.
+fn run_check(ctx: &Ctx, graph: &Graph, node: &GraphNode) -> Result<()> {
     ctx.wait_running()?;
     // Inscrite avant tout lancement : une pause ou une annulation la voit, l'annule et attend
     // sa sortie (comme une vérification de tâche). Annulée pendant l'attente de la précédente
@@ -95,8 +97,19 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             .map(|(i, c)| Gate::new(&format!("{label} {}", i + 1), c, ""))
             .collect()
     };
+    let project = commands.is_empty();
+    let last = graph.config.verify == VerifyMode::Final;
+    // Même arbre, mêmes gates, déjà réussies : rien à relancer.
+    if last && project && gates.iter().any(|g| g.enabled) && crate::integration::is_verified(&ctx.root, &node.repo)? {
+        ctx.set_output(
+            &node.id,
+            "L'état intégré a déjà passé toutes les vérifications activées : rien à relancer.",
+        )?;
+        return ctx.set(&node.id, NodeState::Merged, None);
+    }
+    let fixable = final_check::may_correct(graph, node, &ctx.settings.assistants.correction_rungs);
     let mut waited = false;
-    let results = {
+    let (results, unproven, on_base) = {
         let lock = crate::integration::run_lock(&ctx.root);
         let owner = crate::gates::Owner {
             task: None,
@@ -105,38 +118,20 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             what: None,
             key: Some(key),
         };
-        // La place d'abord, le run ensuite, sans l'attendre place en main : le run n'est jamais
-        // tenu pendant l'attente d'une place, les intégrations sans gate passent.
-        let (_slot, _guard) = loop {
-            // Annulée pendant l'attente d'une place : elle renonce sans prendre la file.
-            let Some(slot) = crate::tasks::SLOTS.acquire_unless(
-                ctx.settings.tasks.test_slots(),
-                owner.clone(),
-                || {
-                    crate::gates::stop_unowned_scopes();
-                },
-                |holders| {
-                    crate::gates::live_mark(
-                        Some(&live),
-                        serde_json::json!({ "note": "waiting", "resource": holders }),
-                    );
-                    ctx.activity(&node.id, crate::gates::waiting_message(holders))
-                },
-                || cancel.requested(),
-            ) else {
-                return Err(Error::Cancelled);
-            };
-            match lock.try_lock() {
-                Ok(guard) => break (slot, guard),
-                Err(std::sync::TryLockError::Poisoned(e)) => break (slot, e.into_inner()),
-                Err(std::sync::TryLockError::WouldBlock) => drop(slot),
-            }
-            if cancel.requested() {
-                return Err(Error::Cancelled);
-            }
-            std::thread::sleep(TICK);
+        let slots = ctx.settings.tasks.test_slots();
+        let Some((_slot, run)) = crate::integration::slot_then_run(&lock, slots, &owner, &cancel, |holders| {
+            crate::gates::live_mark(
+                Some(&live),
+                serde_json::json!({ "note": "waiting", "resource": holders }),
+            );
+            ctx.activity(&node.id, crate::gates::waiting_message(holders))
+        }) else {
+            return Err(Error::Cancelled);
         };
-        crate::tasks::baseline::run_gates(
+        let before = project
+            .then(|| crate::integration::snapshot(&ctx.root, &node.repo))
+            .transpose()?;
+        let results = crate::tasks::baseline::run_gates(
             &ctx.root,
             &cwd,
             &gates,
@@ -146,7 +141,21 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
             &base,
             Some(&live),
             |g| gate_progress(ctx, &node.id, NodeState::Verifying, g, &mut waited),
-        )?
+        )?;
+        let passed = results.iter().all(|r| r.passed);
+        let unproven = match &before {
+            Some(before) if passed => before.prove(&ctx.db()?, &gates, &results)?,
+            _ => None,
+        };
+        // La base se vérifie dans son propre worktree : le run est rendu.
+        drop(run);
+        let on_base = if fixable && !passed && !results.iter().any(|r| r.env_error) {
+            ctx.activity(&node.id, "comparaison avec la base du run".to_string());
+            final_check::failing_on_base(ctx, &cwd, &base, &gates, &results, &cancel)?
+        } else {
+            vec![]
+        };
+        (results, unproven, on_base)
     };
     // Gates sorties : l'annulation ne les attend plus.
     drop(registration);
@@ -154,23 +163,43 @@ fn run_check(ctx: &Ctx, node: &GraphNode) -> Result<()> {
     if results.iter().any(|r| r.env_error) {
         return ctx.block_env(&node.id, &results);
     }
-    if results.iter().all(|r| r.passed) {
-        ctx.set(&node.id, NodeState::Merged, None)
+    let what = if node.kind == NodeKind::Test {
+        "Tests"
     } else {
-        ctx.block(
-            &node.id,
-            AlertKind::Error,
-            &format!(
-                "{} en échec sur l'état intégré : {}",
-                if node.kind == NodeKind::Test {
-                    "Tests"
-                } else {
-                    "Vérifications"
-                },
-                crate::gates::failed_summary(&results)
-            ),
-        )
+        "Vérifications"
+    };
+    if results.iter().all(|r| r.passed) {
+        return match unproven.filter(|_| last) {
+            Some(why) => ctx.block(&node.id, AlertKind::Error, &format!("{what} sans valeur : {why}")),
+            None => ctx.set(&node.id, NodeState::Merged, None),
+        };
     }
+    let failed = crate::gates::failed_summary(&results);
+    if fixable {
+        // Rien de neuf : une correction n'y peut rien.
+        if results.iter().all(|r| r.passed || on_base.contains(&r.name)) {
+            return ctx.block(
+                &node.id,
+                AlertKind::Error,
+                &format!(
+                    "{what} en échec sur l'état intégré, mais aussi sur la base du run : {failed}. Pas de \
+                     correction automatique : corrigez la vérification ou la base, ou tolérez ses échecs déjà \
+                     présents (`baseline = true` dans .ideuh/gates.toml)."
+                ),
+            );
+        }
+        if final_check::correct(ctx, &node.id, &results, &on_base)? {
+            return Ok(());
+        }
+    }
+    let mut message = format!("{what} en échec sur l'état intégré : {failed}");
+    if last {
+        message += &format!(
+            " (après {} correction(s))",
+            super::interact::past_corrections(graph, node)
+        );
+    }
+    ctx.block(&node.id, AlertKind::Error, &message)
 }
 
 /// Progression d'une vérification sur la carte du nœud. Une attente de ressource devient aussi

@@ -30,7 +30,7 @@ pub struct ProjectActivity {
     pub graphs: Vec<RunningGraph>,
     /// Titres des tâches dont une vérification tourne.
     pub verifications: Vec<String>,
-    /// La file d'intégration est en cours de traitement.
+    /// La file d'intégration est en cours de traitement, ou le run en cours de vérification.
     pub integration: bool,
     /// Un run est en cours de fusion.
     pub merge: bool,
@@ -131,7 +131,7 @@ pub fn of_project(root: &Path) -> ProjectActivity {
             .map(|(id, title)| RunningGraph { id, title })
             .collect(),
         verifications: verifications(root),
-        integration: integration::is_processing(root),
+        integration: integration::is_processing(root) || integration::verifying_roots().iter().any(|r| r == root),
         merge: integration::merging_roots().iter().any(|r| r == root),
         planning: planner::is_planning(root),
     }
@@ -146,6 +146,7 @@ pub fn running(core: &Core) -> Vec<ProjectActivity> {
         scheduler::active_roots(),
         integration::processing_roots(),
         integration::merging_roots(),
+        integration::verifying_roots(),
     ];
     for root in background.into_iter().flatten() {
         if !roots.contains(&root) {
