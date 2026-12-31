@@ -16,6 +16,7 @@ use gpui::{
 use ideuh_core::core::{Confirm, CoreEvent, EventSink, Host, SaveFile, Views, WorkspaceId};
 use ideuh_core::error::{Error, Result};
 
+use super::closing::CloseTarget;
 use crate::i18n::t;
 
 /// Canal des demandes du cœur, côté fil principal.
@@ -55,6 +56,10 @@ pub enum WindowRequest {
     Notify {
         title: String,
         body: String,
+    },
+    /// Fichiers non enregistrés de toutes les fenêtres et de tous les onglets.
+    UnsavedFiles {
+        reply: mpsc::Sender<Result<Vec<PathBuf>>>,
     },
     Attention,
     Raise,
@@ -132,6 +137,12 @@ impl Host for GpuiHost {
                 eprintln!("[ideuh] confirmation refusée d'office : {e}");
                 false
             })
+    }
+
+    /// Demandé par l'extinction, hors du fil principal : sans réponse de l'application, erreur, donc
+    /// pas d'extinction.
+    fn unsaved_files(&self) -> Result<Vec<PathBuf>> {
+        self.ask(|reply| WindowRequest::UnsavedFiles { reply })?
     }
 
     fn notify(&self, title: &str, body: &str) -> Result<()> {
@@ -281,6 +292,15 @@ pub fn serve(request: WindowRequest, window: Option<AnyWindowHandle>, cx: &mut A
             if sound {
                 super::alerts::play_sound();
             }
+        }
+        WindowRequest::UnsavedFiles { reply } => {
+            let files = if cx.has_global::<super::state::Current>() {
+                let state = super::state(cx);
+                Ok(state.read(cx).unsaved(&CloseTarget::Application, cx))
+            } else {
+                Err(failed("l'application n'est pas prête"))
+            };
+            let _ = reply.send(files);
         }
         WindowRequest::Attention => {
             let _ = window.map(|w| w.update(cx, |_, window, _| window.request_attention()));

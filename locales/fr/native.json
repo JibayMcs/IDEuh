@@ -391,6 +391,11 @@
     "orphanHeld": "Vérification orpheline ({unit}) : ses ressources restent réservées tant qu'elle tourne.",
     "orphanReleased": "Vérification orpheline ({unit}) terminée : ses ressources sont rendues."
   },
+  "powerOff": {
+    "title": "Extinction programmée",
+    "message": "Le graphe « {graph} » éteint la machine à {at}.",
+    "cancel": "Annuler l'extinction"
+  },
   "node": {
     "dock": "Ancrer à droite du graphe",
     "files": "Fichiers",
