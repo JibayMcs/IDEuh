@@ -247,7 +247,18 @@
     "tier": "Palier de départ",
     "tierHint": "Graphe qui escalade : une tâche difficile peut démarrer plus haut dans l'échelle (le dernier palier, à valider, n'est jamais un départ).",
     "effort": "Effort de raisonnement",
-    "effortHint": "Avec un modèle propre au nœud (sinon celui du palier)."
+    "effortHint": "Avec un modèle propre au nœud (sinon celui du palier).",
+    "shutdown": {
+      "at": "Date et heure",
+      "placeholder": "31/12/2026 23:30",
+      "understood": "Extinction le {date}",
+      "unreadable": "Date illisible : rien n'est enregistré. Essayez 31/12/2026 23:30, 2026-12-31 23:30 ou 23:30 (prochaine occurrence).",
+      "past": "Cette date est déjà passée : rien n'est enregistré.",
+      "merge": "Quand",
+      "mergeWait": "Attendre la fusion du graphe",
+      "mergeSkip": "Ne pas attendre la fusion",
+      "help": "Sans heure, l'extinction attend la fin du travail en cours dans IDEuh. À l'heure dite, les graphes en cours sont mis en pause et reprendront ensuite. Un compte à rebours de 2 minutes s'affiche, annulable. IDEuh doit rester ouvert."
+    }
   },
   "empty": "Graphe vide",
   "emptyHint": "Construire le graphe vous-même dans l'éditeur, sans le Planner",

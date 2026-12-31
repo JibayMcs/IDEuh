@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
+use chrono::Local;
 use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
@@ -27,7 +28,9 @@ use super::window::place_buttons;
 use crate::ui::icons::IconName;
 use crate::ui::settings::assistant_name;
 
-const KINDS: [NodeKind; 9] = [
+mod shutdown;
+
+const KINDS: [NodeKind; 10] = [
     NodeKind::Agent,
     NodeKind::Explore,
     NodeKind::Shell,
@@ -37,6 +40,7 @@ const KINDS: [NodeKind; 9] = [
     NodeKind::Approval,
     NodeKind::Human,
     NodeKind::Notify,
+    NodeKind::Shutdown,
 ];
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const RISKS: [(Risk, &str); 3] = [
@@ -58,6 +62,8 @@ pub enum Field {
     Paths,
     ReadOnly,
     Locks,
+    /// Heure d'une extinction.
+    At,
 }
 
 /// Valeur prise dans une liste.
@@ -73,6 +79,7 @@ pub enum Pick {
     OtherEffort,
     Tier(Option<u32>),
     Risk(Risk),
+    AfterMerge(bool),
 }
 
 /// Une valeur par ligne, lignes vides ignorées.
@@ -102,6 +109,7 @@ pub fn text_of(field: Field, node: &EditNode, shared: &str) -> String {
         Field::Paths => task.paths.join("\n"),
         Field::ReadOnly => task.read_only_paths.join("\n"),
         Field::Locks => edit::format_locks(&task.locks, shared),
+        Field::At => shutdown::at_text(node),
     }
 }
 
@@ -121,6 +129,7 @@ pub fn write(field: Field, node: &mut EditNode, text: &str, shared: &str) {
         Field::Paths => task.paths = to_lines(text),
         Field::ReadOnly => task.read_only_paths = to_lines(text),
         Field::Locks => task.locks = edit::parse_locks(text, shared),
+        Field::At => shutdown::write_at(node, text, Local::now().naive_local()),
     }
 }
 
@@ -136,9 +145,13 @@ fn says(field: Field, node: &EditNode, text: &str, shared: &str) -> bool {
 pub fn apply_pick(pick: &Pick, node: &mut EditNode) {
     match pick.clone() {
         Pick::Kind(kind) => {
+            let before = node.task.kind;
             node.task.kind = kind;
             if kind == NodeKind::Shell {
                 node.task.command.get_or_insert_default();
+            }
+            if kind != before {
+                shutdown::kind_changed(node);
             }
         }
         Pick::Repo(repo) => node.task.repo = repo,
@@ -147,6 +160,7 @@ pub fn apply_pick(pick: &Pick, node: &mut EditNode) {
         Pick::Effort(effort) => node.task.effort = effort,
         Pick::Tier(tier) => node.task.tier = tier,
         Pick::Risk(risk) => node.task.risk = risk,
+        Pick::AfterMerge(after) => node.task.power_off.after_merge = after,
         Pick::OtherModel | Pick::OtherEffort => {}
     }
 }
@@ -257,6 +271,7 @@ impl NodeForm {
             (Field::Command, "npm install".into()),
             (Field::Model, t("orchestrator.form.inherited")),
             (Field::Effort, t("orchestrator.form.inherited")),
+            (Field::At, t("orchestrator.form.shutdown.placeholder")),
         ] {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
             subscriptions.push(cx.subscribe(&input, move |this, input, event, cx| {
@@ -313,6 +328,8 @@ impl NodeForm {
         self.update(|node| write(field, node, text, &shared), cx);
         // Même refusée, la saisie est à comparer au nœud.
         self.derived = None;
+        // Le message sous l'heure suit la saisie.
+        cx.notify();
     }
 
     /// Ce que montre le graphe, et les champs remis d'accord avec lui s'il a changé.
@@ -520,6 +537,11 @@ impl Render for NodeForm {
             None,
             cx,
         ));
+        if kind == NodeKind::Shutdown {
+            for field in self.shutdown_fields(node, cx) {
+                add(field);
+            }
+        }
         if has(&[NodeKind::Shell]) {
             add(labelled(
                 t("orchestrator.detail.command"),
@@ -635,22 +657,25 @@ impl Render for NodeForm {
                 cx,
             ));
         }
-        let shared = t("orchestrator.lock.shared");
-        add(labelled(
-            t("orchestrator.detail.locks"),
-            div().children(self.area(Field::Locks, 66.)),
-            Some(t_with(
-                "orchestrator.form.locksHint",
-                &[("shared", &shared)],
-            )),
-            cx,
-        ));
-        let risk_label = |key: &str| t(&format!("orchestrator.risk.{key}"));
-        let shown = RISKS.iter().find(|(risk, _)| *risk == node.task.risk);
-        let shown = shown.map(|(_, key)| risk_label(key)).unwrap_or_default();
-        let options = RISKS.map(|(risk, key)| (risk_label(key), Pick::Risk(risk)));
-        let menu = Self::menu("form-risque", shown, None, options.into(), cx);
-        add(labelled(t("orchestrator.form.risk"), menu, None, cx));
+        // Une extinction n'a ni verrous ni risque.
+        if kind != NodeKind::Shutdown {
+            let shared = t("orchestrator.lock.shared");
+            add(labelled(
+                t("orchestrator.detail.locks"),
+                div().children(self.area(Field::Locks, 66.)),
+                Some(t_with(
+                    "orchestrator.form.locksHint",
+                    &[("shared", &shared)],
+                )),
+                cx,
+            ));
+            let risk_label = |key: &str| t(&format!("orchestrator.risk.{key}"));
+            let shown = RISKS.iter().find(|(risk, _)| *risk == node.task.risk);
+            let shown = shown.map(|(_, key)| risk_label(key)).unwrap_or_default();
+            let options = RISKS.map(|(risk, key)| (risk_label(key), Pick::Risk(risk)));
+            let menu = Self::menu("form-risque", shown, None, options.into(), cx);
+            add(labelled(t("orchestrator.form.risk"), menu, None, cx));
+        }
 
         let depends = node.task.depends.iter().enumerate().map(|(rank, from)| {
             let from = from.clone();
