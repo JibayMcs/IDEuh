@@ -360,7 +360,8 @@ impl SkillsPage {
                 .selected(open.shipped.is_some())
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_shipped(window, cx)))
         });
-        let keep = entry.update_available.then(|| {
+        // Lecture seule (lien vers un plugin) : rien à garder dans un fichier qu'on ne peut pas écrire.
+        let keep = (entry.update_available && entry.editable).then(|| {
             Button::new("garder-ma-version")
                 .debug_selector(|| "garder-ma-version".into())
                 .small()
