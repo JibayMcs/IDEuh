@@ -391,6 +391,11 @@ impl EditorView {
             .into_any_element()
     }
 
+    /// Hauteur d'une ligne des textes de [`Self::surface`].
+    pub(crate) fn text_line_height(&self) -> f32 {
+        self.options.line_height
+    }
+
     /// Texte d'un éditeur, avec la police réglée : pour le montrer ailleurs que dans cette vue.
     pub fn surface(&self, state: &Entity<EditorState>) -> Editor {
         Editor::new(state)
