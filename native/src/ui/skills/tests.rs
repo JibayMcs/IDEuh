@@ -9,6 +9,7 @@ use ideuh_core::settings::Settings;
 
 use super::*;
 use crate::app::CloseTarget;
+use crate::editor::linked::scrolled_line;
 use crate::ui::git::changes::tests::{accept, confirm, frame, press};
 use crate::ui::graph::tabs::CenterTabs;
 use crate::ui::workspace::WorkspaceView;
@@ -406,5 +407,236 @@ fn keeping_my_version_removes_the_mark_and_keeps_the_text(cx: &mut TestAppContex
     assert_eq!(opened.text(), MINE);
     assert!(!opened.dirty());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), MINE);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// En-tête long, que l'aperçu ne montre pas, puis des paragraphes numérotés.
+fn linked_skill() -> String {
+    let description: String = (0..12).map(|n| format!("  ligne {n}\n")).collect();
+    let body: String = (0..150).map(|n| format!("Paragraphe {n}\n\n")).collect();
+    format!("---\nname: long\ndescription: |\n{description}---\n\n# Long\n\n{body}")
+}
+
+/// Ligne du fichier où est le paragraphe `n`, à partir de 0.
+fn line_of(text: &str, n: usize) -> f32 {
+    let wanted = format!("Paragraphe {n}");
+    text.lines().position(|line| line == wanted).unwrap() as f32
+}
+
+impl Opened<'_> {
+    fn source_line(&mut self) -> f32 {
+        self.page.read_with(self.cx, |page, cx| {
+            let height = page.editor.read(cx).text_line_height();
+            let open = page.open.as_ref().unwrap();
+            scrolled_line(open.text.state.read(cx), height)
+        })
+    }
+
+    fn preview_line(&mut self) -> f32 {
+        self.page.read_with(self.cx, |page, cx| {
+            let preview = page.open.as_ref().unwrap().preview.read(cx);
+            preview.top_line().unwrap_or(-1.)
+        })
+    }
+
+    /// Molette au milieu d'une moitié : 0.25 pour la source, 0.75 pour l'aperçu.
+    fn wheel(&mut self, side: f32, pixels: f32) {
+        let link = self.cx.debug_bounds("defilement-lie").unwrap();
+        let position = gpui::point(
+            link.left() + link.size.width * side,
+            link.top() + link.size.height * 0.75,
+        );
+        self.cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(pixels))),
+            ..Default::default()
+        });
+        self.settle();
+    }
+
+    /// Laisse passer le découpage de l'aperçu et l'alignement.
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.cx.executor().advance_clock(Duration::from_millis(150));
+            self.cx.run_until_parked();
+            frame(self.cx);
+        }
+    }
+
+    /// Ouvre le skill long et attend son aperçu.
+    fn open_linked(&mut self) {
+        self.select("user:long");
+        self.preview_top();
+    }
+}
+
+#[gpui::test]
+fn the_source_and_the_preview_of_a_skill_scroll_together(cx: &mut TestAppContext) {
+    let base = base("lie");
+    let text = linked_skill();
+    put(base.join("claude/skills/long/SKILL.md"), &text);
+    let mut opened = open(&base, cx);
+    opened.open_linked();
+    opened.mode(Mode::Split);
+    opened.settle();
+    assert_eq!(opened.source_line(), 0.);
+    assert_eq!(opened.preview_top(), (0, gpui::px(0.)));
+
+    // La source mène.
+    opened.wheel(0.25, -2000.);
+    let line = opened.source_line();
+    assert!(line > line_of(&text, 0), "{line}");
+    let shown = opened.preview_line();
+    assert!((shown - line).abs() < 2., "source {line}, aperçu {shown}");
+    // Rien ne bouge de soi-même ensuite.
+    opened.settle();
+    assert_eq!((opened.source_line(), opened.preview_line()), (line, shown));
+
+    // L'aperçu mène.
+    opened.wheel(0.75, -1000.);
+    let shown = opened.preview_line();
+    assert!(shown > line + 5., "{shown}");
+    let followed = opened.source_line();
+    assert!(
+        (followed - shown).abs() < 2.,
+        "source {followed}, aperçu {shown}"
+    );
+    opened.settle();
+    assert_eq!(
+        (opened.source_line(), opened.preview_line()),
+        (followed, shown)
+    );
+
+    // Revenu tout en haut de l'aperçu : la source montre aussi l'en-tête.
+    opened.wheel(0.75, 100000.);
+    assert_eq!(opened.source_line(), 0.);
+
+    // La source dans l'en-tête, que l'aperçu n'a pas : il reste en haut, sans la ramener.
+    opened.wheel(0.25, -60.);
+    let line = opened.source_line();
+    assert!(line > 0. && line < 16., "{line}");
+    assert_eq!(opened.preview_top(), (0, gpui::px(0.)));
+    opened.settle();
+    assert_eq!(opened.source_line(), line);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[gpui::test]
+fn typing_at_the_end_of_a_skill_brings_the_preview_along(cx: &mut TestAppContext) {
+    let base = base("saisie");
+    let text = linked_skill();
+    put(base.join("claude/skills/long/SKILL.md"), &text);
+    let mut opened = open(&base, cx);
+    opened.open_linked();
+    opened.mode(Mode::Split);
+    opened.settle();
+    // L'aperçu a mené en dernier.
+    opened.wheel(0.75, -200.);
+    let before = opened.preview_line();
+
+    let page = opened.page.clone();
+    page.update_in(opened.cx, |page, window, cx| {
+        let state = page.open.as_ref().unwrap().text.state.clone();
+        state.focus_handle(cx).focus(window, cx);
+    });
+    frame(opened.cx);
+    opened.cx.simulate_keystrokes("ctrl-end");
+    opened.cx.simulate_input("Fin");
+    opened.settle();
+    assert!(opened.dirty());
+    let line = opened.source_line();
+    let shown = opened.preview_line();
+    assert!(line > line_of(&text, 100), "{line}");
+    assert!(shown > before + 100., "source {line}, aperçu {shown}");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[gpui::test]
+fn the_line_read_in_a_skill_follows_the_mode(cx: &mut TestAppContext) {
+    let base = base("modes");
+    let text = linked_skill();
+    put(base.join("claude/skills/long/SKILL.md"), &text);
+    let mut opened = open(&base, cx);
+    opened.open_linked();
+    let wanted = line_of(&text, 60);
+    let preview = opened.page.read_with(opened.cx, |page, _| {
+        page.open.as_ref().unwrap().preview.clone()
+    });
+    preview.update(opened.cx, |preview, cx| preview.scroll_to_line(wanted, cx));
+    opened.settle();
+
+    for mode in [Mode::Source, Mode::Preview, Mode::Split, Mode::Source] {
+        opened.mode(mode);
+        opened.settle();
+        let line = match mode {
+            Mode::Preview => opened.preview_line(),
+            _ => opened.source_line(),
+        };
+        assert!((line - wanted).abs() < 1., "{mode:?} : {line}");
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[gpui::test]
+fn the_comparison_with_the_shipped_version_keeps_the_link(cx: &mut TestAppContext) {
+    let base = base("comparaison");
+    let file = base.join("config/skills/ideuh/SKILL.md");
+    put(file.clone(), &linked_skill());
+    put(file.with_file_name("shipped.sha256"), "ancienne");
+    let mut opened = open(&base, cx);
+    opened.select("ideuh:ideuh");
+    opened.preview_top();
+    opened.mode(Mode::Split);
+    let page = opened.page.clone();
+    page.update_in(opened.cx, |page, window, cx| {
+        page.toggle_shipped(window, cx)
+    });
+    opened.settle();
+    assert!(opened.cx.debug_bounds("version-livree").is_some());
+
+    opened.wheel(0.25, -2000.);
+    let (line, shown) = (opened.source_line(), opened.preview_line());
+    assert!(line > 20., "{line}");
+    assert!((shown - line).abs() < 2., "source {line}, aperçu {shown}");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[gpui::test]
+fn keeping_my_version_keeps_an_unsaved_text_that_still_saves(cx: &mut TestAppContext) {
+    let base = base("garder-modifie");
+    let file = base.join("config/skills/ideuh/SKILL.md");
+    put(file.clone(), MINE);
+    put(file.with_file_name("shipped.sha256"), "ancienne");
+    let mut opened = open(&base, cx);
+    opened.select("ideuh:ideuh");
+    opened.type_text("a");
+    let text = opened.text();
+    assert!(opened.dirty());
+    let button = opened.cx.debug_bounds("garder-ma-version").unwrap();
+    opened
+        .cx
+        .simulate_click(button.center(), gpui::Modifiers::default());
+    let page = opened.page.clone();
+    wait(opened.cx, "repère retiré", |cx| {
+        page.read_with(cx, |page, _| {
+            let update = page.open.as_ref()?.entry.update_available;
+            (!update && !page.saving).then_some(())
+        })
+    });
+    frame(opened.cx);
+    assert_eq!(opened.text(), text);
+    assert!(opened.dirty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), MINE);
+
+    page.update_in(opened.cx, |page, window, cx| page.save(window, cx));
+    if opened.asked() {
+        confirm(opened.cx);
+    }
+    wait(opened.cx, "écrit", |_| {
+        (std::fs::read_to_string(&file).unwrap() == text).then_some(())
+    });
+    wait(opened.cx, "plus rien à enregistrer", |cx| {
+        page.read_with(cx, |page, _| (!page.is_dirty()).then_some(()))
+    });
     let _ = std::fs::remove_dir_all(base);
 }

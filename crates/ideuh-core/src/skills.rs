@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::claude_cli::{first_line, frontmatter, installed_plugins, plugin_install_paths, skill_files};
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
-use crate::fs::{MAX_EDITABLE_SIZE, write_text_atomic};
+use crate::fs::{MAX_EDITABLE_SIZE, follow_links, write_text_atomic};
 use crate::guard;
 use crate::platform::{Canonicalize, Slash};
 
@@ -215,7 +215,10 @@ impl SkillDirs {
             description: meta.get("description").cloned().unwrap_or_default(),
             origin: SkillOrigin::Ideuh,
             path: mine.as_ref().map(|(_, file)| file.slash()),
-            editable: self.config.is_some(),
+            editable: self
+                .config
+                .as_deref()
+                .is_some_and(|c| !self.leads_to_plugin(shipped, c)),
             modified: mine.is_some(),
             update_available,
             duplicates_shipped: false,
@@ -234,6 +237,21 @@ impl SkillDirs {
             .chain([claude.join("plugins")])
             .filter_map(|path| path.canonical().ok())
             .collect()
+    }
+
+    /// La version de l'utilisateur d'un skill livré, ou son empreinte, est un lien vers un plugin
+    /// installé, même si le fichier visé n'existe pas encore.
+    fn leads_to_plugin(&self, shipped: &Shipped, config: &Path) -> bool {
+        let plugins = self.plugin_roots();
+        let files = [shipped.user_file(config), shipped.user_dir(config).join(BASE_FILE)];
+        files.iter().any(|file| {
+            // Des liens qui tournent en rond ne s'écrivent pas : rien à protéger.
+            let Ok(target) = follow_links(file) else {
+                return false;
+            };
+            let found = target.ancestors().find_map(|path| path.canonical().ok());
+            found.is_some_and(|path| plugins.iter().any(|plugin| path.starts_with(plugin)))
+        })
     }
 
     fn scan(&self, dir: &Path, prefix: &str, origin: SkillOrigin, plugins: &[PathBuf], out: &mut Vec<SkillEntry>) {
@@ -348,6 +366,9 @@ impl SkillDirs {
             .config
             .as_deref()
             .ok_or_else(|| Error::msg("dossier introuvable : configuration"))?;
+        if self.leads_to_plugin(shipped, config) {
+            return Err(plugin_refused());
+        }
         let dir = shipped.user_dir(config);
         let file = shipped.user_file(config);
         let modified = file.exists();
@@ -635,6 +656,52 @@ mod tests {
             let file = plugin.join("skills/s/SKILL.md");
             assert_eq!(std::fs::read_to_string(file).unwrap(), "plugin");
         }
+        crate::test_util::remove_dir(tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shipped_skill_linked_to_a_plugin_is_not_written() {
+        use std::os::unix::fs::symlink;
+        let (tmp, dirs) = setup();
+        let install = tmp.join("ailleurs/p");
+        let theirs = install.join("skills/s/SKILL.md");
+        put(theirs.clone(), MINE.as_bytes());
+        let installed = serde_json::json!({ "plugins": { "p@m": [{ "installPath": install.slash() }] } });
+        put(
+            tmp.join("claude/plugins/installed_plugins.json"),
+            installed.to_string().as_bytes(),
+        );
+        let mine = tmp.join("config/skills/ideuh");
+        let refused = |what: &str| {
+            assert!(!entry(&dirs, "ideuh:ideuh").editable, "{what}");
+            let read = dirs.read("ideuh:ideuh").unwrap();
+            assert!(dirs.write("ideuh:ideuh", "x", &read.hash).is_err(), "{what}");
+            assert_eq!(std::fs::read_to_string(&theirs).unwrap(), MINE, "{what}");
+        };
+
+        // Le fichier, puis le dossier, puis un dossier du plugin encore sans SKILL.md.
+        std::fs::create_dir_all(&mine).unwrap();
+        symlink(&theirs, mine.join("SKILL.md")).unwrap();
+        refused("fichier");
+        std::fs::remove_dir_all(&mine).unwrap();
+        symlink(install.join("skills/s"), &mine).unwrap();
+        refused("dossier");
+        std::fs::remove_file(&mine).unwrap();
+        symlink(install.join("skills"), &mine).unwrap();
+        refused("dossier vide");
+        assert!(!install.join("skills/SKILL.md").exists());
+        assert!(!install.join("skills").join(BASE_FILE).exists());
+
+        // Un autre dossier de l'utilisateur reste permis.
+        std::fs::remove_file(&mine).unwrap();
+        let own = tmp.join("a-moi");
+        std::fs::create_dir_all(&own).unwrap();
+        symlink(&own, &mine).unwrap();
+        assert!(entry(&dirs, "ideuh:ideuh").editable);
+        let read = dirs.read("ideuh:ideuh").unwrap();
+        dirs.write("ideuh:ideuh", MINE, &read.hash).unwrap();
+        assert_eq!(std::fs::read_to_string(own.join("SKILL.md")).unwrap(), MINE);
         crate::test_util::remove_dir(tmp);
     }
 
