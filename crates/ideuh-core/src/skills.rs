@@ -129,6 +129,8 @@ pub struct SkillEntry {
     pub editable: bool,
     /// Skill d'IDEuh : l'utilisateur en a sa version.
     pub modified: bool,
+    /// Skill d'IDEuh modifié : [`SkillDirs::revert`] est accepté.
+    pub revertible: bool,
     /// Skill d'IDEuh modifié : la version livrée a changé depuis celle dont part la modification.
     pub update_available: bool,
     /// Skill de l'utilisateur ou du projet portant le nom d'un skill livré : Claude voit les deux.
@@ -220,6 +222,7 @@ impl SkillDirs {
                 .as_deref()
                 .is_some_and(|c| !self.leads_to_plugin(shipped, c)),
             modified: mine.is_some(),
+            revertible: mine.is_some() && !self.config.as_deref().is_some_and(|c| self.revert_refused(shipped, c)),
             update_available,
             duplicates_shipped: false,
             error,
@@ -252,6 +255,16 @@ impl SkillDirs {
             let found = target.ancestors().find_map(|path| path.canonical().ok());
             found.is_some_and(|path| plugins.iter().any(|plugin| path.starts_with(plugin)))
         })
+    }
+
+    /// Le dossier d'un skill livré est dans un plugin par un dossier parent lié : supprimer ses
+    /// fichiers toucherait au plugin. Un dossier lui-même lié est seulement délié.
+    fn revert_refused(&self, shipped: &Shipped, config: &Path) -> bool {
+        let dir = shipped.user_dir(config);
+        !is_link(&dir)
+            && dir
+                .canonical()
+                .is_ok_and(|dir| self.plugin_roots().iter().any(|plugin| dir.starts_with(plugin)))
     }
 
     fn scan(&self, dir: &Path, prefix: &str, origin: SkillOrigin, plugins: &[PathBuf], out: &mut Vec<SkillEntry>) {
@@ -288,6 +301,7 @@ impl SkillDirs {
                 origin: origin.clone(),
                 path: Some(file.slash()),
                 modified: false,
+                revertible: false,
                 update_available: false,
                 error,
             });
@@ -404,11 +418,14 @@ impl SkillDirs {
 
     /// Revient à la version livrée : supprime la version de l'utilisateur. Jamais à travers un
     /// lien : un dossier lié est seulement délié, sa cible (plugin ou dossier de l'utilisateur)
-    /// reste intacte.
+    /// reste intacte. Refusé si un dossier parent lié mène dans un plugin.
     pub fn revert(&self, id: &str) -> Result<SkillText> {
         let shipped = shipped(id)?;
         let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(config) = &self.config {
+            if self.revert_refused(shipped, config) {
+                return Err(plugin_refused());
+            }
             let dir = shipped.user_dir(config);
             if is_link(&dir) {
                 remove_link(&dir)?;
@@ -825,6 +842,33 @@ mod tests {
         assert_eq!(std::fs::read(plugin.join(BASE_FILE)).unwrap(), b"empreinte");
         assert_eq!(std::fs::read_to_string(plugin.join("SKILL.md")).unwrap(), "plugin");
         crate::test_util::remove_dir(tmp);
+    }
+
+    /// Un dossier parent lié : refusé vers un plugin, permis vers un dossier de l'utilisateur.
+    #[cfg(unix)]
+    #[test]
+    fn revert_through_a_linked_parent_spares_plugins_only() {
+        use std::os::unix::fs::symlink;
+        for in_plugin in [true, false] {
+            let (tmp, dirs) = setup();
+            let installed = serde_json::json!({ "plugins": { "p@m": [{ "installPath": tmp.join("p").slash() }] } });
+            put(
+                tmp.join("claude/plugins/installed_plugins.json"),
+                installed.to_string().as_bytes(),
+            );
+            let skills = tmp.join(if in_plugin { "p/skills" } else { "a-moi" });
+            let file = skills.join("ideuh/SKILL.md");
+            put(file.clone(), MINE.as_bytes());
+            put(skills.join("ideuh").join(BASE_FILE), b"empreinte");
+            std::fs::create_dir_all(tmp.join("config")).unwrap();
+            symlink(&skills, tmp.join("config/skills")).unwrap();
+
+            assert_eq!(entry(&dirs, "ideuh:ideuh").revertible, !in_plugin);
+            assert_eq!(dirs.revert("ideuh:ideuh").is_ok(), !in_plugin);
+            assert_eq!(file.exists(), in_plugin);
+            assert_eq!(skills.join("ideuh").join(BASE_FILE).exists(), in_plugin);
+            crate::test_util::remove_dir(tmp);
+        }
     }
 
     /// Sous Windows, créer un lien symbolique demande des droits particuliers.
