@@ -340,7 +340,7 @@ impl SkillsPage {
         let unsaved = open
             .dirty
             .then(|| mark(IconName::CircleDot, t("native.skills.unsaved"), warning));
-        let revert = (entry.origin == SkillOrigin::Ideuh && entry.modified).then(|| {
+        let revert = (entry.origin == SkillOrigin::Ideuh && entry.revertible).then(|| {
             Button::new("revenir-a-la-version-livree")
                 .debug_selector(|| "revenir-a-la-version-livree".into())
                 .small()
