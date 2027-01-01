@@ -50,7 +50,7 @@ impl Link {
     }
 
     /// Voir `from_start`.
-    pub fn from_start(mut self) -> Self {
+    pub fn starting_at_top(mut self) -> Self {
         self.from_start = true;
         self
     }

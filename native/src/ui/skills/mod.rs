@@ -551,7 +551,7 @@ impl SkillsPage {
             disk: None,
             preview,
             // L'en-tête, montré à part, n'est pas dans l'aperçu.
-            link: Link::new(Mode::Preview).from_start(),
+            link: Link::new(Mode::Preview).starting_at_top(),
             shipped: None,
             _events: events,
         });
