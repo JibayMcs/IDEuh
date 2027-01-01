@@ -194,6 +194,13 @@ impl Preview {
             .line_at(top.item_ix, top.offset_in_item / height)
     }
 
+    /// Tout en haut, sans position en attente.
+    pub fn at_start(&self) -> bool {
+        let top = self.list.logical_scroll_top();
+        let waiting = self.wanted.is_some() || self.carried.is_some();
+        !waiting && top.item_ix == 0 && top.offset_in_item == px(0.)
+    }
+
     /// Reprend la lecture à une ligne de la source : comme [`Self::scroll_to_line`], mais tient
     /// aussi compte du texte pas encore découpé et d'une largeur qui change.
     pub fn restore_line(&mut self, line: f32, cx: &mut Context<Self>) {

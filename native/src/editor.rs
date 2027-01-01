@@ -24,6 +24,7 @@ mod header;
 mod languages;
 mod large;
 mod lines;
+pub(crate) mod linked;
 mod lsp;
 mod markdown;
 mod options;

@@ -14,6 +14,7 @@ use ideuh_core::skills::{SkillEntry, SkillOrigin, header};
 
 use super::{Disk, GROUPS, Open, SkillsPage, group};
 use crate::app;
+use crate::editor::linked::{self, Leader};
 use crate::editor::mode_buttons;
 use crate::theme;
 use crate::ui::commands::{
@@ -339,7 +340,7 @@ impl SkillsPage {
         let unsaved = open
             .dirty
             .then(|| mark(IconName::CircleDot, t("native.skills.unsaved"), warning));
-        let revert = (entry.origin == SkillOrigin::Ideuh && entry.modified).then(|| {
+        let revert = (entry.origin == SkillOrigin::Ideuh && entry.revertible).then(|| {
             Button::new("revenir-a-la-version-livree")
                 .debug_selector(|| "revenir-a-la-version-livree".into())
                 .small()
@@ -359,7 +360,8 @@ impl SkillsPage {
                 .selected(open.shipped.is_some())
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_shipped(window, cx)))
         });
-        let keep = entry.update_available.then(|| {
+        // Lecture seule (lien vers un plugin) : rien à garder dans un fichier qu'on ne peut pas écrire.
+        let keep = (entry.update_available && entry.editable).then(|| {
             Button::new("garder-ma-version")
                 .debug_selector(|| "garder-ma-version".into())
                 .small()
@@ -533,6 +535,11 @@ impl SkillsPage {
             .shipped
             .as_ref()
             .map(|side| editor.surface(&side.state).readonly(true));
+        // Une frappe rend la main à la source, comme dans l'éditeur.
+        let source = div()
+            .size_full()
+            .capture_key_down(cx.listener(|this, _, _, cx| linked::lead(this, Leader::Source, cx)))
+            .child(source);
         let half = || div().flex_1().min_w_0().h_full();
         let preview = |this: &Self, cx: &mut Context<Self>| {
             v_flex()
@@ -544,6 +551,8 @@ impl SkillsPage {
             Mode::Source => source.into_any_element(),
             Mode::Preview => preview(self, cx).into_any_element(),
             Mode::Split => h_flex()
+                .debug_selector(|| "defilement-lie".into())
+                .relative()
                 .size_full()
                 .child(half().child(source))
                 .child(
@@ -552,6 +561,8 @@ impl SkillsPage {
                         .border_color(border)
                         .child(preview(self, cx)),
                 )
+                // Dessiné en dernier : les deux côtés sont alors à leur place de cette image.
+                .child(linked::scroll_link(cx))
                 .into_any_element(),
         };
         let Some(shipped) = shipped else {
@@ -621,6 +632,7 @@ impl SkillsPage {
 
 impl Render for SkillsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        linked::carry_line(self, window, cx);
         let notices = self.notices(cx);
         let list = self.list(window, cx);
         let detail = self.detail(cx);

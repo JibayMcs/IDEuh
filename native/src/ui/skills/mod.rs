@@ -29,6 +29,7 @@ use ideuh_core::platform::Slash;
 use ideuh_core::skills::{self, SkillEntry, SkillOrigin, SkillText, header};
 
 use crate::app::Workspace;
+use crate::editor::linked::{Link, Linked, Sides};
 use crate::editor::{EditorView, SideText};
 use crate::ui::git::Question;
 use crate::ui::graph::pages::{OpenPage, PageShown, RenamePage};
@@ -94,6 +95,8 @@ pub(crate) struct Open {
     pub dirty: bool,
     pub disk: Option<Disk>,
     pub preview: Entity<Preview>,
+    /// Défilement lié du texte et de l'aperçu.
+    link: Link,
     /// Version livrée, montrée à côté.
     pub shipped: Option<SideText>,
     _events: [Subscription; 2],
@@ -134,6 +137,22 @@ pub struct SkillsPage {
 impl Focusable for SkillsPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+impl Linked for SkillsPage {
+    fn sides(&mut self) -> Option<Sides<'_>> {
+        let open = self.open.as_mut()?;
+        let state = open.text.state.clone();
+        Some((&mut open.link, state, open.preview.clone()))
+    }
+
+    fn presentation(&self, _: &App) -> Mode {
+        self.mode
+    }
+
+    fn line_height(&self, cx: &App) -> f32 {
+        self.editor.read(cx).text_line_height()
     }
 }
 
@@ -531,6 +550,8 @@ impl SkillsPage {
             dirty: false,
             disk: None,
             preview,
+            // L'en-tête, montré à part, n'est pas dans l'aperçu.
+            link: Link::new(Mode::Preview).starting_at_top(),
             shipped: None,
             _events: events,
         });

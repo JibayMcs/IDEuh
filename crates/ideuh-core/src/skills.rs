@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::claude_cli::{first_line, frontmatter, installed_plugins, plugin_install_paths, skill_files};
 use crate::core::Core;
 use crate::error::{Error, Result, blocking};
-use crate::fs::{MAX_EDITABLE_SIZE, write_text_atomic};
+use crate::fs::{MAX_EDITABLE_SIZE, follow_links, write_text_atomic};
 use crate::guard;
 use crate::platform::{Canonicalize, Slash};
 
@@ -129,6 +129,8 @@ pub struct SkillEntry {
     pub editable: bool,
     /// Skill d'IDEuh : l'utilisateur en a sa version.
     pub modified: bool,
+    /// Skill d'IDEuh modifié : [`SkillDirs::revert`] est accepté.
+    pub revertible: bool,
     /// Skill d'IDEuh modifié : la version livrée a changé depuis celle dont part la modification.
     pub update_available: bool,
     /// Skill de l'utilisateur ou du projet portant le nom d'un skill livré : Claude voit les deux.
@@ -215,8 +217,12 @@ impl SkillDirs {
             description: meta.get("description").cloned().unwrap_or_default(),
             origin: SkillOrigin::Ideuh,
             path: mine.as_ref().map(|(_, file)| file.slash()),
-            editable: self.config.is_some(),
+            editable: self
+                .config
+                .as_deref()
+                .is_some_and(|c| !self.leads_to_plugin(shipped, c)),
             modified: mine.is_some(),
+            revertible: mine.is_some() && !self.config.as_deref().is_some_and(|c| self.revert_refused(shipped, c)),
             update_available,
             duplicates_shipped: false,
             error,
@@ -234,6 +240,31 @@ impl SkillDirs {
             .chain([claude.join("plugins")])
             .filter_map(|path| path.canonical().ok())
             .collect()
+    }
+
+    /// La version de l'utilisateur d'un skill livré, ou son empreinte, est un lien vers un plugin
+    /// installé, même si le fichier visé n'existe pas encore.
+    fn leads_to_plugin(&self, shipped: &Shipped, config: &Path) -> bool {
+        let plugins = self.plugin_roots();
+        let files = [shipped.user_file(config), shipped.user_dir(config).join(BASE_FILE)];
+        files.iter().any(|file| {
+            // Des liens qui tournent en rond ne s'écrivent pas : rien à protéger.
+            let Ok(target) = follow_links(file) else {
+                return false;
+            };
+            let found = target.ancestors().find_map(|path| path.canonical().ok());
+            found.is_some_and(|path| plugins.iter().any(|plugin| path.starts_with(plugin)))
+        })
+    }
+
+    /// Le dossier d'un skill livré est dans un plugin par un dossier parent lié : supprimer ses
+    /// fichiers toucherait au plugin. Un dossier lui-même lié est seulement délié.
+    fn revert_refused(&self, shipped: &Shipped, config: &Path) -> bool {
+        let dir = shipped.user_dir(config);
+        !is_link(&dir)
+            && dir
+                .canonical()
+                .is_ok_and(|dir| self.plugin_roots().iter().any(|plugin| dir.starts_with(plugin)))
     }
 
     fn scan(&self, dir: &Path, prefix: &str, origin: SkillOrigin, plugins: &[PathBuf], out: &mut Vec<SkillEntry>) {
@@ -270,6 +301,7 @@ impl SkillDirs {
                 origin: origin.clone(),
                 path: Some(file.slash()),
                 modified: false,
+                revertible: false,
                 update_available: false,
                 error,
             });
@@ -348,6 +380,9 @@ impl SkillDirs {
             .config
             .as_deref()
             .ok_or_else(|| Error::msg("dossier introuvable : configuration"))?;
+        if self.leads_to_plugin(shipped, config) {
+            return Err(plugin_refused());
+        }
         let dir = shipped.user_dir(config);
         let file = shipped.user_file(config);
         let modified = file.exists();
@@ -373,26 +408,57 @@ impl SkillDirs {
         let Some(config) = config.filter(|c| shipped.user_file(c).exists()) else {
             return Err(gone());
         };
+        // Rien ne s'écrit dans un plugin, ni à travers le dossier, ni à travers un fichier lié.
+        if self.leads_to_plugin(shipped, config) {
+            return Err(plugin_refused());
+        }
         let base = shipped.user_dir(config).join(BASE_FILE);
         write_text_atomic(&base, &content_hash(shipped.content.as_bytes()))
     }
 
-    /// Revient à la version livrée : supprime la version de l'utilisateur.
+    /// Revient à la version livrée : supprime la version de l'utilisateur. Jamais à travers un
+    /// lien : un dossier lié est seulement délié, sa cible (plugin ou dossier de l'utilisateur)
+    /// reste intacte. Refusé si un dossier parent lié mène dans un plugin.
     pub fn revert(&self, id: &str) -> Result<SkillText> {
         let shipped = shipped(id)?;
         let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(config) = &self.config {
-            let dir = shipped.user_dir(config);
-            for file in [shipped.user_file(config), dir.join(BASE_FILE)] {
-                match std::fs::remove_file(file) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
-                }
+            if self.revert_refused(shipped, config) {
+                return Err(plugin_refused());
             }
-            // Seulement s'il est vide : ce que l'utilisateur y a ajouté reste.
-            let _ = std::fs::remove_dir(dir);
+            let dir = shipped.user_dir(config);
+            if is_link(&dir) {
+                remove_link(&dir)?;
+            } else {
+                for file in [shipped.user_file(config), dir.join(BASE_FILE)] {
+                    match std::fs::remove_file(file) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                        _ => {}
+                    }
+                }
+                // Seulement s'il est vide : ce que l'utilisateur y a ajouté reste.
+                let _ = std::fs::remove_dir(dir);
+            }
         }
         Ok(SkillText::new(shipped.content.to_string()))
+    }
+}
+
+/// Un lien, fichier ou dossier, sans suivre sa cible.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Retire un lien sans toucher à sa cible. Sous Windows, un lien de dossier s'enlève comme un
+/// dossier.
+fn remove_link(link: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        std::fs::remove_dir(link).or_else(|_| std::fs::remove_file(link))
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_file(link)
     }
 }
 
@@ -636,6 +702,173 @@ mod tests {
             assert_eq!(std::fs::read_to_string(file).unwrap(), "plugin");
         }
         crate::test_util::remove_dir(tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shipped_skill_linked_to_a_plugin_is_not_written() {
+        use std::os::unix::fs::symlink;
+        let (tmp, dirs) = setup();
+        let install = tmp.join("ailleurs/p");
+        let theirs = install.join("skills/s/SKILL.md");
+        put(theirs.clone(), MINE.as_bytes());
+        let installed = serde_json::json!({ "plugins": { "p@m": [{ "installPath": install.slash() }] } });
+        put(
+            tmp.join("claude/plugins/installed_plugins.json"),
+            installed.to_string().as_bytes(),
+        );
+        let mine = tmp.join("config/skills/ideuh");
+        let refused = |what: &str| {
+            assert!(!entry(&dirs, "ideuh:ideuh").editable, "{what}");
+            let read = dirs.read("ideuh:ideuh").unwrap();
+            assert!(dirs.write("ideuh:ideuh", "x", &read.hash).is_err(), "{what}");
+            assert!(dirs.keep_mine("ideuh:ideuh").is_err(), "{what}");
+            assert_eq!(std::fs::read_to_string(&theirs).unwrap(), MINE, "{what}");
+        };
+
+        // Le fichier, puis le dossier, puis un dossier du plugin encore sans SKILL.md.
+        std::fs::create_dir_all(&mine).unwrap();
+        symlink(&theirs, mine.join("SKILL.md")).unwrap();
+        refused("fichier");
+        assert!(!mine.join(BASE_FILE).exists(), "fichier");
+        std::fs::remove_dir_all(&mine).unwrap();
+        symlink(install.join("skills/s"), &mine).unwrap();
+        refused("dossier");
+        assert!(!install.join("skills/s").join(BASE_FILE).exists(), "dossier");
+        std::fs::remove_file(&mine).unwrap();
+        symlink(install.join("skills"), &mine).unwrap();
+        refused("dossier vide");
+        assert!(!install.join("skills/SKILL.md").exists());
+        assert!(!install.join("skills").join(BASE_FILE).exists());
+
+        // Le dossier de l'utilisateur est réel, mais son empreinte mène au plugin.
+        std::fs::remove_file(&mine).unwrap();
+        put(mine.join("SKILL.md"), MINE.as_bytes());
+        symlink(install.join("skills/s").join(BASE_FILE), mine.join(BASE_FILE)).unwrap();
+        put(install.join("skills/s").join(BASE_FILE), b"empreinte");
+        refused("empreinte");
+        assert_eq!(
+            std::fs::read(install.join("skills/s").join(BASE_FILE)).unwrap(),
+            b"empreinte"
+        );
+        std::fs::remove_dir_all(&mine).unwrap();
+
+        // Un autre dossier de l'utilisateur reste permis.
+        let own = tmp.join("a-moi");
+        std::fs::create_dir_all(&own).unwrap();
+        symlink(&own, &mine).unwrap();
+        assert!(entry(&dirs, "ideuh:ideuh").editable);
+        let read = dirs.read("ideuh:ideuh").unwrap();
+        dirs.write("ideuh:ideuh", MINE, &read.hash).unwrap();
+        assert_eq!(std::fs::read_to_string(own.join("SKILL.md")).unwrap(), MINE);
+        crate::test_util::remove_dir(tmp);
+    }
+
+    /// `revert` et `keep_mine` ne suppriment ni n'écrivent jamais à travers un lien : la cible
+    /// (plugin ou dossier de l'utilisateur) reste intacte.
+    #[cfg(unix)]
+    #[test]
+    fn revert_and_keep_mine_do_not_write_through_a_link() {
+        use std::os::unix::fs::symlink;
+        // Un plugin installé, et un dossier de l'utilisateur.
+        let world = || {
+            let (tmp, dirs) = setup();
+            let plugin = tmp.join("ailleurs/p/skills/s");
+            put(plugin.join("SKILL.md"), b"plugin");
+            let installed =
+                serde_json::json!({ "plugins": { "p@m": [{ "installPath": tmp.join("ailleurs/p").slash() }] } });
+            put(
+                tmp.join("claude/plugins/installed_plugins.json"),
+                installed.to_string().as_bytes(),
+            );
+            let home = tmp.join("a-moi");
+            put(home.join("SKILL.md"), b"a moi");
+            let skill = tmp.join("config/skills/ideuh");
+            std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+            (tmp, dirs, plugin, home, skill)
+        };
+
+        // Le dossier lié à un plugin : refusé, puis seulement délié.
+        let (tmp, dirs, plugin, _, skill) = world();
+        symlink(&plugin, &skill).unwrap();
+        assert!(dirs.keep_mine("ideuh:ideuh").is_err());
+        assert!(!plugin.join(BASE_FILE).exists());
+        dirs.revert("ideuh:ideuh").unwrap();
+        assert!(!is_link(&skill) && !skill.exists());
+        assert_eq!(std::fs::read_to_string(plugin.join("SKILL.md")).unwrap(), "plugin");
+        crate::test_util::remove_dir(tmp);
+
+        // Le dossier lié à un dossier de l'utilisateur : gardé, puis délié sans toucher au dossier.
+        let (tmp, dirs, _, home, skill) = world();
+        symlink(&home, &skill).unwrap();
+        dirs.keep_mine("ideuh:ideuh").unwrap();
+        assert_eq!(std::fs::read_to_string(home.join("SKILL.md")).unwrap(), "a moi");
+        dirs.revert("ideuh:ideuh").unwrap();
+        assert!(!is_link(&skill) && !skill.exists());
+        assert_eq!(std::fs::read_to_string(home.join("SKILL.md")).unwrap(), "a moi");
+        crate::test_util::remove_dir(tmp);
+
+        // Le SKILL.md lié à un plugin : refusé, puis seul le lien est retiré.
+        let (tmp, dirs, plugin, _, skill) = world();
+        std::fs::create_dir_all(&skill).unwrap();
+        symlink(plugin.join("SKILL.md"), skill.join("SKILL.md")).unwrap();
+        assert!(dirs.keep_mine("ideuh:ideuh").is_err());
+        assert!(!skill.join(BASE_FILE).exists());
+        dirs.revert("ideuh:ideuh").unwrap();
+        assert!(!is_link(&skill.join("SKILL.md")));
+        assert_eq!(std::fs::read_to_string(plugin.join("SKILL.md")).unwrap(), "plugin");
+        crate::test_util::remove_dir(tmp);
+
+        // Le SKILL.md lié à un dossier de l'utilisateur : gardé, puis délié.
+        let (tmp, dirs, _, home, skill) = world();
+        std::fs::create_dir_all(&skill).unwrap();
+        symlink(home.join("SKILL.md"), skill.join("SKILL.md")).unwrap();
+        dirs.keep_mine("ideuh:ideuh").unwrap();
+        assert_eq!(std::fs::read_to_string(home.join("SKILL.md")).unwrap(), "a moi");
+        dirs.revert("ideuh:ideuh").unwrap();
+        assert!(!is_link(&skill.join("SKILL.md")));
+        assert_eq!(std::fs::read_to_string(home.join("SKILL.md")).unwrap(), "a moi");
+        crate::test_util::remove_dir(tmp);
+
+        // L'empreinte liée à un plugin : refusé, puis seul le lien est retiré.
+        let (tmp, dirs, plugin, _, skill) = world();
+        std::fs::create_dir_all(&skill).unwrap();
+        put(skill.join("SKILL.md"), MINE.as_bytes());
+        put(plugin.join(BASE_FILE), b"empreinte");
+        symlink(plugin.join(BASE_FILE), skill.join(BASE_FILE)).unwrap();
+        assert!(dirs.keep_mine("ideuh:ideuh").is_err());
+        dirs.revert("ideuh:ideuh").unwrap();
+        assert!(!is_link(&skill.join(BASE_FILE)));
+        assert_eq!(std::fs::read(plugin.join(BASE_FILE)).unwrap(), b"empreinte");
+        assert_eq!(std::fs::read_to_string(plugin.join("SKILL.md")).unwrap(), "plugin");
+        crate::test_util::remove_dir(tmp);
+    }
+
+    /// Un dossier parent lié : refusé vers un plugin, permis vers un dossier de l'utilisateur.
+    #[cfg(unix)]
+    #[test]
+    fn revert_through_a_linked_parent_spares_plugins_only() {
+        use std::os::unix::fs::symlink;
+        for in_plugin in [true, false] {
+            let (tmp, dirs) = setup();
+            let installed = serde_json::json!({ "plugins": { "p@m": [{ "installPath": tmp.join("p").slash() }] } });
+            put(
+                tmp.join("claude/plugins/installed_plugins.json"),
+                installed.to_string().as_bytes(),
+            );
+            let skills = tmp.join(if in_plugin { "p/skills" } else { "a-moi" });
+            let file = skills.join("ideuh/SKILL.md");
+            put(file.clone(), MINE.as_bytes());
+            put(skills.join("ideuh").join(BASE_FILE), b"empreinte");
+            std::fs::create_dir_all(tmp.join("config")).unwrap();
+            symlink(&skills, tmp.join("config/skills")).unwrap();
+
+            assert_eq!(entry(&dirs, "ideuh:ideuh").revertible, !in_plugin);
+            assert_eq!(dirs.revert("ideuh:ideuh").is_ok(), !in_plugin);
+            assert_eq!(file.exists(), in_plugin);
+            assert_eq!(skills.join("ideuh").join(BASE_FILE).exists(), in_plugin);
+            crate::test_util::remove_dir(tmp);
+        }
     }
 
     /// Sous Windows, créer un lien symbolique demande des droits particuliers.
